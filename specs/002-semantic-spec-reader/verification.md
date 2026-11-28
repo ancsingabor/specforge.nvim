@@ -1785,3 +1785,31 @@ Success criteria: SC-001 **Partial** (U1–U3; synthetic fixtures only). SC-002 
 - Maintainer approval of the list.
 - SC-003 and SC-006 (T024).
 - SC-001 with canned summaries of the real Feature 001 sections.
+
+## Rework after the thirteenth review — 2026-11-28
+
+Implementer record, not a review. Commit `ea7c903566e772e31a5e043af4ad708105ededc2` closes U1–U3 by adding flags only. When a summary sentence opens with an ID of unknown strength (outside the section, or only referenced in it) and contains modal words, that ID is now `modal_unverifiable`. So is each of its references that has several kinds of modal word or an unknown strength. References of a single known strength stay set-checked. An opening ID of known strength, such as the real FR-006 citing FR-003 and FR-004, is unaffected, and the real-document guard still passes.
+
+- The reviewer's U1, U2 and U3 are flagged; p35 passes 3/3.
+- The reviewer's differential probe p34 (8,000 generated summaries, compared with copies of `fidelity.lua` from `ec84756` and `c0e6f36`) reports 0 regressions against either commit.
+
+[Regression](../../tests/reader.lua#L1555)
+
+**Dogfooding note (maintainer, 2026-11-28).** `gs` and `K` work in the maintainer's LazyVim setup after `2884e4d`. The maintainer asked whether `gs` on a parent heading such as "## User Scenarios & Testing" should summarize the whole chapter. As specified (Edge Cases, FR-003), a section ends at the next heading of any level, so that heading alone is "already short". This is recorded for the T024 discussion as a possible spec change, not a defect.
+
+### Revision and runners
+
+Clean detached checkout. `git status --porcelain=v1 --ignored` was empty before and after.
+
+```text
+$ git rev-parse HEAD
+ea7c903566e772e31a5e043af4ad708105ededc2
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                      (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+45 passed, 0 failed                      (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+45 passed, 0 failed                      (exit 0)
+```
