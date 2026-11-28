@@ -873,3 +873,42 @@ Success criteria: SC-001 **Partial** (Y1; synthetic fixtures only). SC-002 **Cov
 - SC-003 and SC-006 (T024).
 - SC-001 with canned summaries of the real Feature 001 sections.
 - A fix and regression case for Y1, then re-verification.
+
+## Rework after the sixth review — 2026-11-28
+
+Implementer record, not a review. Commit `b2b23e1` closes Y1 by adding a flag only. In a sentence that opens with an ID, the modal words on both sides of a referenced ID are now checked against that ID's strength: from the previous ID to the next ID, or to the end of the sentence. "FR-001 MUST encrypt records and MUST compress them per FR-002." (FR-002 is MAY) is flagged, in upper or lower case. The cost is fail-safe: "FR-001: a backup MUST be kept, unlike FR-002." is now flagged as well. The real-document guard still finds no problem. [Regression](../../tests/reader.lua#L1425)
+
+### Revision and runners
+
+Clean detached checkout. `git status --porcelain=v1 --ignored` was empty before and after.
+
+```text
+$ git rev-parse HEAD
+b2b23e1f416e8aa99beecc73f9acb18ac187c2db
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                      (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+41 passed, 0 failed                      (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+41 passed, 0 failed                      (exit 0)
+```
+
+## Known limitations — pending maintainer approval
+
+The sixth review lists these as the limitations the maintainer must record for T023 to pass. None is accepted until the maintainer approves it here.
+
+1. **Sentence splitting (FR-003; reviews L5, L6, L8).** A lowercase word after a quoted or bracketed ending, or after an initialism, continues the sentence: `He typed "Save." npm then ran.` is one sentence. Source units can merge, and a summary can stay under the sentence limit this way. The word limit still applies.
+2. **`modal_unverifiable` on combined sentences (FR-006).** This flag is fail-safe. A faithful summary sentence that combines requirements of different strength, restates an ID as a separate clause outside a group, or places a modal word next to a cross-reference of another strength is flagged and never passed. T024 should report how often this fires. If it fires often, reconsider it against SC-001.
+3. **Meaning-level changes with no contradicting modal word (FR-004; left to SC-003 human review).**
+   - "MUST never …"
+   - "FR-001 MUST encrypt records before FR-003 deletes them." (X2)
+   - "… and FR-004 only logs writes when convenient." next to a correct FR-004 sentence (X3)
+   - "FR-001, FR-004: encryption MUST happen; logging is optional." (Y4)
+4. **GiB versus GB.** These are flagged as different units, which is correct; recorded for clarity.
+5. **Outdated explanations.** An outdated explanation is shown with the sentence it was made for quoted, and the line "Meaning in this sentence:" stays under that label.
+6. **Entries saved before `e6d327e`.** They have no section snapshot, so the unchanged-sentence protection does not apply to them. This affects development data only.
+7. **Store lock contention.** A save that waits for another session's lock can block the editor for up to about 1 s.
+
+Approved by: _pending_ · Date: _pending_
