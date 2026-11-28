@@ -829,6 +829,29 @@ local function detach(view)
   M.views[view.buf] = nil
 end
 
+--- Key-hint plugins (which-key) learn a buffer's mappings on BufNew and
+--- BufEnter, which the read-only view suppresses for repository files. Run
+--- only those plugins' own autocommand groups for this buffer, so other
+--- autocommands stay suppressed and the reader keys are not shadowed (for
+--- example by which-key passing `gs` to Neovim's built-in sleep).
+M.KEY_HINT_GROUPS = { 'wk' }
+
+local function announce_keys(buf)
+  vim.schedule(function()
+    if not vim.api.nvim_buf_is_valid(buf) then
+      return
+    end
+    for _, group in ipairs(M.KEY_HINT_GROUPS) do
+      if pcall(vim.api.nvim_get_autocmds, { group = group }) then
+        for _, event in ipairs({ 'BufNew', 'BufEnter' }) do
+          pcall(vim.api.nvim_exec_autocmds, event, { group = group, buffer = buf, modeline = false })
+        end
+      end
+    end
+  end)
+end
+M._announce_keys = announce_keys
+
 --- Attach the reader to a source buffer showing project/relpath. Idempotent.
 --- Sets buffer-local keys and the key hint; never contacts the provider.
 function M.attach(buf, project, relpath)
@@ -855,6 +878,7 @@ function M.attach(buf, project, relpath)
   end
   view.project, view.relpath = project, relpath
   view.path = project .. '/' .. relpath
+  announce_keys(buf)
   vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
   pcall(vim.api.nvim_buf_set_extmark, buf, ns, 0, 0, {
     virt_text = { { M.KEY_HINT, 'Comment' } }, virt_text_pos = 'eol',

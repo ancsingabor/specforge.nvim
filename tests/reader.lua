@@ -1583,6 +1583,25 @@ test('Tenth review Q4/Q5: a reference’s modal word cannot stand in for a lost 
     {}, 'the word-for-word requirement still passes')
 end)
 
+test('Key hints: which-key style groups learn the reader keys; other autocommands stay suppressed', function()
+  local p = std_project()
+  local seen, foreign = {}, false
+  local wk = vim.api.nvim_create_augroup('wk', { clear = true })
+  vim.api.nvim_create_autocmd({ 'BufNew', 'BufEnter' }, { group = wk, callback = function(ev)
+    seen[#seen + 1] = ev.event .. ':' .. ev.buf
+  end })
+  vim.api.nvim_create_autocmd({ 'BufNew', 'BufEnter', 'BufReadPost' }, { pattern = '*spec.md', callback = function()
+    foreign = true
+  end })
+  local buf = open_source(p, 'specs/001-widgets/spec.md')
+  wait(function()
+    return #seen >= 2
+  end, 'which-key group notified')
+  eq(seen, { 'BufNew:' .. buf, 'BufEnter:' .. buf }, 'only the key-hint group ran, for this buffer')
+  eq(foreign, false, 'repository autocommands still suppressed')
+  vim.api.nvim_del_augroup_by_id(wk)
+end)
+
 ---------------------------------------------------------------------------
 -- T018: US3 — saved help reused across restarts and offline
 ---------------------------------------------------------------------------
