@@ -905,7 +905,8 @@ The sixth review lists these as the limitations the maintainer must record for T
    - a sentence that restates an ID as a separate clause outside a group;
    - a sentence that places a modal word next to a cross-reference of another strength;
    - a summary that gives a multi-modal requirement's clauses in a different order from the source (added after the eighth review);
-   - a faithful merge of consecutive same-strength clauses in a multi-modal requirement, such as "MUST NOT modify or store secrets", which is reported as `modal_unverifiable` (added after the ninth review).
+   - a faithful merge of consecutive same-strength clauses in a multi-modal requirement, such as "MUST NOT modify or store secrets", which is reported as `modal_unverifiable` (added after the ninth review);
+   - a group sentence that includes an ID of unknown strength (outside the section, or only referenced in it), such as "FR-005 and SC-004 …", which is checked as a combined sentence (added after the eleventh review).
 
    T024 should report how often these fire. If they fire often, reconsider them against SC-001.
 3. **Meaning-level changes with no contradicting modal word (FR-004; left to SC-003 human review).**
@@ -1526,3 +1527,28 @@ Success criteria: SC-001 **Partial** (F1/F2; synthetic fixtures only). SC-002 **
 - Maintainer approval of the list.
 - SC-003 and SC-006 (T024).
 - SC-001 with canned summaries of the real Feature 001 sections.
+
+## Rework after the eleventh review — 2026-11-28
+
+Implementer record, not a review. Commit `c0e6f366160eba4b911a5e497fe455ec30c14307` closes F1 and F2 by adding a flag only. In a sentence that names several IDs, an ID of unknown strength (outside the section, or only referenced in it) can no longer make the group count as one strength. The sentence is then checked by the opening-ID or combined-sentence rules. Both of the reviewer's FR-005 + SC-004 sentences, inside the real 002 Functional Requirements section, are flagged. The real-document guard still passes. Limitation 2 is extended to cover faithful group sentences that this now flags. [Regression](../../tests/reader.lua#L1555)
+
+This commit also includes `2884e4d`. The read-only view suppresses autocommands, so which-key never learned the reader's buffer-local mappings and passed `gs` to Neovim's built-in sleep, which the maintainer saw while dogfooding. After attaching, the reader now runs only which-key's own autocommand group (`wk`) for `BufNew` and `BufEnter` on that buffer. Every other autocommand stays suppressed. ["Key hints" test](../../tests/reader.lua)
+
+### Revision and runners
+
+Clean detached checkout. `git status --porcelain=v1 --ignored` was empty before and after.
+
+```text
+$ git rev-parse HEAD
+c0e6f366160eba4b911a5e497fe455ec30c14307
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                      (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+45 passed, 0 failed                      (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+45 passed, 0 failed                      (exit 0)
+```
+
+I reran the reviewer's probes: p31 passes 5/5 and p30 passes 9/9. The other failures are the categories already classified.
