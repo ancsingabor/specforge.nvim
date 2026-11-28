@@ -16,20 +16,79 @@ local function set_of(list)
   return s
 end
 
---- FR-003 limits for a section: max sentences and max words.
+--- FR-003 limits for a section: max sentences (one per requirement,
+--- scenario or paragraph: the non-heading units) and max words.
 function M.limits(section)
-  local units = text.units(section)
-  return { max_sentences = #units, max_words = math.floor(text.word_count(section.text) / 2), units = units }
+  local units, spans = text.units(section)
+  local body = 0
+  for _, u in ipairs(spans) do
+    if u.kind ~= 'heading' then
+      body = body + 1
+    end
+  end
+  return { max_sentences = math.max(body, 1), max_words = math.floor(text.word_count(section.text) / 2), units = units }
 end
 
---- Modal words used with each ID: the modals of the first unit naming it.
-local function modals_by_id(units)
+local function modal_set(s)
+  local set = {}
+  for _, m in ipairs(text.modals(text.strip_ids_and_protected(s))) do
+    set[m] = true
+  end
+  return set
+end
+
+--- Source modal words per ID: a unit's modal words belong to the ID that
+--- opens it (its first ID), so a reference to another ID inside a
+--- requirement does not take that requirement's strength.
+local function source_modals(units)
   local out = {}
   for _, u in ipairs(units) do
-    local mods = text.modals(text.strip_ids_and_protected(text.plain(u)))
-    for _, id in ipairs(text.ids(text.plain(u))) do
-      if not out[id] then
-        out[id] = mods
+    local plain = text.plain(u)
+    local first = text.id_spans(plain)[1]
+    if first then
+      out[first.id] = out[first.id] or {}
+      for m in pairs(modal_set(plain)) do
+        out[first.id][m] = true
+      end
+    end
+  end
+  return out
+end
+
+--- Summary modal words per ID. Within a sentence, the text from one ID up to
+--- the next ID belongs to that ID (text before the first ID belongs to the
+--- first). A segment with no modal word, as in "FR-001 and FR-002 MUST …",
+--- takes the modal words of the next segment that has them.
+local function summary_modals(sentences)
+  local out = {}
+  for _, sentence in ipairs(sentences) do
+    local plain = text.plain(sentence)
+    local spans = text.id_spans(plain)
+    local segs = {}
+    for i, sp in ipairs(spans) do
+      local from = i == 1 and 1 or sp.s
+      local to = spans[i + 1] and (spans[i + 1].s - 1) or #plain
+      local mods = modal_set(plain:sub(from, to))
+      if #segs > 0 and segs[#segs].id == sp.id then
+        for m in pairs(mods) do
+          segs[#segs].mods[m] = true
+        end
+      else
+        segs[#segs + 1] = { id = sp.id, mods = mods }
+      end
+    end
+    local inherited = {}
+    for i = #segs, 1, -1 do
+      if next(segs[i].mods) then
+        inherited = segs[i].mods
+      else
+        segs[i].mods = inherited
+      end
+    end
+    for _, seg in ipairs(segs) do
+      out[seg.id] = out[seg.id] or {}
+      for m in pairs(seg.mods) do
+        out[seg.id][m] = true
       end
     end
   end
@@ -69,29 +128,22 @@ function M.check(section, sentences)
   end
 
   -- Modal strength per ID, without regard to case.
-  local src_modals = modals_by_id(body)
-  local sum_modals = {}
-  for _, s in ipairs(sentences) do
-    local mods = text.modals(text.strip_ids_and_protected(text.plain(s)))
-    for _, id in ipairs(text.ids(text.plain(s))) do
-      sum_modals[id] = sum_modals[id] or {}
-      for _, m in ipairs(mods) do
-        sum_modals[id][m] = true
-      end
-    end
-  end
+  local src_modals = source_modals(body)
+  local sum_modals = summary_modals(sentences)
+  local order = { 'MUST NOT', 'MUST', 'SHOULD', 'MAY' }
   for _, id in ipairs(text.ids(source)) do
-    if sum_ids[id] then
+    if sum_ids[id] and src_modals[id] then
       local have = sum_modals[id] or {}
-      local missing = {}
-      for _, m in ipairs(src_modals[id] or {}) do
-        if not have[m] and not vim.tbl_contains(missing, m) then
+      local missing, found = {}, {}
+      for _, m in ipairs(order) do
+        if src_modals[id][m] and not have[m] then
           missing[#missing + 1] = m
+        end
+        if have[m] then
+          found[#found + 1] = m
         end
       end
       if #missing > 0 then
-        local found = vim.tbl_keys(have)
-        table.sort(found)
         add('modal_changed', string.format('%s: %s expected, found %s', id, table.concat(missing, ', '),
           #found > 0 and table.concat(found, ', ') or 'none'))
       end
@@ -111,7 +163,10 @@ function M.check(section, sentences)
       local units_seen = sum_numbers[n.value]
       local ok = units_seen ~= nil
       if ok and n.unit then
-        ok = units_seen[n.unit] or units_seen[n.unit:gsub('s$', '')] or units_seen[n.unit .. 's'] or false
+        -- The same unit, allowing singular and plural of word units
+        -- ("3 times", "1 time"); short symbols such as "s" must match exactly.
+        local u = n.unit
+        ok = units_seen[u] or (#u > 2 and (units_seen[(u:gsub('s$', ''))] or units_seen[u .. 's'])) or false
       end
       if not ok then
         reported[key] = true

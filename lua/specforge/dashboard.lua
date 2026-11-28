@@ -378,10 +378,12 @@ local function target_window(keep)
 end
 
 --- Show a literal path read-only without autocommands, modelines or swap.
---- An already loaded buffer (possibly modified) is shown untouched.
+--- An already loaded buffer with unsaved edits is shown untouched; an
+--- unmodified one is brought up to date with the file first.
 --- opts: project (canonical) and rel attach the reader to a feature's spec
---- or plan; line moves the cursor; from_win is a window to keep (for opening
---- from another view).
+--- or plan, but only in this read-only view (never over a buffer open for
+--- editing); line moves the cursor; from_win is a window to keep (for
+--- opening from another view).
 function M._show_readonly(path, opts)
   opts = opts or {}
   -- Save and restore *global* values only. vim.o would read the current
@@ -402,6 +404,8 @@ function M._show_readonly(path, opts)
       vim.fn.bufload(buf)
       vim.bo[buf].readonly = true
       vim.bo[buf].modifiable = false
+    else
+      reader.sync_buffer(buf, path)
     end
     vim.bo[buf].buflisted = true
     local keep = opts.from_win
@@ -416,14 +420,20 @@ function M._show_readonly(path, opts)
       win = vim.api.nvim_open_win(buf, false, { split = 'right', win = anchor })
     end
     vim.api.nvim_set_current_win(win)
+    local reader_skipped
     if opts.project and reader.supported(opts.rel) then
-      reader.attach(buf, opts.project, opts.rel)
+      if vim.bo[buf].modifiable then
+        reader_skipped = true
+        message('Reader keys not added: ' .. path .. ' is open for editing in another buffer.')
+      else
+        reader.attach(buf, opts.project, opts.rel)
+      end
     end
     if opts.line then
       local last = vim.api.nvim_buf_line_count(buf)
       vim.api.nvim_win_set_cursor(win, { math.max(1, math.min(opts.line, last)), 0 })
     end
-    return { buf = buf, win = win }
+    return { buf = buf, win = win, reader_skipped = reader_skipped }
   end)
   for opt, val in pairs(saved) do
     vim.api.nvim_set_option_value(opt, val, G)
@@ -495,6 +505,14 @@ function M.open_source(project, rel, opts, on_done)
         end
       end
       local shown, err = M._show_readonly(res.path, { project = project, rel = rel, line = line, from_win = opts.from_win })
+      if shown and opts.locate and vim.bo[shown.buf].modified then
+        -- A buffer with unsaved edits differs from the file: place the
+        -- cursor by the text actually shown when it is still there.
+        local bline = opts.locate(vim.api.nvim_buf_get_lines(shown.buf, 0, -1, false))
+        if bline then
+          vim.api.nvim_win_set_cursor(shown.win, { bline, 0 })
+        end
+      end
       on_done(shown, err, res.path)
     end)
   end)

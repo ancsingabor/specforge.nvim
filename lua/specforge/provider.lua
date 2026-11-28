@@ -86,7 +86,12 @@ end
 --- newlines and tabs become spaces.
 function M.sanitize(s)
   s = s:gsub('\27%[[%d;:?<=>]*[ -/]*[@-~]', ''):gsub('\27%][^\7\27]*\7', ''):gsub('\27%][^\7\27]*\27\\', '')
+  s = s:gsub('\27[P^_X][^\27]*\27\\', '') -- DCS, PM, APC, SOS strings
+  s = s:gsub('\27[ -/]+[0-~]', ''):gsub('\27[0-~]', '') -- charset and two-byte escapes
   s = s:gsub('\194\155[%d;:?<=>]*[ -/]*[@-~]', '')
+  -- Bidirectional and zero-width formatting controls (U+200B-U+200F,
+  -- U+202A-U+202E, U+2066-U+2069, U+FEFF) can disguise displayed text.
+  s = s:gsub('\226\128[\139-\143]', ''):gsub('\226\128[\170-\174]', ''):gsub('\226\129[\166-\169]', ''):gsub('\239\187\191', '')
   s = s:gsub('[\t\n\r]', ' '):gsub('[%z\1-\31\127]', ''):gsub('\194[\128-\159]', '')
   return s
 end

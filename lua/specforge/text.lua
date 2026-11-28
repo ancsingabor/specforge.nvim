@@ -210,16 +210,33 @@ local function split_paragraph(segs, out)
     end
     start = last + 1
   end
-  for i = 1, #chars do
+  -- Closing quotes and brackets may follow the punctuation: `."`, `.)`, `.”`.
+  local function after_closers(j)
+    while true do
+      local c = chars[j]
+      if c == '"' or c == "'" or c == ')' or c == ']' then
+        j = j + 1
+      elseif c == '\226' and chars[j + 1] == '\128' and (chars[j + 2] == '\157' or chars[j + 2] == '\153') then
+        j = j + 3
+      else
+        return j
+      end
+    end
+  end
+  local i = 1
+  while i <= #chars do
     local ch = chars[i]
     if ch == '.' or ch == '!' or ch == '?' then
-      local nxt = chars[i + 1]
-      if nxt == nil or nxt:match('%s') then
+      local j = after_closers(i + 1)
+      local nxt = chars[j]
+      if (nxt == nil or nxt:match('%s')) and j > start then
         if ch ~= '.' or not ends_with_abbreviation(table.concat(chars, '', start, i)) then
-          emit(i)
+          emit(j - 1)
+          i = j - 1
         end
       end
     end
+    i = i + 1
   end
   emit(#chars)
 end
@@ -374,13 +391,14 @@ function M.sentence_at(lines, row, col, sections)
   return nil, sec
 end
 
---- Hashes of every unit in a section (to tell outdated from other sentences).
+--- Every unit of a section as hash -> text (to tell an outdated entry from
+--- an entry for another sentence).
 function M.unit_hashes(lines, sec)
-  local set = {}
+  local map = {}
   for _, u in ipairs(M.unit_spans(lines, sec.range[1], sec.range[2])) do
-    set[sha256(u.text)] = true
+    map[sha256(u.text)] = u.text
   end
-  return set
+  return map
 end
 
 --- Split free text (a summary sentence) at sentence boundaries.

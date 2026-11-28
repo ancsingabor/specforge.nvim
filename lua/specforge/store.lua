@@ -154,7 +154,7 @@ function Artifact:load()
   return rec
 end
 
-M.LOCK_WAIT_MS = 3000
+M.LOCK_WAIT_MS = 1000
 M.LOCK_STALE_S = 10
 
 --- Short exclusive lock around read-merge-write, so concurrent editor
@@ -217,9 +217,53 @@ function Artifact:get_summary(heading_path, occurrence, text_hash)
   return 'missing'
 end
 
+local function words(s)
+  local set, n = {}, 0
+  for w in s:lower():gmatch('[%w\128-\255]+') do
+    if not set[w] then
+      set[w], n = true, n + 1
+    end
+  end
+  return set, n
+end
+
+--- Jaccard similarity of the word sets of two sentences.
+local function similarity(a, b)
+  local wa, na = words(a)
+  local wb, nb = words(b)
+  local both = 0
+  for w in pairs(wa) do
+    if wb[w] then
+      both = both + 1
+    end
+  end
+  local union = na + nb - both
+  return union == 0 and 0 or both / union
+end
+M._similarity = similarity
+
+--- Is `sentence_hash` the current sentence that the stale entry `e` most
+--- likely became? `current` maps the hash of every current sentence in the
+--- section to its text; the most similar sentence wins (ties go to the
+--- sentence being looked up).
+local function became(e, sentence_hash, current)
+  local best, best_score = nil, -1
+  for h, t in pairs(current) do
+    if type(t) == 'string' then
+      local score = similarity(e.sentence or '', t)
+      if score > best_score or (score == best_score and h == sentence_hash) then
+        best, best_score = h, score
+      end
+    end
+  end
+  return best == nil or best == sentence_hash
+end
+
 --- Returns state ('saved'|'outdated'|'missing'), entry, error. `current`
---- optionally holds the hashes of sentences that still exist, so an entry for
---- another unchanged sentence with the same selection is not called outdated.
+--- optionally maps the hash of every sentence that still exists in the
+--- section to its text. An entry whose sentence still exists belongs to that
+--- sentence, and an entry whose sentence changed is outdated only for the
+--- current sentence it most resembles (FR-008), never for a different one.
 function Artifact:get_explanation(heading_path, occurrence, origin, selection, language, sentence_hash, current)
   local rec, err = self:load()
   if not rec then
@@ -234,7 +278,8 @@ function Artifact:get_explanation(heading_path, occurrence, origin, selection, l
       if e.sentence_hash == sentence_hash then
         return 'saved', e
       end
-      if not (current and current[e.sentence_hash]) then
+      if not (current and current[e.sentence_hash])
+        and (not current or became(e, sentence_hash, current)) then
         if not stale or (e.generated_at or '') > (stale.generated_at or '') then
           stale = e
         end

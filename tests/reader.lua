@@ -1071,6 +1071,131 @@ test('US4: a vanished source shows saved results as having no source; dashboard 
   check(before and dashboard._current_row(), 'dashboard navigation still works')
 end)
 
+local function vocab_text()
+  return table.concat(vim.api.nvim_buf_get_lines(vocabulary._state.buf, 0, -1, false), '\n')
+end
+
+local function vocab_cursor(needle)
+  local buf = vocabulary._state.buf
+  local win = vim.fn.bufwinid(buf)
+  vim.api.nvim_set_current_win(win)
+  vim.api.nvim_win_set_cursor(win, { find(buf, needle), 0 })
+end
+
+local function vocab_activate()
+  local res
+  vocabulary.activate(function(ok, err, shown)
+    res = { ok = ok, err = err, shown = shown }
+  end)
+  wait(function()
+    return res
+  end, 'vocabulary jump')
+  return res
+end
+
+test('Review D1: an edit on disk while the view stays loaded is detected; reopen and vocabulary jumps follow the file', function()
+  local p = std_project()
+  registry.add(p)
+  local rel = 'specs/001-widgets/spec.md'
+  local buf = open_via_dashboard(p, rel)
+  fake('reply', summary_reply(FAITHFUL), 'SUMMARY')
+  fake('reply', explanation('főkönyv', 'főkönyv'), 'EXPLAIN')
+  summarize_at(buf, 'FR-002')
+  explain_word(buf, 'ledger.')
+  vim.fn.delete(LOG)
+  -- edit on disk without reloading or wiping the buffer
+  write(p .. '/' .. rel, (SPEC:gsub('within 5 s', 'within 9 s'):gsub('The team keeps a ledger%.', 'The team keeps a paper ledger.')))
+  local view = summarize_at(buf, 'FR-002')
+  contains(summary_text(view), 'outdated: section changed', 'summary outdated in the same view')
+  contains(vim.api.nvim_buf_get_lines(buf, 0, -1, false)[find(buf, '**FR-001**')], 'within 9 s', 'view shows the file')
+  check(vim.bo[buf].readonly and not vim.bo[buf].modifiable and not vim.bo[buf].modified, 'view stays read-only')
+  explain_word(buf, 'ledger.')
+  contains(tip_text(view), 'outdated: sentence changed', 'explanation outdated in the same view')
+  eq(#requests(), 0, 'no request')
+  -- reopening from the dashboard refreshes an unmodified stale buffer
+  write(p .. '/' .. rel, (SPEC:gsub('within 5 s', 'within 7 s')))
+  local again = open_via_dashboard(p, rel)
+  eq(again, buf, 'same buffer')
+  contains(vim.api.nvim_buf_get_lines(buf, 0, -1, false)[find(buf, '**FR-001**')], 'within 7 s', 'reopen shows the file')
+  -- vocabulary jump after lines are inserted above the sentence
+  write(p .. '/' .. rel, '# Inserted\n\nA new first paragraph.\n\nMore.\n\n' .. SPEC)
+  vim.cmd('SpecForgeVocabulary')
+  vocab_cursor('“The team keeps a ledger.”')
+  local res = vocab_activate()
+  check(res.ok, 'jump ok: ' .. tostring(res.err))
+  eq(res.shown.buf, buf, 'loaded buffer reused')
+  local cur = vim.api.nvim_win_get_cursor(res.shown.win)[1]
+  contains(vim.api.nvim_buf_get_lines(buf, cur - 1, cur, false)[1], 'The team keeps a ledger.', 'jump lands on the sentence')
+  check(cur > 7, 'cursor follows the inserted lines')
+end)
+
+test('Review D2: a changed sentence’s explanation is never shown for a different unchanged sentence', function()
+  local p = std_project()
+  local rel = 'specs/001-widgets/spec.md'
+  local buf = open_source(p, rel)
+  fake('reply', explanation('főkönyv (a csapaté)', 'főkönyv'), 'EXPLAIN')
+  explain_word(buf, 'ledger.')
+  write(p .. '/' .. rel, (SPEC:gsub('The team keeps a ledger%.', 'The team keeps a paper ledger.')))
+  buf = reopen(p, rel)
+  vim.fn.delete(LOG)
+  fake('reply', explanation('nyilvántartás', 'nyilvántartás'), 'EXPLAIN')
+  local view = explain_word(buf, 'ledger records')
+  lacks(tip_text(view), 'outdated', 'unchanged sentence is not offered the other sentence’s result')
+  contains(tip_text(view), 'nyilvántartás', 'new explanation for the unchanged sentence')
+  eq(#requests(), 1, 'unexplained sentence made a request')
+  explain_word(buf, 'ledger.')
+  contains(tip_text(view), 'outdated: sentence changed', 'the edited sentence is offered its outdated result')
+  contains(tip_text(view), 'főkönyv (a csapaté)', 'with its own text')
+  eq(#requests(), 1, 'no request for the outdated one')
+end)
+
+test('Review D3: modal words per ID, exact units, and the heading outside the sentence limit', function()
+  local function sec(md)
+    for _, s in ipairs(text.sections(vim.split(md, '\n', { plain = true }))) do
+      if s.heading_path:find('Req', 1, true) then
+        return s
+      end
+    end
+  end
+  local function kinds(r)
+    return vim.tbl_map(function(x) return x.kind .. ':' .. x.detail end, r.problems or {})
+  end
+  local s1 = sec('# Req\n\n- **FR-001** The service MUST encrypt every stored record with the configured key before it is written to disk.\n- **FR-002** The service MAY compress a stored record before writing when the operator enables compression in settings.\n')
+  eq(fidelity.check(s1, { 'FR-001 MAY encrypt records and FR-002 MUST compress them when enabled.' }).status, 'problems', 'swap in one sentence')
+  eq(fidelity.check(s1, { 'FR-001 MUST encrypt records and FR-002 MAY compress them when enabled.' }).status, 'faithful', 'both in one sentence')
+  local s2 = sec('# Req\n\n- **FR-001** The service MUST keep each record and MUST log every change to the operator console promptly.\n- **FR-002** The service MUST keep a copy of every record in the archive folder for the operators to inspect.\n')
+  eq(fidelity.check(s2, { 'FR-001 and FR-002 MUST keep records; changes are logged.' }), { status = 'faithful' },
+    'IDs sharing one predicate keep its modal')
+  local s3 = sec('# Req\n\n- **FR-001** Unlike FR-002, the exporter MUST keep a backup copy of each report it writes to the shared folder.\n- **FR-002** The exporter MUST NOT delete a report from the shared reports folder after it has been written there.\n')
+  eq(kinds(fidelity.check(s3, { 'FR-001: unlike FR-002, a backup MUST be kept.', 'FR-002: reports MUST be deleted after writing.' })),
+    { 'modal_changed:FR-002: MUST NOT expected, found MUST' }, 'strength comes from the requirement that opens with the ID')
+  eq(fidelity.check(s3, { 'FR-001: unlike FR-002, a backup MUST be kept.', 'FR-002: reports MUST NOT be deleted.' }).status, 'faithful', 'faithful control')
+  local s4 = sec('# Req\n\n- **FR-001** The exporter MUST finish writing each report within 5 s of the request and report progress to the console.\n- **FR-002** The exporter MUST keep 5 previous versions of each report in the archive folder for the operators.\n')
+  eq(kinds(fidelity.check(s4, { 'FR-001: writing MUST finish quickly with progress.', 'FR-002: 5 old versions MUST be kept.' })), { 'number_missing:5 s' }, 'dropped unit with a bare 5 elsewhere')
+  eq(kinds(fidelity.check(s4, { 'FR-001: writing MUST finish within 5 min with progress.', 'FR-002: 5 old versions MUST be kept.' })), { 'number_missing:5 s' }, 'changed unit')
+  local s5 = sec('# Req\n\nThe exporter writes reports to the shared folder for every operator who requested them, and it keeps going after errors in single reports without stopping the whole batch.\n')
+  eq(fidelity.limits(s5).max_sentences, 1, 'one paragraph allows one sentence')
+  eq(kinds(fidelity.check(s5, { 'Reports go to the shared folder.', 'Errors do not stop the batch.' })), { 'too_many_sentences:2 sentences, limit 1' }, 'two sentences flagged')
+end)
+
+test('Review: closing quotes after punctuation, escape sequences and bidi controls, writable buffers', function()
+  eq(text.split_sentences('He said "Stop." Then he left. Run it (see the guide.) Then stop.'),
+    { 'He said "Stop."', 'Then he left.', 'Run it (see the guide.)', 'Then stop.' }, 'closers after punctuation')
+  eq(provider.sanitize('a\27Pq#d\27\\b\27(Bc\27cd\226\128\174e\226\129\166f\226\128\139g'), 'abcdefg', 'non-CSI escapes and bidi controls removed')
+  local p = std_project()
+  local rel = 'specs/001-widgets/spec.md'
+  local b = vim.fn.bufadd(p .. '/' .. rel)
+  vim.bo[b].swapfile = false
+  vim.fn.bufload(b)
+  vim.bo[b].modifiable = true
+  vim.api.nvim_buf_set_lines(b, 0, 1, false, { '# Edited title' })
+  local shown = assert(dashboard._show_readonly(p .. '/' .. rel, { project = p, rel = rel }))
+  eq(shown.buf, b, 'modified buffer shown untouched')
+  check(shown.reader_skipped and reader.view(b) == nil, 'no reader keys over a buffer open for editing')
+  eq(vim.api.nvim_buf_get_lines(b, 0, 1, false)[1], '# Edited title', 'unsaved edit kept')
+  check(vim.tbl_isempty(vim.fn.maparg('gs', 'n', false, true)) or vim.fn.maparg('gs', 'n', false, true).buffer ~= 1, 'user mappings not overridden')
+end)
+
 ---------------------------------------------------------------------------
 -- T018: US3 — saved help reused across restarts and offline
 ---------------------------------------------------------------------------
@@ -1156,28 +1281,6 @@ end)
 ---------------------------------------------------------------------------
 -- T020: US5 — vocabulary list
 ---------------------------------------------------------------------------
-
-local function vocab_text()
-  return table.concat(vim.api.nvim_buf_get_lines(vocabulary._state.buf, 0, -1, false), '\n')
-end
-
-local function vocab_cursor(needle)
-  local buf = vocabulary._state.buf
-  local win = vim.fn.bufwinid(buf)
-  vim.api.nvim_set_current_win(win)
-  vim.api.nvim_win_set_cursor(win, { find(buf, needle), 0 })
-end
-
-local function vocab_activate()
-  local res
-  vocabulary.activate(function(ok, err, shown)
-    res = { ok = ok, err = err, shown = shown }
-  end)
-  wait(function()
-    return res
-  end, 'vocabulary jump')
-  return res
-end
 
 test('US5: grouped vocabulary across projects, jumps, deleted source, summary origin, language filter', function()
   local a = std_project('alpha')

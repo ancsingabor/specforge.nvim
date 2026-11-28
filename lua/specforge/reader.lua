@@ -68,6 +68,35 @@ local function buf_lines(buf)
   return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 end
 
+--- Bring an unmodified loaded buffer up to date with its file, so outdated
+--- detection and jumps follow the file on disk even when it changed while
+--- the editor kept focus (FR-008). A buffer with unsaved edits is left
+--- alone. Returns true when the buffer text changed.
+function M.sync_buffer(buf, path)
+  if not (vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf)) or vim.bo[buf].modified then
+    return false
+  end
+  local st = uv.fs_stat(path)
+  if not st or st.type ~= 'file' then
+    return false
+  end
+  local ok, lines = pcall(vim.fn.readfile, path)
+  if not ok then
+    return false
+  end
+  if vim.deep_equal(lines, buf_lines(buf)) then
+    return false
+  end
+  local modifiable, readonly = vim.bo[buf].modifiable, vim.bo[buf].readonly
+  vim.bo[buf].readonly = false -- avoid W10 while the view is refreshed
+  vim.bo[buf].modifiable = true
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = modifiable
+  vim.bo[buf].readonly = readonly
+  vim.bo[buf].modified = false
+  return true
+end
+
 local function source_win(view)
   local win = vim.fn.bufwinid(view.buf)
   return win ~= -1 and win or nil
@@ -387,6 +416,9 @@ end
 
 --- Explain a selection {text, start, finish} in the source buffer.
 function M.explain_source(view, sel, opts)
+  if M.sync_buffer(view.buf, view.path) then
+    return refuse(view, 'The file changed on disk and the view was reloaded. Select the text again.')
+  end
   local lines = buf_lines(view.buf)
   local unit = text.sentence_at(lines, sel.start[1], sel.start[2])
   if not unit then
@@ -575,7 +607,7 @@ local function summary_explain(view, visual, force)
   end
   local current = {}
   for _, s in ipairs(sum.entry.sentences) do
-    current[text.sha256(s)] = true
+    current[text.sha256(s)] = s
   end
   local sentence = sum.entry.sentences[kind.index]
   return M.explain_ctx(view, {
@@ -662,6 +694,7 @@ end
 --- source cursor, or of opts.section.
 function M.summarize(view, opts)
   opts = opts or {}
+  M.sync_buffer(view.buf, view.path)
   local lines = buf_lines(view.buf)
   local secs = text.sections(lines)
   local sec
