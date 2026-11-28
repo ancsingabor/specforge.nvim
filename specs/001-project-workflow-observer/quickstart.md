@@ -8,6 +8,12 @@ git rev-parse HEAD
 nvim --headless --clean -l tests/observer.lua
 ~~~
 
+For offline evidence (FR-008, SC-004), run the same suite with all network access denied. The script first checks that a probe connection fails under the macOS `sandbox-exec` deny profile, then runs the runner inside it; child editor sessions and Git inherit the denial. Run it from a normal terminal, because `sandbox-exec` cannot start inside another sandbox.
+
+~~~sh
+tests/offline.sh
+~~~
+
 The independent reviewer records the tested commit, working tree state, results and failures. Use a clean checkout for evidence tied to a commit.
 
 | Requirement | Headless fixture and expected result |

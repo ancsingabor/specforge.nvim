@@ -915,10 +915,30 @@ end)
 ---------------------------------------------------------------------------
 
 --- Run Lua in a separate editor session sharing the isolated state.
+--- Child sessions run with the same network/subprocess guards as the parent
+--- (FR-008): any call fails the session with exit code 3.
+local CHILD_GUARD = [==[
+local __calls = {}
+for _, g in ipairs({
+  { vim.uv, 'new_tcp' }, { vim.uv, 'new_udp' }, { vim.uv, 'new_pipe' }, { vim.uv, 'getaddrinfo' },
+  { vim.uv, 'spawn' }, { vim, 'system' }, { vim.fn, 'jobstart' }, { vim.fn, 'system' },
+  { vim.fn, 'systemlist' }, { io, 'popen' }, { os, 'execute' },
+}) do
+  local orig = g[1][g[2]]
+  g[1][g[2]] = function(...)
+    __calls[#__calls + 1] = g[2]
+    return orig(...)
+  end
+end
+]==]
+
 local function session(lua)
   local file = TMP .. '/session-' .. uv.hrtime() .. '.lua'
   write(file, 'vim.opt.runtimepath:prepend(' .. vim.inspect(ROOT) .. ')\n'
-    .. 'local function wait(c) assert(vim.wait(10000, c, 5), "timeout") end\n' .. lua)
+    .. 'local function wait(c) assert(vim.wait(10000, c, 5), "timeout") end\n' .. CHILD_GUARD
+    .. 'local __ok, __err = pcall(function()\n' .. lua .. '\nend)\n'
+    .. 'if #__calls > 0 then io.stderr:write("guarded calls: " .. table.concat(__calls, ",")) os.exit(3) end\n'
+    .. 'if not __ok then error(__err) end\n')
   return vim.system({ 'nvim', '--headless', '--clean', '-l', file },
     { env = { XDG_STATE_HOME = STATE }, text = true })
 end
@@ -928,6 +948,12 @@ local function session_wait(lua)
   check(r.code == 0, 'session failed: ' .. (r.stderr or '') .. (r.stdout or ''))
   return vim.trim((r.stdout or '') .. (r.stderr or ''))
 end
+
+test('FR-008: child-session guard fails a session that starts a process', function()
+  local r = session('vim.fn.system({ "true" })'):wait()
+  eq(r.code, 3, 'guarded call detected in child session')
+  check((r.stderr or ''):find('guarded calls: system', 1, true), 'guard names the call')
+end)
 
 test('US4: registration survives restart, removal survives a second restart, repos untouched', function()
   local a, b, base = two_projects()
