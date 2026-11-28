@@ -212,3 +212,112 @@ offline: network-deny profile active (probe connection failed as expected)
 ```
 
 The reviewer's own probes (`p4_outdated.lua`, `p5_fidelity.lua` and the rest) were rerun against this tree with no failures. The one check that now fails, A2, is the one that demonstrated D1: it asserted that the stale buffer was reused. A fresh independent review at this commit is still needed.
+
+## Independent re-review of T023 — 2026-11-28
+
+**Verdict: fail.** The rework fixes D1 and the reported cases of D3, and all three runners pass. D2 is only partly fixed. The implementer's record says a changed sentence's explanation is "never offered for a different, unchanged sentence", but two reproducible cases still do this. The rework also introduced false failures in the fidelity check (N2, N3) and a low-severity sync problem for files that are not UTF-8 (N1). Constitution VI makes the remaining D2 failure block a pass. SC-003 and SC-006 (T024) are still outstanding.
+
+The verifier is the same separate agent session as in the first review. It has no access to the implementer's reasoning or session, and it did not take the rework record on trust. It did not run the real provider (`claude`), made no network model calls and changed no code or tests. This section is its only change.
+
+### Revision and runners
+
+The checks ran on macOS arm64 in a clean detached worktree (`git worktree add --detach … d579413`). `git status --porcelain=v1 --ignored` printed nothing before the runners, after the runners and after all probes. Exit statuses were captured without pipes.
+
+```text
+$ git rev-parse HEAD
+d579413633daee4cb957454c8ce188dd65f69f9e
+$ nvim --version | head -3
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                                   (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+31 passed, 0 failed                                   (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+31 passed, 0 failed                                   (exit 0)
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+### Status of earlier defects
+
+- **D1 — Fixed for UTF-8 artifacts.** `reader.sync_buffer` ([reader.lua](../../lua/specforge/reader.lua#L75)) brings an unmodified buffer up to date with the file before `gs`, `gS`, `K` and `gK`, and when the dashboard reopens a loaded buffer. All my original D1 checks now pass: same-view `gs` gives outdated, dashboard reopen shows the file, the explanation is outdated, and the vocabulary jump follows inserted lines. Check A2 now "fails" as intended, because it asserted the stale buffer. New sync probes passed:
+  - The view stays readonly, nomodifiable and unmodified after a sync, and the key hint survives.
+  - The first `K` after an edit is refused with a reload notice and makes no request. The next `K` works.
+  - An unreadable file (mode 000) is not synced. The view is kept, and the summary and tooltip report "source file is unreadable".
+  - A vanished file gives "no source" and keeps the text.
+  - CRLF and BOM files that did not change are not reported as changed (`readfile()` strips both).
+  - A writable, unmodified buffer opened elsewhere is synced and stays writable, but gets no reader keys (`reader_skipped`).
+  - A modified buffer is left untouched, keeps its unsaved text and stays modified. Its file on disk is untouched.
+  - See N1 for files that are not UTF-8.
+- **D2 — Partly fixed.** A stale entry now counts as outdated only for the current sentence most similar to it ([store.lua](../../lua/specforge/store.lua#L249)). The reported case passes, and so does an edit that removes the selection from the edited sentence (the other sentence gets a new request). An unchanged sentence that only moved is reused. Two cases still fail; see the reproduction below:
+  - **Near-identical sentences.** Ties go to the sentence being looked up, so both sentences get the old explanation.
+  - **A heavy rewrite.** The old sentence now resembles a different, unchanged sentence more than its own new form.
+- **D3 — Fixed for every reported case.** These are now flagged: swapped modals in one sentence, `MUST NOT`→`MUST` after an earlier cross-reference, `5 s`→`5 min` or dropped with a bare `5` elsewhere, and two sentences for one paragraph. `"FR-001 and FR-002 MUST …"`, comma lists, `User Story N` and `US1` forms, and tables pass. The new segmentation and splitting cause false failures (N2, N3).
+- **Earlier observations.** These are fixed: `."` and `.)` sentence ends, DCS/charset/RIS remnants, bidi and zero-width controls, and the lock wait (now about 1 s). The reader is no longer added to writable buffers. Still open: “U.S.” splits a sentence. The record also says the reviewer's probes had only A2 failing; L2 also "fails" now, because it was calibrated to the old 3 s wait.
+
+### New defects
+
+**N1 — Files that are not UTF-8 are treated as changed and their buffer text is replaced with raw bytes (low).** `sync_buffer` compares `readfile()` bytes with the buffer, which Neovim has converted using `fileencodings`.
+
+Reproduction:
+1. Write a spec in latin1 containing `caf\233`.
+2. Open it from the dashboard. `fileencoding` is `latin1`.
+3. Press `K`. It is refused with "The file changed on disk…" although nothing changed.
+4. The line now shows `caf�`.
+
+The file itself is not written. Spec Kit artifacts are normally UTF-8.
+
+**N2 — Modal check false failures when an ID follows its clause or one unit names two IDs with different strengths (FR-006, SC-001).** Summary text up to the next ID belongs to the earlier ID, and a trailing ID with no modal after it gets none ([fidelity.lua](../../lua/specforge/fidelity.lua#L62)). On the source side, every modal word in a unit belongs to its first ID ([fidelity.lua](../../lua/specforge/fidelity.lua#L43)). The section has FR-001 MUST, FR-002 MUST and FR-003 MAY. These faithful summaries are flagged:
+- `Records and archives MUST be encrypted (FR-001, FR-002).` gives `modal_changed: FR-002: MUST expected, found none`.
+- `… MUST be encrypted (FR-001, FR-002), and records MAY be compressed (FR-003).` gives `FR-002: MUST expected, found MAY` and `FR-003: MAY expected, found none`.
+- With the plan-style source unit “Per FR-002 the worker MUST ask …, while FR-005 MAY batch …”, the faithful summary `Per FR-002 the worker MUST ask first; FR-005 MAY batch uploads.` gives `FR-002: MAY expected, found MUST`.
+
+These regressed: the previous pooled check passed all three. A verbatim copy of all 37 real sections of the Feature 001 and 002 specs and plans raised no modal or number problem, so these source patterns do not occur in the current documents. Trailing-ID summaries depend on what the model writes.
+
+**N3 — A quoted label ending with a period splits a summary sentence (FR-003, FR-006).** The new closer handling ([text.lua](../../lua/specforge/text.lua#L214)) ends a sentence after `."` when whitespace follows. With a one-requirement section, `FR-001: the status bar MUST show "Done." until the next export.` gives `too_many_sentences: 2 sentences, limit 1`. Source sentences with such labels are split the same way, so an explanation's context becomes half a sentence.
+
+**Observation.** Unit matching treats `5 s` and `5 seconds` (and `90 seconds` and `90 s`) as different and reports `number_missing`. This also happened before the rework. "1 time" is not parsed as a unit, so the singular and plural tolerance in the record does not cover `time`.
+
+### Requirement coverage (re-review)
+
+- **FR-001 — Covered.** Spec and plan get the reader, and tasks does not. Opening makes no provider call. A buffer that is open for editing gets no reader keys, and the dashboard says so.
+- **FR-002 — Partial.** D2 still fails in the near-identical and heavy-rewrite cases.
+- **FR-003 — Partial.** The heading no longer counts toward the sentence limit. N3 is a false failure.
+- **FR-004 — Covered for structure.** All D3 false passes are closed. Meaning-level fidelity belongs to SC-003 (T024).
+- **FR-005 — Covered.** All 19 per-operation snapshots pass again. Sync never writes to the file, and a modified buffer's file stays untouched.
+- **FR-006 — Partial.** No false passes found, but N2, N3 and the unit-spelling observation are false failures.
+- **FR-007 — Covered.**
+- **FR-008 — Covered** for UTF-8 artifacts (D1 fixed). N1 is low severity.
+- **FR-009 — Covered.** The secret-config probe and the offline restart pass.
+- **FR-010 — Covered.** The lock, merge and corrupt-file probes pass, and the lock wait is now about 1 s.
+- **FR-011 — Covered.** The sanitizing probes leave no control bytes and no visible remnants.
+- **FR-012 — Covered.** The vocabulary jump follows the file. The offline restart probe passes.
+
+Success criteria: SC-001 **Partial** (synthetic fixtures; N2/N3). SC-002 **Covered**. SC-004 **Covered**. SC-005 **Covered**. SC-007 **Partial** (D2 residual). SC-008 **Covered**. SC-003 and SC-006 are **not checked** (T024).
+
+### Probes
+
+I reran all of the first review's probes against this tree. p1, p2, p5, p8 and p9 passed. p4 failed only A2, and p7 only L2, both as explained above. New probes:
+- **`p10_sync.lua`** (sync, writable and modified buffers, unreadable and vanished files, CRLF, BOM, latin1): 18 of 20 passed. The two failures are N1.
+- **`p11_similar.lua`** (outdated matching): 7 of 10 passed. The failures are the D2 residual. One "rewritten sentence gets a new request instead of its outdated result" is not misleading.
+- **`p12_fid2.lua`** (segmentation, sentence limit, units, quotes): the failures are N2, N3 and the unit-spelling observation.
+- **`p13_verbatim.lua`** (real documents): no modal or number problems. The only reports are `missing_id` for user-story IDs that appear only in headings, which the probe left out.
+
+**D2 residual reproduction.**
+1. In one section, write “The team keeps a ledger. The team keeps a ledger book.”
+2. Press `K` on “ledger” in the first sentence.
+3. Change the first sentence on disk to “The team keeps a paper ledger.” Press `K` once and accept the reload notice.
+4. Press `K` on “ledger” in “The team keeps a ledger book.”, which is unchanged and was never explained. The tooltip shows the first sentence's explanation, labelled `outdated: sentence changed`, and no request is made.
+
+Heavy rewrite variant: start with “The team keeps a ledger. The team keeps a journal of ledger changes.”, and rewrite the first sentence to “Accounts are tracked in a ledger by staff.”. `K` on “ledger” in the unchanged second sentence then shows the first sentence's explanation as outdated.
+
+### Missing evidence
+
+- SC-003 and SC-006 (T024).
+- SC-001 with canned summaries of the real Feature 001 sections.
+- Regression cases for the D2 residual, N2 and N3.
+- If the D2 heuristic is to be accepted as a known limitation rather than fixed, that decision belongs to the maintainer and should be recorded against US1-2 and FR-002.
