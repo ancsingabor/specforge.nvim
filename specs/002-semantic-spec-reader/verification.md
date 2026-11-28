@@ -498,3 +498,116 @@ I reran the reviewer's probes against this tree:
 - A2 (p4) and L2 (p7) fail by design.
 
 A fresh independent review at this commit is still needed.
+
+## Fourth independent review of T023 — 2026-11-28
+
+**Verdict: fail.** The third rework fixes R1, R2 and R3 exactly as reproduced, closes the sync timestamp gap and adds the spelled-out byte units. All three runners pass, and all earlier probes pass apart from the two that assert pre-fix behaviour. New probes aimed at the changed rules still found unsafe outputs, kind (a), in two areas. Saved explanations can be shown for the wrong sentence, and the fidelity check passes defective summaries written in the common “… MUST … per FR-001” style. Either one breaks the stated design rule that an undecidable case fails safe. The fail-safe findings, kind (b), are listed separately with a view on which can be accepted. SC-003 and SC-006 (T024) remain outstanding.
+
+The verifier is the same separate agent session as in the earlier reviews. It has no access to the implementer's reasoning and did not take the "Third rework" record on trust. It did not run the real provider (`claude`), made no network model calls and changed no code or tests. This section is its only change.
+
+### Revision and runners
+
+The checks ran on macOS arm64 in a clean detached worktree (`git worktree add --detach … bbb1ee6`). `git status --porcelain=v1 --ignored` printed nothing before the runners, after the runners and after all probes.
+
+```text
+$ git rev-parse HEAD
+bbb1ee6e4f2ec70eb68c542e998a0debd28850cd
+$ nvim --version | head -3
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                                   (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+38 passed, 0 failed                                   (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+38 passed, 0 failed                                   (exit 0)
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+### Earlier probes rerun
+
+- **Passed:** p1, p2 (19 snapshots), p5, p8 (offline restart), p9, p10, p11, p12, p13b (47 real sections, 0 problems), p14 (24/24), p15 (R2 cases now flagged), p16 (15/15, now including the restored-timestamp edit), and the live tooltip check.
+- **Failed by design:** p4 A2 asserts the old stale buffer, and p7 L2 asserts the old 3 s lock wait.
+
+### Status of R1–R3 and the observation
+
+- **R1 — Fixed as reproduced.** The added sentence now gets a new request. The cost is kind (b): the rewritten sentence also gets a new request instead of its outdated result (B2 below). The new single-new-sentence rule creates kind (a) cases (B3–B5).
+- **R2 — Fixed as reproduced.** Both mixed-style examples are flagged. New kind (a) cases exist in single-style sentences (D1–D3, P3).
+- **R3 — Fixed.** “npm then …” and “iOS builds …” start new sentences. A lowercase second summary sentence is flagged. The rule now only continues a sentence after a closing quote or bracket, or after an initialism. Rare real breaks in those positions are still merged (L5, L6, L8).
+- **Sync timestamp observation — Fixed.** The signature now includes inode and ctime ([reader.lua](../../lua/specforge/reader.lua#L77)). A same-size in-place write with the mtime restored is detected, and so is an atomic replace with the mtime restored. A chmod alone re-reads the file and reports no change. The view stays read-only.
+- **Byte units — Fixed.** `2 GB` equals `2 gigabytes` and `512 KB` equals `512 kilobytes`. `2 GiB` is still flagged.
+
+### Findings, sorted
+
+**(a) Unsafe — wrong output**
+
+- **B3–B5. A saved explanation is shown for a different sentence (FR-002, US1-2, SC-007).** `became` ([store.lua](../../lua/specforge/store.lua#L254)) offers a stale entry whenever the looked-up sentence is the only *new* sentence in the section containing the selection. It does not check that the old sentence turned into it. The tooltip shows the old sentence's meaning, labelled `outdated: sentence changed · gK to explain again`, and makes no request. Reproduction: in a section containing “The team keeps a ledger. Operators sign every entry.”, press `K` on “ledger”. Then change the file on disk in one of three ways and press `K` on “ledger” in the new sentence:
+  - **B3:** rewrite the first sentence to “The team keeps a journal.” and add “Every ledger entry is reviewed weekly.”.
+  - **B4:** delete the first sentence and add “The auditors print the ledger at year end.”.
+  - **B5:** move “The team keeps a ledger.” to another section and add “A ledger summary is printed monthly.” in its place.
+- **D1–D3. A defective summary is labelled faithful when an ID follows its modal clause without brackets (FR-004, FR-006, SC-001).** `id_style` ([fidelity.lua](../../lua/specforge/fidelity.lua#L93)) classifies an ID followed by more words as *leading*, so the sentence is read forward. In “… MAY … per FR-001, MUST … per FR-002, …”, each modal word is then credited to the ID that *follows* it. Take a section where FR-001 MUST encrypt and FR-002 MAY compress. These summaries are labelled `faithful`, although read naturally they swap the two strengths:
+  - **D1:** `Records MAY be encrypted per FR-001, MUST be compressed per FR-002, and logs MAY be kept.`
+  - **D2:** `Encryption MAY apply to FR-001 records, compression MUST apply to FR-002 records, and copies MAY be kept.`
+  - **D3:** `Records MAY be encrypted as FR-001 requires; compression MUST happen as FR-002 says, and it MAY be skipped.`
+
+  D1 was already accepted as faithful at `e6d327e`; my earlier probes did not cover this style. The same sentences with bracketed citations (`(FR-001)`) are read correctly.
+- **P3. Plan prose of the same shape gives the source modal word to the wrong ID (FR-006; latent).** The source “The worker MUST ask the owner before any remote deletion per FR-002, and it MAY batch uploads per FR-005 …” is attributed FR-002 = MAY. A summary that weakens FR-002 to MAY, `The worker MAY ask per FR-002 first and MAY batch per FR-005.`, is labelled `faithful`. The current Feature 001 and 002 specs and plans contain **no** unit that cites IDs mid-sentence together with modal words (`p21_scan.lua`: 0), so this is latent for today's documents.
+- **L5, L6, L8. Real sentence breaks hidden by the continuation rule (FR-003; low, contrived).**
+  - **L5:** `He typed "Save." npm then ran.` is one unit.
+  - **L6:** `Shipping goes to the U.S. iOS orders ship later.` is one unit.
+  - **L8:** for a one-paragraph section, `Reports go to the "shared" folder (always.) errors do not stop the batch.` passes the one-sentence limit.
+
+  I consider these acceptable as recorded known limitations. Each needs a lowercase word right after a quoted or bracketed sentence ending or an initialism.
+
+**(b) Fail-safe — extra request or faithful summary flagged**
+
+- **B2.** After R1's edit (rewrite plus an added sentence holding the same word), the rewritten sentence gets a new request instead of its outdated result. **Acceptable** as a known limitation.
+- **B7.** A selection that is a substring of a word in another new sentence (“led” in “ledger”) counts as ambiguous and gets a new request. **Acceptable.**
+- **F1.** `Records MUST be encrypted per FR-001 and MAY be compressed per FR-002.` is flagged (both readings disagree, so nothing is credited). This is the faithful counterpart of D1 and a very natural phrasing.
+- **F7.** `Records MUST be encrypted [FR-001] and MAY be compressed [FR-002].` is flagged, because `text.plain` removes square brackets before the citation check ([text.lua](../../lua/specforge/text.lua#L431)), so bracketed IDs look like leading IDs.
+- **F4, F5, F6, P4.** These are flagged:
+  - **F4:** `… FR-001 and FR-002 respectively.`
+  - **F5:** `FR-001 (unlike FR-002) MUST …, and FR-002 MAY …`
+  - **F6:** `Encryption MUST apply to FR-001 records and compression MAY apply to FR-002 records.`
+  - **P4:** the faithful summary of the P3 plan sentence.
+- **Acceptability.** F4 and F5 are acceptable as known limitations. F1, F6 and F7 are acceptable only together with a fix for D1–D3: they come from the same misreading of “per/to FR-xxx” and square-bracket citations. If the model uses those styles in T024, they will flag a large share of faithful summaries and work against SC-001.
+
+**Safe behaviours confirmed.** These cases are all classified correctly:
+- **Defective summaries flagged** (5 cases): bracketed citations mid-sentence (D4), mixed styles (D5, D6), trailing groups with “and” (D7) and nested brackets (D8).
+- **Faithful summaries pass** (3 cases): leading IDs (F3), parenthesised citations (F2), and nested parenthesised citations with an SC reference (F8).
+
+### Requirement coverage (fourth review)
+
+- **FR-001 — Covered.**
+- **FR-002 — Partial.** B3–B5 are kind (a).
+- **FR-003 — Partial.** L8 is a low, contrived case, acceptable if recorded.
+- **FR-004 — Partial.** D1–D3: a swapped modal strength passes in “per FR-xxx” phrasing.
+- **FR-005 — Covered.**
+- **FR-006 — Partial.** D1–D3 and P3 are kind (a). F1 and F4–F7 are kind (b).
+- **FR-007 — Covered.**
+- **FR-008 — Covered.** The signature gap is closed.
+- **FR-009 — Covered.**
+- **FR-010 — Covered.**
+- **FR-011 — Covered.**
+- **FR-012 — Covered.**
+
+Success criteria: SC-001 **Partial**. SC-002 **Covered**. SC-004 **Covered**. SC-005 **Covered**. SC-007 **Partial** (B3–B5). SC-008 **Covered**. SC-003 and SC-006 are **not checked** (T024).
+
+### New probes
+
+- **`p17_became.lua`:** single-new-sentence rule, B1–B7.
+- **`p18_style.lua`:** citation and leading-ID classification, mixed fallback, splitting, byte units; D1–D8, F1–F8, P1–P2, L1–L8, U1–U2.
+- **`p19_plan.lua`:** P3 and P4.
+- **`p20_sig.lua`:** inode and ctime signature, 5 of 5 passed.
+- **`p21_scan.lua`:** exposure of the real documents to P3.
+
+### Missing evidence
+
+- SC-003 and SC-006 (T024).
+- SC-001 with canned summaries of the real Feature 001 sections.
+- Fixes or recorded decisions for every kind (a) finding.
+- Recorded known-limitation entries for the accepted kind (b) findings and for L5, L6 and L8.
