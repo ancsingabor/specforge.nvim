@@ -1183,3 +1183,84 @@ I reran all the reviewer's probes against this tree:
 - p28 (real FR-005 swap) passes 2/2, and so does every probe that passed before.
 - p26 fails only Z14, which is meaning-level and covered by limitation 3.
 - The other failures are the categories already classified.
+
+## Ninth independent review of T023 — 2026-11-28
+
+**Verdict: fail. Z2 is closed as reproduced, including the real FR-005 swap. But collapsing consecutive repeats hides a single-clause inversion (C1/C2).** If a clause's modal word is changed to match a neighbouring run (MUST → MUST NOT next to an existing MUST NOT, or the reverse), the collapsed sequence stays the same and the summary passes. A probe reproduces this on the real FR-009 of this spec. The order rule itself only adds flags; the collapsing is what lets defective summaries through. A flag-only change closes it (below). SC-003 and SC-006 stay with T024.
+
+The verifier is the same separate agent session as in the earlier reviews. It has no access to the implementer's reasoning and did not take the "Rework after the eighth review" record on trust. It did not run the real provider (`claude`), made no network model calls and changed no code or tests. This section is its only change. The "Approved by" line was left as it was.
+
+### Revision and runners
+
+The checks ran on macOS arm64 in a clean detached worktree (`git worktree add --detach … 26123d9`). `git status --porcelain=v1 --ignored` printed nothing before the runners, after the runners and after all probes.
+
+```text
+$ git rev-parse HEAD
+26123d9066a0d9591bbe47a2cda8f806f016ce3f
+$ nvim --version | head -3
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                                   (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+42 passed, 0 failed                                   (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+42 passed, 0 failed                                   (exit 0)
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+### Probes rerun
+
+All probes p1–p28 were rerun:
+- **p28 (real FR-005 swap):** now flagged as `modal_changed: FR-005: modal words in the order MUST NOT, MUST, MUST NOT expected, found MUST, MUST NOT, MUST`. 2 of 2 pass.
+- **p26 sweep:** only Z14 still fails, and it is meaning-level (limitation 3).
+- **All others:** results match the eighth review, apart from expected by-design, kind (b) and meaning-level failures.
+- **p8 and p21:** p8 (offline restart) passes, and p21 still reports 0 exposed units.
+
+### Z2
+
+**Closed as reproduced.** The ordered-sequence check catches the real FR-005 inversion and the synthetic FR-004 swap. Comparing order can only add `modal_changed` flags on top of the existing set check, so the order rule cannot make a summary pass that failed before.
+
+### Kind (a) finding
+
+**C1/C2 — Collapsing consecutive repeats hides a single inverted clause (FR-004, FR-006).** `modal_seq` collapses consecutive repeats on both sides ([fidelity.lua](../../lua/specforge/fidelity.lua#L44)). The check compares the collapsed sequences ([fidelity.lua](../../lua/specforge/fidelity.lua#L243)). Changing a clause's modal word to that of an adjacent clause therefore leaves both the set and the collapsed order unchanged (`p29_collapse.lua`).
+
+- **C1 (real FR-009):** the source sequence is MUST, MUST, MUST, MUST NOT, MUST, collapsed to MUST, MUST NOT, MUST. Reproduction: in a summary that copies the Functional Requirements section word for word, change FR-009's third clause to “An explanation request MUST NOT send the selection, its sentence and its section.” The check reports **no modal problem**. The uncollapsed sequence MUST, MUST, MUST NOT, MUST NOT, MUST collapses to the same three words.
+- **C2 (synthetic):** the source is “MUST NOT modify the source file, MUST NOT store any secret …, and MUST label every summary as derived”. The summary `FR-001 MUST NOT modify the source, MUST store secrets, and MUST label summaries as derived.` reports **no modal problem**.
+- **Also exposed:** the real 001 FR-004 (MUST, MUST, MUST NOT, MUST, MUST) is open to the same move: “the dashboard MUST NOT show ‘Phase unknown’” or “any retained observation MUST NOT show its original time”.
+
+These are not the rebinding residue in limitation 3. There, every clause keeps a modal word of the source sequence in order. Here, a clause's strength actually changes, and the uncollapsed sequence shows it.
+
+**Fail-safe fix:** compare the *uncollapsed* sequences. When they differ but the collapsed sequences are equal (a faithful summary that merges “MUST NOT A or B”, which the collapsing was meant to allow, C3), report `modal_unverifiable` instead of passing. Inversions are then never passed, and faithful merges become a kind (b) flag for limitation 2.
+
+### Known limitations list
+
+Items 1–7 are accurate as written. Item 3's last bullet (order-preserving rebinding) correctly describes the residue of the order rule, and item 2's added bullet correctly lists the order flags. The list is **not complete** for C1/C2, which is kind (a) and should be fixed, not recorded. After the fix above, add “a faithful summary that merges consecutive clauses of the same strength in a multi-modal requirement” to item 2.
+
+### Requirement coverage (ninth review)
+
+- **FR-001 — Covered.**
+- **FR-002 — Covered.**
+- **FR-003 — Covered.** Limitation 1 pending approval.
+- **FR-004 — Partial.** C1/C2.
+- **FR-005 — Covered.**
+- **FR-006 — Partial.** C1/C2. Everything else is kind (b) or meaning-level.
+- **FR-007 — Covered.**
+- **FR-008 — Covered.**
+- **FR-009 — Covered.**
+- **FR-010 — Covered.**
+- **FR-011 — Covered.**
+- **FR-012 — Covered.**
+
+Success criteria: SC-001 **Partial** (C1/C2; synthetic fixtures only). SC-002 **Covered**. SC-004 **Covered**. SC-005 **Covered**. SC-007 **Covered** for the headless part. SC-008 **Covered**. SC-003 and SC-006 are **not checked** (T024).
+
+### Missing evidence
+
+- A fix and regression cases for C1 (real FR-009) and C2, then re-verification.
+- An updated item 2 and maintainer approval of the list.
+- SC-003 and SC-006 (T024).
+- SC-001 with canned summaries of the real Feature 001 sections.
