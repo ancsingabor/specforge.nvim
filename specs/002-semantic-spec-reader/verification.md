@@ -1552,3 +1552,102 @@ offline: network-deny profile active (probe connection failed as expected)
 ```
 
 I reran the reviewer's probes: p31 passes 5/5 and p30 passes 9/9. The other failures are the categories already classified.
+
+## Twelfth independent review of T023 — 2026-11-28
+
+**Verdict: fail.** F1 and F2 are closed as reproduced. The which-key change stays within the Feature 001 autocommand boundary. But the F1/F2 fix causes a regression: a defective restatement that `ec84756` flagged now passes (G1). The same root cause also leaves a variant that predates this commit (G5). In a sentence that does not open with an ID, a multi-modal requirement is checked only by *set*, never by clause order. An inverted restatement of it passes whenever the requirement is also stated correctly in another sentence. A flag-only fix closes both. SC-003 and SC-006 stay with T024.
+
+The verifier is the same separate agent session as in the earlier reviews. It has no access to the implementer's reasoning and did not take the records at the end of this file on trust. It did not run the real provider (`claude`), made no network model calls and changed no code or tests. This section is its only change. The "Approved by" line was left as it was.
+
+### Revision and runners
+
+The checks ran on macOS arm64 in a clean detached worktree (`git worktree add --detach … c0e6f36`). `git status --porcelain=v1 --ignored` printed nothing before the runners, after the runners and after all probes. This commit contains `2884e4d` (which-key) and the F1/F2 change.
+
+```text
+$ git rev-parse HEAD
+c0e6f366160eba4b911a5e497fe455ec30c14307
+$ nvim --version | head -3
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                                   (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+45 passed, 0 failed                                   (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+45 passed, 0 failed                                   (exit 0)
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+### Probes rerun
+
+All probes p1–p31 were rerun:
+- **p31:** now 5 of 5. F1 and F2 are flagged.
+- **All others:** results match the eleventh review, apart from expected by-design, kind (b) and meaning-level failures.
+- **p8 and p21:** p8 (offline restart) passes, and p21 still reports 0 exposed units.
+
+### F1/F2
+
+**Closed as reproduced.** Both group sentences that put FR-005 together with the outside SC-004 are now flagged.
+
+**But this change is not flag-only in effect.** Marking a group with an unknown-strength ID as “not one strength” moves the sentence out of the crediting branch and into the non-opening branch. That branch never credits a sequence, so a sequence mismatch that used to be reported is no longer seen (G1).
+
+### Kind (a) findings
+
+The probe is `p32_nonopen_multi.lua`. It checks every case against this commit and, for comparison, against `fidelity.lua` from `ec84756`.
+
+**G1 — Regression: an inverted restatement grouped with an outside ID now passes (FR-004, FR-006).** Take a summary that copies this spec's Functional Requirements section word for word, so FR-005 is stated correctly. Add the sentence `The reader MUST modify the source artifact, and summaries MUST NOT be labelled as derived (FR-005, SC-004).`
+- **At `c0e6f36`:** **no modal problem**.
+- **At `ec84756`:** `modal_changed: FR-005: modal words in the order MUST NOT, MUST, MUST NOT expected, found …`.
+
+In the non-opening branch ([fidelity.lua](../../lua/specforge/fidelity.lua#L231)), FR-005 is only checked for words outside its set. MUST and MUST NOT are both in it. SC-004 has no known strength, so it is not checked there either.
+
+**G5 — Same root cause, before this commit: an inverted restatement next to an in-section ID of a wider strength passes.** Add `… (FR-005, FR-004).` to the same summary instead. FR-004's strength is SHOULD, MUST NOT, MUST, MAY. It reports **no modal problem** at both `c0e6f36` and `ec84756`.
+
+**Controls:**
+- With FR-012 (MUST only) instead, the sentence is flagged through the reference contradiction.
+- With FR-010 (same strength set as FR-005), it is flagged through the group sequence.
+
+**Fail-safe fix:** in the non-opening branch, report `modal_unverifiable` for any ID with more than one kind of modal word in its source when the sentence holds modal words. This mirrors the opening-ID rule added for Q4. Also report an outside ID with a modal word in such a sentence, as Q5 already does for references. Both changes only add flags.
+
+### which-key change (`2884e4d`) against the Feature 001 boundary
+
+The probe is `p33_whichkey.lua`. It registers recorders for 12 buffer and option events in a `wk` group and in an unrelated group, then opens the spec through the dashboard Enter key.
+- **The `wk` group gets exactly BufNew and BufEnter for the spec buffer.** The unrelated group gets no event for it: no BufRead, FileType, Syntax or BufWinEnter.
+- **The source view keeps its read-only state and modelines stay ignored.** The artifact modeline `ts=3` is ignored, the buffer stays readonly and nomodifiable, and global `eventignore` and `modeline` are restored afterwards.
+- **No other buffer is affected.** `tasks.md`, which has no reader, triggers nothing.
+- **Without a `wk` group, opening works unchanged.**
+- **A `wk` handler can fire events of its own** (a nested `User` event was observed), but only through code the user installed in that group. That does not cross the repository boundary.
+
+**Pass.** The repository's own autocommands stay suppressed, and only the named key-hint group runs. Unrelated `OptionSet` events with buffer 0 are seen when the opener restores global options. That is existing Feature 001 behaviour, and no repository file triggers it.
+
+### Known limitations list
+
+Items 1–7 are accurate, including the extended item 2. The list is not complete only for G1/G5, which should be fixed rather than recorded. After the fix, faithful non-opening sentences that combine a multi-modal requirement with another ID will be flagged. They fit item 2 (“a sentence that combines requirements of different strength”).
+
+### Requirement coverage (twelfth review)
+
+- **FR-001 — Covered.** The which-key change keeps the read-only view boundary.
+- **FR-002 — Covered.**
+- **FR-003 — Covered.** Limitation 1 pending approval.
+- **FR-004 — Partial.** G1, a regression, and G5.
+- **FR-005 — Covered.**
+- **FR-006 — Partial.** G1 and G5.
+- **FR-007 — Covered.**
+- **FR-008 — Covered.**
+- **FR-009 — Covered.**
+- **FR-010 — Covered.**
+- **FR-011 — Covered.**
+- **FR-012 — Covered.**
+
+Success criteria: SC-001 **Partial** (G1/G5; synthetic fixtures only). SC-002 **Covered**. SC-004 **Covered**. SC-005 **Covered**. SC-007 **Covered** for the headless part. SC-008 **Covered**. SC-003 and SC-006 are **not checked** (T024).
+
+### Missing evidence
+
+- A fix and regression cases for G1 and G5, then re-verification.
+- Maintainer approval of the list.
+- SC-003 and SC-006 (T024).
+- SC-001 with canned summaries of the real Feature 001 sections.
