@@ -162,15 +162,20 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
       elseif spans[1].s <= 3 then
         -- "FR-006: … MUST … (see FR-003)": the opening ID owns the modal
         -- words; the other IDs are references needing a sentence of their
-        -- own. A modal word right after a reference that is not part of that
-        -- ID's strength ("…, and FR-002 MUST …" for a MAY requirement) makes
-        -- the reference unverifiable even if another sentence is correct.
+        -- own. A modal word next to a reference (between it and the
+        -- neighbouring IDs) that is not part of that ID's strength ("…, and
+        -- FR-002 MUST …" or "… MUST compress per FR-002" for a MAY
+        -- requirement) makes the reference unverifiable even if another
+        -- sentence states it correctly.
         credit(spans[1].id, mods)
         for i, sp in ipairs(spans) do
           if sp.id ~= spans[1].id then
             unattributable[sp.id] = true
+            -- Modal words on either side of the reference, up to the
+            -- neighbouring IDs, must be part of its strength.
+            local from = spans[i - 1].e + 1
             local to = spans[i + 1] and (spans[i + 1].s - 1) or #plain
-            for m in pairs(modal_set(plain:sub(sp.e + 1, to))) do
+            for m in pairs(modal_set(plain:sub(from, to))) do
               if not (src[sp.id] or {})[m] then
                 contradicted[sp.id] = true
               end

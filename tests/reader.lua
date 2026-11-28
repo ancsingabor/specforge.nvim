@@ -1164,7 +1164,7 @@ test('Review D3: modal words per ID, exact units, and the heading outside the se
   eq(fidelity.check(s1, { 'FR-001 MAY encrypt records and FR-002 MUST compress them when enabled.' }).status, 'problems', 'swap in one sentence')
   eq(kinds(fidelity.check(s1, { 'FR-001 MUST encrypt records and FR-002 MAY compress them when enabled.' })),
     { 'modal_changed:FR-001: MUST expected, found MUST, MAY',
-      'modal_unverifiable:FR-002: named only in sentences that combine requirements of different strength' },
+      'modal_unverifiable:FR-002: a modal word next to this reference is not its strength' },
     'one sentence combining different strengths: the opening ID gets every modal word, the other is unverifiable')
   eq(fidelity.check(s1, { 'FR-001: records MUST be encrypted.', 'FR-002: records MAY be compressed.' }).status, 'faithful',
     'one sentence per requirement')
@@ -1180,14 +1180,14 @@ test('Review D3: modal words per ID, exact units, and the heading outside the se
   eq(fidelity.check(s3, { 'FR-001: a backup MUST be kept.', 'FR-002: reports MUST NOT be deleted.' }).status, 'faithful', 'faithful control')
   eq(fidelity.check(s3, { 'FR-001: unlike FR-002, a backup MUST be kept.', 'FR-002: reports MUST NOT be deleted.' }).problems[1].kind,
     'modal_unverifiable', 'fifth review A2: a modal word after a cross-reference is flagged even when its own sentence is right')
-  eq(fidelity.check(s3, { 'FR-001: a backup MUST be kept, unlike FR-002.', 'FR-002: reports MUST NOT be deleted.' }).status,
-    'faithful', 'a cross-reference with no modal word after it is checked by its own sentence')
+  eq(fidelity.check(s3, { 'FR-001: a backup MUST be kept, unlike FR-002.', 'FR-002: reports MUST NOT be deleted.' }).problems[1].kind,
+    'modal_unverifiable', 'sixth review Y1: a modal word before a cross-reference is checked too (fail-safe)')
   eq(kinds(fidelity.check(s3, { 'FR-001: unlike FR-002, a backup MUST be kept.' })),
     { 'modal_unverifiable:FR-002: a modal word next to this reference is not its strength' },
     'a requirement named only as a cross-reference is unverifiable, not passed')
   eq(kinds(fidelity.check(s3, { 'FR-001: a backup MUST be kept, unlike FR-002.' })),
-    { 'modal_unverifiable:FR-002: named only in sentences that combine requirements of different strength' },
-    'a requirement named only as a cross-reference, with no modal word after it, is unverifiable')
+    { 'modal_unverifiable:FR-002: a modal word next to this reference is not its strength' },
+    'a requirement named only as a cross-reference is unverifiable')
   local s4 = sec('# Req\n\n- **FR-001** The exporter MUST finish writing each report within 5 s of the request and report progress to the console.\n- **FR-002** The exporter MUST keep 5 previous versions of each report in the archive folder for the operators.\n')
   eq(kinds(fidelity.check(s4, { 'FR-001: writing MUST finish quickly with progress.', 'FR-002: 5 old versions MUST be kept.' })), { 'number_missing:5 s' }, 'dropped unit with a bare 5 elsewhere')
   eq(kinds(fidelity.check(s4, { 'FR-001: writing MUST finish within 5 min with progress.', 'FR-002: 5 old versions MUST be kept.' })), { 'number_missing:5 s' }, 'changed unit')
@@ -1422,7 +1422,7 @@ test('SC-001 guard: word-for-word summaries of every real Feature 001/002 sectio
   eq(problems, {}, 'no false alarms on real documents')
 end)
 
-test('Fifth review A1/A2: ungrouped IDs of one strength and modal words after references', function()
+test('Fifth/sixth review A1/A2/Y1: ungrouped IDs of one strength and modal words around references', function()
   local sec
   for _, x in ipairs(text.sections(vim.split('# Req\n\n- **FR-001** The service MUST encrypt every stored record with the configured key.\n- **FR-002** The service MAY compress stored records when compression is enabled.\n- **FR-003** The service MUST NOT delete a stored record unless the owner confirms.\n- **FR-004** The service MUST log every write to the audit log for the operators.\n', '\n', { plain = true }))) do
     if x.heading_path == 'Req' then
@@ -1446,6 +1446,12 @@ test('Fifth review A1/A2: ungrouped IDs of one strength and modal words after re
     end
   end
   eq(fidelity.check(us, { 'US1 MUST keep reports, and User Story 2 MUST archive them.', 'US2 MAY archive old reports.' }).status, 'problems', 'A2 User Story form')
+  local y1 = vim.list_extend({ 'FR-001 MUST encrypt records and MUST compress them per FR-002.', 'FR-004: writes MUST be logged.' }, rest)
+  eq(fidelity.check(sec, y1).problems and fidelity.check(sec, y1).problems[1].kind, 'modal_unverifiable', 'Y1 modal word before the reference')
+  y1[1] = 'FR-001 must encrypt records and must compress them per FR-002.'
+  eq(fidelity.check(sec, y1).status, 'problems', 'Y1 lowercase')
+  eq(fidelity.check(sec, vim.list_extend({ 'FR-001: records MUST be encrypted.', 'FR-004: writes MUST be logged.' }, rest)).status,
+    'faithful', 'one requirement per sentence still passes')
 end)
 
 ---------------------------------------------------------------------------
