@@ -4,9 +4,10 @@
 
 ### I. Human intent and artifact integrity
 
-Approved Spec Kit requirements MUST govern implementation and verification. Plain-English
-and Hungarian views MUST link to the original text and preserve requirement IDs, exceptions
-and uncertainty. They MUST never silently rewrite the source. Material changes MUST receive
+Approved Spec Kit requirements MUST govern implementation and verification. Summaries,
+explanations and any other text derived from an artifact, in any language, MUST link to the
+original text and preserve requirement IDs, exceptions and uncertainty. They MUST be labelled
+as derived and MUST never silently rewrite the source. Material changes MUST receive
 explicit human review and invalidate affected approvals and evidence until reviewed again.
 
 ### II. Local-first agent execution
@@ -84,4 +85,4 @@ review affected artifacts. Use a major increment for incompatible rule changes o
 a minor increment for new principles or material extensions, and a patch for clarifications
 that preserve meaning.
 
-**Version**: 1.0.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-28
+**Version**: 1.0.1 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-28
