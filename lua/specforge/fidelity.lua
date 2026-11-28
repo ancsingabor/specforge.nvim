@@ -5,7 +5,7 @@ local text = require('specforge.text')
 
 local M = {}
 
-M.KINDS = { 'missing_id', 'modal_changed', 'number_missing', 'protected_changed', 'uncertainty_missing',
+M.KINDS = { 'missing_id', 'modal_changed', 'modal_unverifiable', 'number_missing', 'protected_changed', 'uncertainty_missing',
   'exception_missing', 'too_many_sentences', 'too_long' }
 
 local function set_of(list)
@@ -37,159 +37,146 @@ local function modal_set(s)
   return set
 end
 
---- Split text into ID segments. Forward: an ID owns the text from itself to
---- the next ID ("FR-001: … MUST …; FR-002 MAY …"). Backward: an ID owns the
---- text since the previous ID ("… MUST … (FR-001)"). Text before the first
---- ID (forward) or after the last ID (backward) belongs to no ID. A segment
---- without modal words takes them from its neighbour: the next one going
---- forward ("FR-001 and FR-002 MUST …"), the previous one going backward
---- ("… MUST … (FR-001, FR-002)").
-local function segment_modals(plain, backward)
-  local spans = text.id_spans(plain)
-  local segs = {}
-  for i, sp in ipairs(spans) do
-    local from, to
-    if backward then
-      from = i == 1 and 1 or (spans[i - 1].e + 1)
-      to = sp.e
-    else
-      from = sp.s
-      to = spans[i + 1] and (spans[i + 1].s - 1) or #plain
-    end
-    local mods = modal_set(plain:sub(from, to))
-    if #segs > 0 and segs[#segs].id == sp.id then
-      for m in pairs(mods) do
-        segs[#segs].mods[m] = true
-      end
-    else
-      segs[#segs + 1] = { id = sp.id, mods = mods }
-    end
-  end
-  local carry = {}
-  local first, last, step = #segs, 1, -1
-  if backward then
-    first, last, step = 1, #segs, 1
-  end
-  for i = first, last, step do
-    if next(segs[i].mods) then
-      carry = segs[i].mods
-    else
-      segs[i].mods = carry
-    end
-  end
+local MODAL_ORDER = { 'MUST NOT', 'MUST', 'SHOULD', 'MAY' }
+
+local function modal_list(set)
   local out = {}
-  for _, seg in ipairs(segs) do
-    out[seg.id] = out[seg.id] or {}
-    for m in pairs(seg.mods) do
-      out[seg.id][m] = true
+  for _, m in ipairs(MODAL_ORDER) do
+    if set[m] then
+      out[#out + 1] = m
+    end
+  end
+  return #out > 0 and table.concat(out, ', ') or 'none'
+end
+
+local function same_set(a, b)
+  for k in pairs(a) do
+    if not b[k] then
+      return false
+    end
+  end
+  for k in pairs(b) do
+    if not a[k] then
+      return false
+    end
+  end
+  return true
+end
+
+local function unique_ids(plain)
+  local out, seen = {}, {}
+  for _, sp in ipairs(text.id_spans(plain)) do
+    if not seen[sp.id] then
+      seen[sp.id] = true
+      out[#out + 1] = sp.id
     end
   end
   return out
 end
 
---- How a sentence cites its IDs: 'cite' when every ID is a citation (inside
---- brackets, or in a group that ends the sentence), 'lead' when none is,
---- 'mixed' otherwise.
-local function id_style(plain)
-  local spans = text.id_spans(plain)
-  local citing, leading = 0, 0
-  for _, sp in ipairs(spans) do
-    local before = plain:sub(1, sp.s - 1)
-    local open = 0
-    for c in before:gmatch('[%(%)%[%]]') do
-      open = open + ((c == '(' or c == '[') and 1 or -1)
-    end
-    local after = plain:sub(sp.e + 1)
-    for _, f in ipairs(text.id_spans(after)) do
-      after = after:sub(1, f.s - 1) .. string.rep(' ', f.e - f.s + 1) .. after:sub(f.e + 1)
-    end
-    after = after:gsub('%f[%a]and%f[%A]', ' '):gsub('[%s,;:%.%)%]!?]', '')
-    if open > 0 or after == '' then
-      citing = citing + 1
-    else
-      leading = leading + 1
-    end
-  end
-  if leading == 0 then
-    return 'cite'
-  elseif citing == 0 then
-    return 'lead'
-  end
-  return 'mixed'
-end
-
-local function merge_into(dst, src)
-  for id, mods in pairs(src) do
-    dst[id] = dst[id] or {}
-    for m in pairs(mods) do
-      dst[id][m] = true
-    end
-  end
-end
-
---- Source modal words per ID. A unit that opens with an ID (a requirement
---- such as "**FR-001** …") gives all its modal words to that ID, so a
---- reference such as "Unlike FR-002, … MUST" does not take FR-001's
---- strength. Any other unit is split by ID: backward when it only cites IDs,
---- forward otherwise.
+--- Source modal words per ID, only where they can be attributed: a unit
+--- that opens with an ID (a requirement such as "**FR-001** …") or a unit
+--- that names a single ID. A unit with modal words that names several IDs
+--- without opening with one (plan prose such as "… MUST … per FR-002, and
+--- … MAY … per FR-005") leaves those IDs unattributed. Returns the strength
+--- per ID and the set of IDs whose strength is ambiguous.
 local function source_modals(units)
-  local out = {}
+  local out, ambiguous = {}, {}
   for _, u in ipairs(units) do
     local plain = text.plain(u)
-    local first = text.id_spans(plain)[1]
-    if first then
-      if first.s <= 3 then
-        merge_into(out, { [first.id] = modal_set(plain) })
-      else
-        merge_into(out, segment_modals(plain, id_style(plain) == 'cite'))
-      end
-    end
-  end
-  return out
-end
-
---- Summary modal words per ID. A sentence whose IDs all lead their clauses
---- is read forward; one whose IDs are all citations is read backward. A
---- sentence that mixes the two styles must keep every ID's strength in both
---- readings, so an ambiguous sentence is flagged rather than passed.
-local function summary_modals(sentences, src)
-  local out = {}
-  local function keeps(attr)
-    for id, mods in pairs(attr) do
-      for m in pairs(src[id] or {}) do
-        if not mods[m] then
-          return false
+    local spans = text.id_spans(plain)
+    if #spans > 0 then
+      local mods = modal_set(plain)
+      local ids = unique_ids(plain)
+      local owner = (spans[1].s <= 3 or #ids == 1) and spans[1].id or nil
+      if owner then
+        out[owner] = out[owner] or {}
+        for m in pairs(mods) do
+          out[owner][m] = true
+        end
+      elseif next(mods) then
+        for _, id in ipairs(ids) do
+          ambiguous[id] = true
         end
       end
     end
-    return true
+  end
+  for id in pairs(out) do
+    ambiguous[id] = nil
+  end
+  return out, ambiguous
+end
+
+--- Check modal strength per ID (FR-004). A summary sentence that opens with
+--- an ID gives its modal words to that ID; other IDs in it are references.
+--- Otherwise a sentence's modal words belong to the IDs it names when those
+--- IDs share one source strength (one ID, or "… MUST … (FR-001, FR-002)"). A sentence naming IDs of different
+--- strengths cannot be attributed. Each ID's modal words, from the sentences
+--- that can be attributed, must equal its source strength: missing and added
+--- words are both reported. An ID named only in sentences that cannot be
+--- attributed, or whose source strength is ambiguous, is reported as
+--- unverifiable rather than passed.
+local function check_modals(body, sentences, source_ids, sum_ids, add)
+  local src, ambiguous = source_modals(body)
+  local attributed, unattributable = {}, {}
+  local function credit(id, mods)
+    attributed[id] = attributed[id] or {}
+    for m in pairs(mods) do
+      attributed[id][m] = true
+    end
   end
   for _, sentence in ipairs(sentences) do
     local plain = text.plain(sentence)
-    local style = id_style(plain)
-    if style == 'lead' then
-      merge_into(out, segment_modals(plain, false))
-    elseif style == 'cite' then
-      merge_into(out, segment_modals(plain, true))
-    else
-      local fwd, bwd = segment_modals(plain, false), segment_modals(plain, true)
-      if keeps(fwd) and keeps(bwd) then
-        merge_into(out, fwd)
-      else
-        -- Keep only what both readings agree on, so the failure is reported.
-        for id, mods in pairs(fwd) do
-          local both = {}
-          for m in pairs(mods) do
-            if bwd[id] and bwd[id][m] then
-              both[m] = true
-            end
+    local ids = unique_ids(plain)
+    if #ids > 0 then
+      local mods = modal_set(plain)
+      local shared, same = nil, true
+      for _, id in ipairs(ids) do
+        if src[id] then
+          if shared and not same_set(shared, src[id]) then
+            same = false
           end
-          merge_into(out, { [id] = both })
+          shared = shared or src[id]
+        end
+      end
+      local spans = text.id_spans(plain)
+      if same then
+        -- One ID, or IDs of one strength ("FR-001 and FR-002 MUST …").
+        for _, id in ipairs(ids) do
+          credit(id, mods)
+        end
+      elseif spans[1].s <= 3 then
+        -- "FR-006: … MUST … (see FR-003)": the opening ID owns the modal
+        -- words; the other IDs are references needing a sentence of their own.
+        credit(spans[1].id, mods)
+        for _, id in ipairs(ids) do
+          if id ~= spans[1].id then
+            unattributable[id] = true
+          end
+        end
+      else
+        for _, id in ipairs(ids) do
+          unattributable[id] = true
         end
       end
     end
   end
-  return out
+  for _, id in ipairs(source_ids) do
+    if sum_ids[id] then
+      if ambiguous[id] then
+        add('modal_unverifiable', id .. ': its source sentence names several IDs with modal words')
+      elseif src[id] then
+        local have = attributed[id]
+        if not have then
+          if unattributable[id] then
+            add('modal_unverifiable', id .. ': named only in sentences that combine requirements of different strength')
+          end
+        elseif not same_set(have, src[id]) then
+          add('modal_changed', string.format('%s: %s expected, found %s', id, modal_list(src[id]), modal_list(have)))
+        end
+      end
+    end
+  end
 end
 
 --- check(section, sentences) -> { status = 'faithful' } or
@@ -225,27 +212,7 @@ function M.check(section, sentences)
   end
 
   -- Modal strength per ID, without regard to case.
-  local src_modals = source_modals(body)
-  local sum_modals = summary_modals(sentences, src_modals)
-  local order = { 'MUST NOT', 'MUST', 'SHOULD', 'MAY' }
-  for _, id in ipairs(text.ids(source)) do
-    if sum_ids[id] and src_modals[id] then
-      local have = sum_modals[id] or {}
-      local missing, found = {}, {}
-      for _, m in ipairs(order) do
-        if src_modals[id][m] and not have[m] then
-          missing[#missing + 1] = m
-        end
-        if have[m] then
-          found[#found + 1] = m
-        end
-      end
-      if #missing > 0 then
-        add('modal_changed', string.format('%s: %s expected, found %s', id, table.concat(missing, ', '),
-          #found > 0 and table.concat(found, ', ') or 'none'))
-      end
-    end
-  end
+  check_modals(body, sentences, text.ids(source), sum_ids, add)
 
   -- Numbers and units.
   local sum_numbers = {}

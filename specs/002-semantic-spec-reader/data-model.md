@@ -30,7 +30,7 @@ Derived on demand from the current file and never stored on its own.
 | `sentences` | Ordered list of sentence texts. IDs are extracted from the text with the same patterns as the source. The provider's own ID list is not used. |
 | `generated_at` | ISO 8601 local time. |
 | `provider` | The configured command name, for display only. |
-| `fidelity` | `faithful` or `problems`, followed by a list of problems: `missing_id`, `modal_changed`, `number_missing`, `protected_changed`, `uncertainty_missing`, `exception_missing`, `too_many_sentences` or `too_long`. Each problem has its detail. |
+| `fidelity` | `faithful` or `problems`, followed by a list of problems: `missing_id`, `modal_changed`, `modal_unverifiable`, `number_missing`, `protected_changed`, `uncertainty_missing`, `exception_missing`, `too_many_sentences` or `too_long`. Each problem has its detail. `modal_unverifiable` means the check cannot tell which requirement a modal word belongs to. It is raised when a summary sentence combines requirements of different strength, or when the source names several IDs with modal words in a sentence that does not open with one ID. Unverifiable is a problem, never a pass. |
 
 States: missing → generating → `faithful` or `problems` → outdated (source changed) → regenerating. A generation failure leaves any previous summary in place with the error shown beside it.
 
@@ -41,7 +41,8 @@ States: missing → generating → `faithful` or `problems` → outdated (source
 | `heading_path`, `occurrence` | The section that held the selection. |
 | `origin` | `source` when selected in the artifact, `summary` when selected in a section summary. |
 | `selection` | The selected text exactly as in the source or summary, within one sentence (FR-002). |
-| `sentence`, `sentence_hash` | The full sentence at lookup time: a source sentence, or the summary sentence when `origin` is `summary`. Reused only when the current sentence's hash matches. If an entry with the same section, origin, selection and language has a different hash, it is outdated (FR-008, FR-010). |
+| `sentence`, `sentence_hash` | The full sentence at lookup time: a source sentence, or the summary sentence when `origin` is `summary`. Reused only when the current sentence's hash matches. Otherwise, an entry with the same section, origin, selection and language whose sentence no longer exists is shown as outdated, quoting the sentence it was made for (FR-008, FR-010). |
+| `section_units` | Hashes of every sentence in the section at lookup time. An entry is never offered as outdated for a sentence that was already in this list, because that sentence existed unchanged when the entry was saved. |
 | `language` | Normalized ISO 639-1 code, for example `hu` or `de`. |
 | `meaning` | The meaning in this sentence, in the helper language. |
 | `equivalent` | A short equivalent in the helper language. |

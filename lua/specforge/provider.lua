@@ -232,7 +232,7 @@ function M.summary_prompt(heading_path, section_text, limits)
     string.format('- Use at most %d words in total (aim for about %d). Requirement IDs and protected text do not count.',
       limits.max_words, math.floor(limits.max_words * 0.8)),
     '- Keep every requirement, success criterion and user story ID (for example FR-001, SC-001, US1, "User Story 1") exactly as written.',
-    '- Keep each requirement\'s modal word (MUST, MUST NOT, SHOULD, MAY) with the same strength, written in uppercase, in the sentence that names its ID.',
+    '- Keep each requirement\'s modal word (MUST, MUST NOT, SHOULD, MAY) with the same strength, written in uppercase, in the sentence that names its ID. Do not add modal words a requirement does not have. Never combine requirements of different strength in one sentence.',
     '- Keep every number and unit, every exception ("unless", "except") and every stated uncertainty ("NEEDS CLARIFICATION", "unspecified", "TBD", "open question"). Do not present an open point as settled.',
     '- Copy file paths, commands, code identifiers, text in backticks and quoted labels unchanged.',
     '- Keep answers to different questions separate. Do not add information that is not in the section.',

@@ -217,78 +217,14 @@ function Artifact:get_summary(heading_path, occurrence, text_hash)
   return 'missing'
 end
 
-local function words(s)
-  local set, n = {}, 0
-  for w in s:lower():gmatch('[%w\128-\255]+') do
-    if not set[w] then
-      set[w], n = true, n + 1
-    end
-  end
-  return set, n
-end
-
---- Jaccard similarity of the word sets of two sentences.
-local function similarity(a, b)
-  local wa, na = words(a)
-  local wb, nb = words(b)
-  local both = 0
-  for w in pairs(wa) do
-    if wb[w] then
-      both = both + 1
-    end
-  end
-  local union = na + nb - both
-  return union == 0 and 0 or both / union
-end
-M._similarity = similarity
-
---- Is `sentence_hash` the current sentence that the stale entry `e` was
---- made for before it changed? `current` maps the hash of every current
---- sentence in the section to its text.
---- With a section snapshot (`section_units`, saved since e6d327e): a
---- sentence that existed unchanged then is never the one, and the entry is
---- offered only when the looked-up sentence is the single new sentence that
---- contains the selection. Anything ambiguous returns false, so the reader
---- asks again rather than showing another sentence's result.
---- Without a snapshot (older entries): the most similar sentence wins.
-local function became(e, sentence_hash, current, selection)
-  if type(e.section_units) == 'table' then
-    local before = {}
-    for _, h in ipairs(e.section_units) do
-      before[h] = true
-    end
-    if before[sentence_hash] then
-      return false
-    end
-    local sel = selection:lower()
-    local candidates = 0
-    for h, t in pairs(current) do
-      if type(t) == 'string' and not before[h] and t:lower():find(sel, 1, true) then
-        if h ~= sentence_hash then
-          return false -- another new sentence holds the selection: ambiguous
-        end
-        candidates = candidates + 1
-      end
-    end
-    return candidates == 1
-  end
-  local best, best_score = nil, -1
-  for h, t in pairs(current) do
-    if type(t) == 'string' then
-      local score = similarity(e.sentence or '', t)
-      if score > best_score or (score == best_score and h == sentence_hash) then
-        best, best_score = h, score
-      end
-    end
-  end
-  return best == nil or best == sentence_hash
-end
-
---- Returns state ('saved'|'outdated'|'missing'), entry, error. `current`
---- optionally maps the hash of every sentence that still exists in the
---- section to its text. An entry whose sentence still exists belongs to that
---- sentence, and an entry whose sentence changed is outdated only for the
---- sentence it became (see `became`), never for a different one (FR-008).
+--- Returns state ('saved'|'outdated'|'missing'), entry, error.
+--- `current` optionally maps the hash of every sentence now in the section
+--- to its text. Without an exact match, the most recent entry for the same
+--- section, origin, selection and language whose sentence no longer exists
+--- is returned as outdated (FR-008). The caller shows it with the sentence it
+--- was made for, so no guess is made about which new sentence it became. An
+--- entry saved with a section snapshot is never offered for a sentence that
+--- already existed, unchanged, when it was saved.
 function Artifact:get_explanation(heading_path, occurrence, origin, selection, language, sentence_hash, current)
   local rec, err = self:load()
   if not rec then
@@ -303,8 +239,14 @@ function Artifact:get_explanation(heading_path, occurrence, origin, selection, l
       if e.sentence_hash == sentence_hash then
         return 'saved', e
       end
-      if not (current and current[e.sentence_hash])
-        and (not current or became(e, sentence_hash, current, selection)) then
+      local gone = not (current and current[e.sentence_hash])
+      local existed = false
+      for _, h in ipairs(type(e.section_units) == 'table' and e.section_units or {}) do
+        if h == sentence_hash then
+          existed = true
+        end
+      end
+      if gone and not existed then
         if not stale or (e.generated_at or '') > (stale.generated_at or '') then
           stale = e
         end

@@ -1017,7 +1017,7 @@ test('US4: edited section and sentence are labelled outdated; failed regeneratio
   contains(summary_text(view), 'outdated: section changed · gS to regenerate', 'summary outdated')
   lacks(summary_text(view), ' · faithful\n', 'outdated summary not presented as current')
   explain_word(buf, 'Provisioning')
-  contains(tip_text(view), 'outdated: sentence changed · gK to explain again', 'explanation outdated')
+  contains(tip_text(view), 'outdated: explained for the earlier sentence “Provisioning needs further db migrations.” · gK to explain again', 'explanation outdated')
   contains(tip_text(view), 'kiépítés', 'old explanation still shown')
   eq(#requests(), 0, 'no request to show outdated results')
   -- failed regeneration keeps the stored results with the error
@@ -1110,7 +1110,7 @@ test('Review D1: an edit on disk while the view stays loaded is detected; reopen
   contains(vim.api.nvim_buf_get_lines(buf, 0, -1, false)[find(buf, '**FR-001**')], 'within 9 s', 'view shows the file')
   check(vim.bo[buf].readonly and not vim.bo[buf].modifiable and not vim.bo[buf].modified, 'view stays read-only')
   explain_word(buf, 'ledger.')
-  contains(tip_text(view), 'outdated: sentence changed', 'explanation outdated in the same view')
+  contains(tip_text(view), 'outdated: explained for the earlier sentence', 'explanation outdated in the same view')
   eq(#requests(), 0, 'no request')
   -- reopening from the dashboard refreshes an unmodified stale buffer
   write(p .. '/' .. rel, (SPEC:gsub('within 5 s', 'within 7 s')))
@@ -1144,7 +1144,7 @@ test('Review D2: a changed sentence’s explanation is never shown for a differe
   contains(tip_text(view), 'nyilvántartás', 'new explanation for the unchanged sentence')
   eq(#requests(), 1, 'unexplained sentence made a request')
   explain_word(buf, 'ledger.')
-  contains(tip_text(view), 'outdated: sentence changed', 'the edited sentence is offered its outdated result')
+  contains(tip_text(view), 'outdated: explained for the earlier sentence', 'the edited sentence is offered its outdated result')
   contains(tip_text(view), 'főkönyv (a csapaté)', 'with its own text')
   eq(#requests(), 1, 'no request for the outdated one')
 end)
@@ -1162,14 +1162,26 @@ test('Review D3: modal words per ID, exact units, and the heading outside the se
   end
   local s1 = sec('# Req\n\n- **FR-001** The service MUST encrypt every stored record with the configured key before it is written to disk.\n- **FR-002** The service MAY compress a stored record before writing when the operator enables compression in settings.\n')
   eq(fidelity.check(s1, { 'FR-001 MAY encrypt records and FR-002 MUST compress them when enabled.' }).status, 'problems', 'swap in one sentence')
-  eq(fidelity.check(s1, { 'FR-001 MUST encrypt records and FR-002 MAY compress them when enabled.' }).status, 'faithful', 'both in one sentence')
+  eq(kinds(fidelity.check(s1, { 'FR-001 MUST encrypt records and FR-002 MAY compress them when enabled.' })),
+    { 'modal_changed:FR-001: MUST expected, found MUST, MAY',
+      'modal_unverifiable:FR-002: named only in sentences that combine requirements of different strength' },
+    'one sentence combining different strengths: the opening ID gets every modal word, the other is unverifiable')
+  eq(fidelity.check(s1, { 'FR-001: records MUST be encrypted.', 'FR-002: records MAY be compressed.' }).status, 'faithful',
+    'one sentence per requirement')
+  eq(kinds(fidelity.check(s1, { 'FR-001: records MUST be encrypted and MAY be logged.', 'FR-002: records MAY be compressed.' })),
+    { 'modal_changed:FR-001: MUST expected, found MUST, MAY' }, 'an added modal word is reported')
   local s2 = sec('# Req\n\n- **FR-001** The service MUST keep each record and MUST log every change to the operator console promptly.\n- **FR-002** The service MUST keep a copy of every record in the archive folder for the operators to inspect.\n')
   eq(fidelity.check(s2, { 'FR-001 and FR-002 MUST keep records; changes are logged.' }), { status = 'faithful' },
     'IDs sharing one predicate keep its modal')
   local s3 = sec('# Req\n\n- **FR-001** Unlike FR-002, the exporter MUST keep a backup copy of each report it writes to the shared folder.\n- **FR-002** The exporter MUST NOT delete a report from the shared reports folder after it has been written there.\n')
   eq(kinds(fidelity.check(s3, { 'FR-001: unlike FR-002, a backup MUST be kept.', 'FR-002: reports MUST be deleted after writing.' })),
     { 'modal_changed:FR-002: MUST NOT expected, found MUST' }, 'strength comes from the requirement that opens with the ID')
-  eq(fidelity.check(s3, { 'FR-001: unlike FR-002, a backup MUST be kept.', 'FR-002: reports MUST NOT be deleted.' }).status, 'faithful', 'faithful control')
+  eq(fidelity.check(s3, { 'FR-001: a backup MUST be kept.', 'FR-002: reports MUST NOT be deleted.' }).status, 'faithful', 'faithful control')
+  eq(fidelity.check(s3, { 'FR-001: unlike FR-002, a backup MUST be kept.', 'FR-002: reports MUST NOT be deleted.' }).status,
+    'faithful', 'an opening ID owns its sentence; the cross-reference is checked by its own sentence')
+  eq(kinds(fidelity.check(s3, { 'FR-001: unlike FR-002, a backup MUST be kept.' })),
+    { 'modal_unverifiable:FR-002: named only in sentences that combine requirements of different strength' },
+    'a requirement named only as a cross-reference is unverifiable, not passed')
   local s4 = sec('# Req\n\n- **FR-001** The exporter MUST finish writing each report within 5 s of the request and report progress to the console.\n- **FR-002** The exporter MUST keep 5 previous versions of each report in the archive folder for the operators.\n')
   eq(kinds(fidelity.check(s4, { 'FR-001: writing MUST finish quickly with progress.', 'FR-002: 5 old versions MUST be kept.' })), { 'number_missing:5 s' }, 'dropped unit with a bare 5 elsewhere')
   eq(kinds(fidelity.check(s4, { 'FR-001: writing MUST finish within 5 min with progress.', 'FR-002: 5 old versions MUST be kept.' })), { 'number_missing:5 s' }, 'changed unit')
@@ -1213,7 +1225,7 @@ test('Re-review D2: near-identical and heavily rewritten sentences never borrow 
     contains(tip_text(view), 'új', 'fresh explanation for: ' .. second)
     eq(#requests(), 1, 'request for the unexplained sentence')
     explain_word(buf, 'ledger', 1)
-    contains(tip_text(view), 'outdated: sentence changed', 'edited sentence still gets its outdated result')
+    contains(tip_text(view), 'outdated: explained for the earlier sentence', 'edited sentence still gets its outdated result')
     contains(tip_text(view), 'régi', 'with its own text')
   end
   scenario('The team keeps a ledger.', 'The team keeps a ledger book.', 'The team keeps a paper ledger.', 'ledger book')
@@ -1239,6 +1251,9 @@ test('Re-review N1: a non-UTF-8 file is not reported as changed and is not garbl
 end)
 
 test('Re-review N2/N3: IDs after their clause, plan references, quoted labels ending in a period, unit spellings', function()
+  local function kinds(r)
+    return vim.tbl_map(function(x) return x.kind .. ':' .. x.detail end, r.problems or {})
+  end
   local function sec(md)
     for _, s in ipairs(text.sections(vim.split(md, '\n', { plain = true }))) do
       if s.heading_path:find('Req', 1, true) then
@@ -1248,11 +1263,16 @@ test('Re-review N2/N3: IDs after their clause, plan references, quoted labels en
   end
   local s1 = sec('# Req\n\n- **FR-001** The service MUST encrypt every stored record with the configured key before writing it out.\n- **FR-002** The service MUST encrypt every archive file with the same key before it moves to cold storage.\n- **FR-003** The service MAY compress a stored record before writing when the operator enables compression.\n')
   eq(fidelity.check(s1, { 'Records and archives MUST be encrypted (FR-001, FR-002).', 'Records MAY be compressed (FR-003).' }).status, 'faithful', 'IDs after the clause')
-  eq(fidelity.check(s1, { 'Records and archives MUST be encrypted (FR-001, FR-002), and records MAY be compressed (FR-003).' }).status, 'faithful', 'two clauses with trailing IDs')
+  eq(fidelity.check(s1, { 'Records and archives MUST be encrypted (FR-001, FR-002), and records MAY be compressed (FR-003).' }).problems[1].kind,
+    'modal_unverifiable', 'two clauses of different strength in one sentence are unverifiable')
   eq(fidelity.check(s1, { 'Records and archives MAY be encrypted (FR-001, FR-002), and records MUST be compressed (FR-003).' }).status, 'problems', 'swapped strengths with trailing IDs are flagged')
   eq(fidelity.check(s1, { 'FR-001 MAY encrypt, FR-002 MUST encrypt archives and FR-003 MUST compress.' }).status, 'problems', 'swap with leading IDs still flagged')
   local s2 = sec('# Req\n\nPer FR-002 the worker MUST ask the owner before deleting anything remotely, while FR-005 MAY batch uploads to reduce the number of requests sent.\n')
-  eq(fidelity.check(s2, { 'FR-002: the worker MUST ask first; FR-005 MAY batch uploads.' }).status, 'faithful', 'plan-style unit split by ID')
+  eq(kinds(fidelity.check(s2, { 'FR-002: the worker MUST ask first.', 'FR-005: uploads MAY be batched.' })),
+    { 'modal_unverifiable:FR-002: its source sentence names several IDs with modal words',
+      'modal_unverifiable:FR-005: its source sentence names several IDs with modal words',
+      'too_many_sentences:2 sentences, limit 1' },
+    'plan prose citing several IDs with modal words is unverifiable, not guessed')
   local s3 = sec('# Req\n\n- **FR-001** The status bar MUST show "Done." until the next export starts, and keep it visible for the operator.\n')
   eq(text.split_sentences('The status bar MUST show "Done." until the next export.'), { 'The status bar MUST show "Done." until the next export.' }, 'quoted label ending in a period')
   eq(fidelity.check(s3, { 'FR-001: the status bar MUST show "Done." until the next export.' }).status, 'faithful', 'one sentence with a quoted label')
@@ -1276,9 +1296,12 @@ test('Third review R1: an ambiguous edit never offers the old explanation to an 
   vim.fn.delete(LOG)
   fake('reply', explanation('új', 'új'), 'EXPLAIN')
   local view = explain_word(buf, 'ledger changes')
-  lacks(tip_text(view), 'régi', 'added sentence does not borrow the old result')
-  contains(tip_text(view), 'új', 'fresh explanation')
-  eq(#requests(), 1, 'asked the provider')
+  contains(tip_text(view), 'outdated: explained for the earlier sentence “The team keeps a ledger.”',
+    'the old result names the sentence it was made for')
+  eq(#requests(), 0, 'shown without a request')
+  explain_word(buf, 'ledger changes', 1, 'gK')
+  contains(tip_text(view), 'új', 'gK gives a fresh explanation')
+  lacks(tip_text(view), 'outdated', 'fresh result is current')
   -- an unambiguous edit still shows the outdated result
   local spec2 = '# Spec\n\n## Notes\n\nThe team keeps a ledger. Operators sign every entry. This paragraph has more words so it is a real section.\n'
   local q = make_project(fixture_dir('r1b'), { ['001-a'] = { ['spec.md'] = spec2 } })
@@ -1288,7 +1311,7 @@ test('Third review R1: an ambiguous edit never offers the old explanation to an 
   write(q .. '/' .. rel, (spec2:gsub('The team keeps a ledger%.', 'Accounts are tracked in a ledger by staff.')))
   b2 = reopen(q, rel)
   local v2 = explain_word(b2, 'ledger')
-  contains(tip_text(v2), 'outdated: sentence changed', 'single rewritten sentence is outdated')
+  contains(tip_text(v2), 'outdated: explained for the earlier sentence', 'single rewritten sentence is outdated')
   contains(tip_text(v2), 'régi', 'with the old text')
 end)
 
@@ -1305,8 +1328,12 @@ test('Third review R2: a sentence mixing ID styles is flagged unless both readin
     'problems', 'swapped strengths across ID styles')
   eq(fidelity.check(s1, { 'Reports MUST be kept; FR-001 MAY delete temporary files after a run (FR-002).', 'FR-003 MUST NOT delete records unless confirmed.' }).status,
     'problems', 'weakened leading ID next to a citation')
-  eq(fidelity.check(s1, { 'Records MUST be encrypted, per FR-001.', 'Records MAY be compressed (FR-002), and MUST NOT be deleted unless confirmed (FR-003).' }).status,
-    'faithful', 'citations at the end or in brackets')
+  eq(fidelity.check(s1, { 'Records MUST be encrypted, per FR-001.', 'Records MAY be compressed (FR-002).', 'Records MUST NOT be deleted unless confirmed (FR-003).' }).status,
+    'faithful', 'citations at the end or in brackets, one requirement per sentence')
+  eq(fidelity.check(s1, { 'Records MUST be encrypted, per FR-001.', 'Records MAY be compressed (FR-002), and MUST NOT be deleted unless confirmed (FR-003).' }).problems[1].kind,
+    'modal_unverifiable', 'two strengths in one sentence are unverifiable')
+  eq(fidelity.check(s1, { 'Records MAY be encrypted per FR-001.', 'Records MUST be compressed per FR-002.', 'Records MUST NOT be deleted unless confirmed (FR-003).' }).problems[1].kind,
+    'modal_changed', 'fourth review D1 style: swapped strengths with trailing IDs')
   eq(fidelity.check(s1, { 'FR-001: records MUST be encrypted.', 'FR-002: records MAY be compressed.', 'FR-003: records MUST NOT be deleted unless confirmed.' }).status,
     'faithful', 'leading IDs')
 end)
@@ -1340,6 +1367,53 @@ test('Third review: a same-size edit with the old timestamp restored is still sy
   check(reader.sync_buffer(buf, path), 'change detected')
   contains(vim.api.nvim_buf_get_lines(buf, 0, -1, false)[find(buf, '**FR-001**')], 'within 6 s', 'view updated')
   check(view, 'view kept')
+end)
+
+test('Fourth review B3-B5: an outdated explanation always names the sentence it was made for', function()
+  local base = '# Spec\n\n## Notes\n\nThe team keeps a ledger. Operators sign every entry. This paragraph has more words so it is a real section.\n\n## Other\n\nNothing about books here, only some filler words for a second section of text.\n'
+  local edits = {
+    { 'rewrite', function(t) return (t:gsub('The team keeps a ledger%.', 'The team keeps a journal. Every ledger entry is reviewed weekly.')) end, 'ledger entry is' },
+    { 'delete', function(t) return (t:gsub('The team keeps a ledger%. ', ''):gsub('Operators sign', 'The auditors print the ledger at year end. Operators sign')) end, 'ledger at year' },
+    { 'move', function(t) return (t:gsub('The team keeps a ledger%. ', 'A ledger summary is printed monthly. '):gsub('Nothing about books', 'The team keeps a ledger. Nothing about books')) end, 'ledger summary' },
+  }
+  for _, e in ipairs(edits) do
+    local p = make_project(fixture_dir('b-' .. e[1]), { ['001-a'] = { ['spec.md'] = base } })
+    local rel = 'specs/001-a/spec.md'
+    local buf = open_source(p, rel)
+    fake('reply', explanation('régi', 'régi'), 'EXPLAIN')
+    explain_word(buf, 'ledger')
+    write(p .. '/' .. rel, e[2](base))
+    buf = reopen(p, rel)
+    vim.fn.delete(LOG)
+    local view = explain_word(buf, e[3])
+    contains(tip_text(view), 'outdated: explained for the earlier sentence “The team keeps a ledger.”', e[1] .. ': earlier sentence quoted')
+    eq(#requests(), 0, e[1] .. ': no request')
+    fake('reply', explanation('új', 'új'), 'EXPLAIN')
+    explain_word(buf, e[3], 1, 'gK')
+    contains(tip_text(view), 'új', e[1] .. ': gK explains this sentence')
+    lacks(tip_text(view), 'outdated', e[1] .. ': and replaces the outdated entry')
+  end
+end)
+
+test('SC-001 guard: word-for-word summaries of every real Feature 001/002 section raise no structural problem', function()
+  local files = { 'specs/001-project-workflow-observer/spec.md', 'specs/001-project-workflow-observer/plan.md',
+    'specs/002-semantic-spec-reader/spec.md', 'specs/002-semantic-spec-reader/plan.md' }
+  local checked, problems = 0, {}
+  for _, f in ipairs(files) do
+    for _, sec in ipairs(text.sections(vim.fn.readfile(ROOT .. '/' .. f))) do
+      local units = text.units(sec)
+      if #units > 0 then
+        checked = checked + 1
+        for _, pr in ipairs(fidelity.check(sec, units).problems or {}) do
+          if pr.kind ~= 'too_long' and pr.kind ~= 'too_many_sentences' then
+            problems[#problems + 1] = f .. ' › ' .. sec.heading_path .. ': ' .. pr.kind .. ' ' .. pr.detail
+          end
+        end
+      end
+    end
+  end
+  check(checked >= 40, 'sections checked: ' .. checked)
+  eq(problems, {}, 'no false alarms on real documents')
 end)
 
 ---------------------------------------------------------------------------

@@ -19,7 +19,7 @@ M.TEXT = {
   generating = 'Generating…',
   explaining = 'Explaining…',
   outdated_summary = 'outdated: section changed · gS to regenerate',
-  outdated_explanation = 'outdated: sentence changed · gK to explain again',
+  outdated_explanation = 'outdated: explained for the earlier sentence “%s” · gK to explain again',
 }
 M.UNDETERMINED = {
   hu = 'A jelentés ebből a szövegkörnyezetből nem állapítható meg.',
@@ -311,7 +311,7 @@ local function tip_lines(model)
   local e = model.entry
   if e then
     if model.state == 'outdated' then
-      lines[#lines + 1] = M.TEXT.outdated_explanation
+      lines[#lines + 1] = string.format(M.TEXT.outdated_explanation, e.sentence or '?')
     end
     if model.nosource then
       lines[#lines + 1] = 'no source: ' .. model.nosource
