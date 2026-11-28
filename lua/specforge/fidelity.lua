@@ -203,8 +203,14 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
         -- requirement) makes the reference unverifiable even if another
         -- sentence states it correctly.
         credit(spans[1].id, mods, seq)
+        local owner_unknown = not src[spans[1].id]
         if next(mods) then
           mixed_owner[spans[1].id] = true
+          if owner_unknown then
+            -- "SC-004 and FR-005: … MUST …": the opening ID's strength is
+            -- unknown, so nothing it is credited can be checked.
+            contradicted[spans[1].id] = true
+          end
         end
         for i, sp in ipairs(spans) do
           if sp.id ~= spans[1].id then
@@ -217,6 +223,12 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
               if not (src[sp.id] or {})[m] then
                 contradicted[sp.id] = true
               end
+            end
+            if owner_unknown and next(mods) and (not src[sp.id] or #collapse(src_seq[sp.id]) > 1) then
+              -- With an opening ID of unknown strength, the sentence's modal
+              -- words may belong to this reference, whose clauses cannot be
+              -- checked one by one.
+              contradicted[sp.id] = true
             end
           end
         end
