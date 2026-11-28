@@ -900,12 +900,20 @@ offline: network-deny profile active (probe connection failed as expected)
 The sixth review lists these as the limitations the maintainer must record for T023 to pass. None is accepted until the maintainer approves it here.
 
 1. **Sentence splitting (FR-003; reviews L5, L6, L8).** A lowercase word after a quoted or bracketed ending, or after an initialism, continues the sentence: `He typed "Save." npm then ran.` is one sentence. Source units can merge, and a summary can stay under the sentence limit this way. The word limit still applies.
-2. **`modal_unverifiable` on combined sentences (FR-006).** This flag is fail-safe. A faithful summary sentence that combines requirements of different strength, restates an ID as a separate clause outside a group, or places a modal word next to a cross-reference of another strength is flagged and never passed. T024 should report how often this fires. If it fires often, reconsider it against SC-001.
+2. **`modal_unverifiable` on combined sentences, and modal-order flags (FR-006).** These flags are fail-safe, so the following faithful summaries are flagged rather than passed:
+   - a sentence that combines requirements of different strength;
+   - a sentence that restates an ID as a separate clause outside a group;
+   - a sentence that places a modal word next to a cross-reference of another strength;
+   - a summary that gives a multi-modal requirement's clauses in a different order from the source (added after the eighth review).
+
+   T024 should report how often these fire. If they fire often, reconsider them against SC-001.
 3. **Meaning-level changes with no contradicting modal word (FR-004; left to SC-003 human review).**
    - "MUST never …"
    - "FR-001 MUST encrypt records before FR-003 deletes them." (X2)
    - "… and FR-004 only logs writes when convenient." next to a correct FR-004 sentence (X3)
    - "FR-001, FR-004: encryption MUST happen; logging is optional." (Y4)
+   - Plain-words contradictions in sentences that do not open with an ID (Z14).
+   - Rebinding a multi-modal requirement's modal words to other clauses while keeping their order (the case Z2's fix cannot see).
 4. **GiB versus GB.** These are flagged as different units, which is correct; recorded for clarity.
 5. **Outdated explanations.** An outdated explanation is shown with the sentence it was made for quoted, and the line "Meaning in this sentence:" stays under that label.
 6. **Entries saved before `e6d327e`.** They have no section snapshot, so the unchanged-sentence protection does not apply to them. This affects development data only.
@@ -1142,3 +1150,36 @@ Success criteria: SC-001 **Partial** (Z2; synthetic fixtures only). SC-002 **Cov
 - An updated limitations list and maintainer approval.
 - SC-003 and SC-006 (T024).
 - SC-001 with canned summaries of the real Feature 001 sections.
+
+## Rework after the eighth review — 2026-11-28
+
+Implementer record, not a review. Commit `26123d9` closes Z2 by adding a flag only. For a requirement with more than one kind of modal word, the attributed summary sentences must give them in the source order, with consecutive repeats collapsed so that merging "MUST … MUST …" into one MUST still passes. A difference is reported as `modal_changed` with both orders.
+
+- "FR-004 MAY log writes and MUST add the operator." for "MUST log … MAY attach" is flagged.
+- The reviewer's inverted FR-005 inside the real 002 Functional Requirements section is flagged as exactly one modal problem: "order MUST NOT, MUST, MUST NOT expected, found MUST, MUST NOT, MUST".
+- The real-document guard still finds no problem.
+- Known limitations 2 and 3 above are extended as the eighth review asked.
+
+[Regression](../../tests/reader.lua#L1469)
+
+### Revision and runners
+
+Clean detached checkout. `git status --porcelain=v1 --ignored` was empty before and after.
+
+```text
+$ git rev-parse HEAD
+26123d9066a0d9591bbe47a2cda8f806f016ce3f
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                      (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+42 passed, 0 failed                      (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+42 passed, 0 failed                      (exit 0)
+```
+
+I reran all the reviewer's probes against this tree:
+- p28 (real FR-005 swap) passes 2/2, and so does every probe that passed before.
+- p26 fails only Z14, which is meaning-level and covered by limitation 3.
+- The other failures are the categories already classified.
