@@ -1404,3 +1404,33 @@ Success criteria: SC-001 **Partial** (Q4/Q5; synthetic fixtures only). SC-002 **
 - Maintainer approval of the list.
 - SC-003 and SC-006 (T024).
 - SC-001 with canned summaries of the real Feature 001 sections.
+
+## Rework after the tenth review — 2026-11-28
+
+Implementer record, not a review. Commit `ec84756` closes Q4 and Q5 by adding flags only. Neither case appears in the real documents, and the real-document guard still passes. [Regression](../../tests/reader.lua#L1555)
+
+- **Q4:** some requirements have more than one kind of modal word. If the sentence opening with such a requirement also gives modal words to other IDs, the requirement is now `modal_unverifiable`, because a reference's clause could supply a modal word the requirement lost.
+- **Q5:** an ID from outside the section with a contradicting modal word next to it is now reported as `modal_unverifiable` instead of being dropped.
+
+### Revision and runners
+
+Clean detached checkout. `git status --porcelain=v1 --ignored` was empty before and after.
+
+```text
+$ git rev-parse HEAD
+ec84756dc18c5e0231cfc93a332172106112bc56
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                      (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+44 passed, 0 failed                      (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+44 passed, 0 failed                      (exit 0)
+```
+
+I reran the reviewer's probes:
+- p30 passes 9/9.
+- p29 fails only C3, a fail-safe flag covered by limitation 2.
+- p26 fails only Z14, a meaning-level case covered by limitation 3.
+- All other results are unchanged.
