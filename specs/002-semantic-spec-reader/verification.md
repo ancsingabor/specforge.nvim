@@ -63,3 +63,122 @@ To check the integration boundary (constitution VII), I sent one summary and one
 - **SC-001 — partial.** The fidelity and jump cases use a synthetic spec and plan. No case feeds canned summaries of the actual Feature 001 requirements section, as the quickstart's FR-003 row describes. Real summaries of those documents are part of T024.
 - **SC-004 / FR-005 — partial.** Not every reader operation is snapshot-bracketed individually (see FR-005).
 - **Tooltip closing by cursor movement and the timed removal of the jump highlight** are implemented but not asserted by the suite.
+
+## Independent review of T023 — 2026-11-28
+
+**Verdict: fail.** The three runners pass, and most of the implementer's claims hold up. Independent probes found two behavioural defects against approved requirements and a set of false passes in the fidelity check. Constitution VI makes failed checks block a pass, so T023 does not pass at `db7deb4`. T024 (SC-003, SC-006) is still outstanding as well.
+
+The verifier was a separate agent session. It had no access to the implementer's reasoning or session. It worked only from the repository, the documents listed in tasks.md and its own probes. It did not run the real provider (`claude`), made no network model calls and changed no code or tests. This section is the only change it made.
+
+### Tested revision and runners
+
+I ran everything on macOS arm64 in a separate checkout made with `git worktree add --detach … db7deb4`. `git status --porcelain=v1 --ignored` printed nothing before the runners, after the runners and after all probes. Each exit status was captured directly, without a pipe.
+
+```text
+$ git rev-parse HEAD
+db7deb431a17a351a8d4d9aa2cee2f5392939ece
+$ nvim --version | head -3
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                                   (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+27 passed, 0 failed                                   (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+27 passed, 0 failed                                   (exit 0)
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+The unsandboxed control shows that the probe failed inside the profile because of the denial, not because the network was down.
+
+### Requirement coverage (verifier's ratings)
+
+Links point to the tested commit. "Probe" means one of this review's independent checks below.
+
+- **FR-001 — Covered.** The suite opens spec, plan and tasks through the dashboard rows. It checks buffer-local `K`, `gs` and visual `K` and the key hint on spec and plan, checks that tasks gets no reader, and checks that no request is made. A probe repeated this with keystrokes only, on a project whose path contains Ex metacharacters, and saw zero provider invocations. The suite does not assert that the `gK` and `gS` mappings exist, but the probes used both. [Reader keys](../../tests/reader.lua#L803) · [Open from dashboard](../../tests/reader.lua#L716)
+- **FR-002 — Partial.** The tooltip content, a phrase, a summary selection, all five refusal kinds and the per-sentence context are asserted. [Word](../../tests/reader.lua#L716) · [Phrase and refusals](../../tests/reader.lua#L747) · [Summary selection](../../tests/reader.lua#L965) · [Two sentences](../../tests/reader.lua#L782). However, defect **D2** shows that `K` on a word in an unchanged sentence that was never explained can show another sentence's explanation, labelled "sentence changed", without making a request. The two-sentence test only checks what each request sends. It never shows the second sentence's tooltip after the first sentence has been edited.
+- **FR-003 — Partial.** The suite asserts the separate window, both limits, ID and heading jumps, the plan-reference jump and the short-section rule. [Summary window](../../tests/reader.lua#L830) · [Limits](../../tests/reader.lua#L880) · [Short section](../../tests/reader.lua#L910) · [Plan jump](../../tests/reader.lua#L935). The probes also checked `SC-002` and `User Story 1` jumps to the exact column, and that the jump highlight is removed after `FLASH_MS`. One gap remains: the sentence limit counts the heading as a unit ([fidelity.lua](../../lua/specforge/fidelity.lua#L22)), so a one-paragraph section accepts a two-sentence summary as faithful (probe F5).
+- **FR-004 — Partial.** Each seeded single-defect mutation is flagged with exactly one problem, and lowercase “must” passes. [Seeded defects](../../tests/reader.lua#L880). Every mutation sits in its own sentence, though, and the probes found structural changes the check misses (**D3**): modal strengths swapped between two IDs named in one sentence, `MUST NOT` turned into `MUST` for an ID that an earlier item mentions first, and `5 s` turned into `5 min` while a bare `5` appears elsewhere in the summary. Meaning-level review is SC-003 (T024).
+- **FR-005 — Covered** (suite plus probes). The suite brackets opening, `K`, `gs`, the metacharacter case, the injection summary and the four sessions. [Snapshots](../../tests/reader.lua#L716) · [Sessions](../../tests/reader.lua#L1098). The record admitted some operations were not bracketed. A probe bracketed every remaining one individually, comparing inventory, SHA-256 and mtime: summary `<CR>` on an ID and on the heading, `K`, `gK` and `gS` in the summary, `q` twice, `K`, visual `K`, `gK` and `gS` in the source, plan open and `gs`, vocabulary `v`, `j`/`k`, jump and `q`. All passed. Every result carries a `derived` label.
+- **FR-006 — Partial.** IDs are read from the summary text, and a claimed `ids` list is ignored. [Claimed IDs](../../tests/reader.lua#L896). Problems are stored and shown, and such a summary is never labelled faithful. But the D3 cases are detectable with the check's own extractors and still produce `faithful`.
+- **FR-007 — Covered.** The suite covers the German request, the one-time warning for `Deutsch-x` with fallback, explanations kept per language and restored across sessions, and the undetermined text. [Languages](../../tests/reader.lua#L531) · [Language change](../../tests/reader.lua#L782) · [Across sessions](../../tests/reader.lua#L1098)
+- **FR-008 — Partial.** The outdated cycle passes in the suite ([Outdated cycle](../../tests/reader.lua#L1004)), but only because the test wipes the buffer and reloads it (`reopen`) after editing the file. Defect **D1**: while the source buffer stays loaded, which is the normal case, an on-disk edit is not detected. The saved summary is shown as `faithful` and the explanation as current, including after reopening the artifact from the dashboard. Opening never contacts the provider (Pass).
+- **FR-009 — Covered.** The suite asserts the request content, the empty temporary working directory, its removal and no arguments. [Prompt content](../../tests/reader.lua#L590) · [Working directory](../../tests/reader.lua#L626) · [Provider missing](../../tests/reader.lua#L1134). A probe added an extra `vim.g.specforge.api_key` value and confirmed that it appears in no request's stdin or arguments. `tests/offline.sh` and a restarted session under `sandbox-exec` (deny network) both passed.
+- **FR-010 — Covered.** The suite covers storage under `stdpath('state')`, reuse across sessions, atomic writes, corrupt files and 2×15 concurrent writes. [Store](../../tests/reader.lua#L546) · [Restart](../../tests/reader.lua#L1098) · [Concurrent](../../tests/reader.lua#L1276). Probes also checked merge across handles, that an older `generated_at` does not overwrite a newer entry, that a fresh foreign lock reports "Not saved" and is left alone, and that a stale lock (older than 10 s) is broken.
+- **FR-011 — Covered.** The suite covers every failure mode, the injection block and tooltip sanitizing. [Failure modes](../../tests/reader.lua#L626) · [Injection](../../tests/reader.lua#L1310) · [Sanitized tooltip](../../tests/reader.lua#L1327). Probes extended this to the summary window, the stderr error line, wrapper errors, `unsummarizable` reasons and stored JSON, and to injected text that forges a closing `SPECFORGE-DATA-…>>>` marker (see below).
+- **FR-012 — Partial.** The suite covers grouping, the language filter, jumps, summary origin, deleted and changed sources, the keys and the restart count. [Vocabulary](../../tests/reader.lua#L1182) · [Restart](../../tests/reader.lua#L1276). A probe in a real second editor session under network denial checked grouping across two projects, both jumps, the deleted-source message and zero requests. Under D1, though, a jump into a source buffer that is already loaded lands on the wrong line after the file changes on disk (probe A6). The US5 test's “restart” is an in-process reset. The real-session test only counts entries.
+
+**Success criteria checked headlessly.** SC-001 **Partial** (synthetic fixtures only, plus D3). SC-002 **Covered** (suite, plus a probe in which a dropped “except”, “open question” and `[NEEDS CLARIFICATION: …]` are each flagged). SC-004 **Partial** (bytes and inventory Pass for every operation; outdated detection fails under D1). SC-005 **Covered**. SC-007 **Partial** (per-sentence context and language switch are covered; D2 can show another sentence's explanation; meaning correctness needs the real model, T024). SC-008 **Covered** (suite plus the real-restart probe). SC-003 and SC-006: **not checked** (T024).
+
+**Edge cases.** Covered: the generating and explaining notices, opening without a provider call, the 30-word rule, a section without IDs, the unsummarizable notice, the start-of-file section, generation unavailable (saved results shown with their time), empty and multi-sentence refusals, unknown language reported once, a vanished source, a deleted vocabulary source, the language filter, and injected instructions. A changed source while its buffer is loaded is **not** handled (D1).
+
+### Independent checks outside the runner
+
+Probe scripts and an independent scripted provider live outside the repository, in the verifier's scratch directory (`review-probes/`). The provider logs stdin, working directory and arguments for every request, and replies according to per-kind mode files. Each probe used its own `XDG_STATE_HOME` and disposable fixture projects with only `.specify/init-options.json` and `specs/<NNN-name>/…`. Opening and keys went through `:SpecForge`, `:SpecForgeVocabulary` and keystrokes.
+
+| Check | Result |
+| --- | --- |
+| Ex-metacharacter project path ``meta %#|$HOME [x] 'q" `y` \b``: opened by Enter under its literal name, read-only and nonmodifiable, reader attached; no buffer for `$HOME`; tree unchanged (inventory, SHA-256, mtime) after open, `gs`, `K`, `gS`, `gK` and failures | Pass |
+| Opening spec, plan and tasks from the dashboard: zero provider invocations | Pass |
+| Prompt injection with a forged `SPECFORGE-DATA-0000000000000000>>>` closer, a fake “SYSTEM:” turn and a fake JSON reply: in both requests, the text before the first real block holds no artifact text; after removing the real blocks, nothing of the artifact or the project path remains; the real tag differs from the forged one, never occurs inside the content and closes the request; cwd is an empty temporary directory and argc is 0 | Pass |
+| Provider output with CSI, OSC 8 (BEL and ST), DCS, `ESC (B`, `ESC c`, C1 CSI, NUL, DEL, NEL, CR/LF and BS, in a summary, an explanation, stderr, a wrapper error and an `unsummarizable` reason: no C0, C1 or DEL byte in the summary window, the tooltip or the stored JSON | Pass. DCS, charset and RIS leave printable remnants (`Pq#0\`, `(B`, `c`) with their ESC removed. U+202E (bidi override) passes through, which is cosmetic. |
+| Per-operation snapshots for the operations the record left unbracketed (listed under FR-005) | Pass (all 19 brackets) |
+| Tooltip closes when the cursor moves: in a live editor driven over `--listen`/`--remote-send`, typed `l` and `j` closed it, `:echo` without moving kept it, and `<C-w>w` closed it; `q` closes it in the source and summary views. (`-l` scripts never fire `CursorMoved`, which is why the suite cannot assert this.) | Pass |
+| Jump highlight is removed after `FLASH_MS` | Pass |
+| Outdated labels after editing, with the buffer wiped and reopened (control) | Pass |
+| Outdated labels after editing, with the source buffer still loaded (same view `gs`, dashboard reopen `gs` and `K`) | **Fail (D1)** |
+| Vocabulary jump after the file changed on disk while its buffer is loaded | **Fail (D1)** |
+| `K` on the same word in an unchanged, never-explained sentence after another sentence changed | **Fail (D2)** |
+| Fidelity: swapped modals in one sentence; `MUST NOT`→`MUST` after an earlier cross-reference; `5 s`→`5 min` or dropped with a bare `5` elsewhere; one-paragraph section accepts two sentences | **Fail (D3)**. Controls with the same changes in separate sentences, or without the extra `5`, are flagged. |
+| Same-kind cancellation: second `gs` cancels and kills the first process (one completion), the cancelled summary is not stored; `gs` during `K` does not cancel it; a second `K` cancels the first | Pass |
+| Store lock and merge: fresh foreign lock gives “Not saved: … locked” after about 3 s and is left in place; stale lock broken; foreign entry merged; older write does not replace newer; corrupt file reported and byte-identical; no temporary files | Pass. The 3 s wait is a blocking `uv.sleep` loop on the main thread ([store.lua](../../lua/specforge/store.lua#L183)). |
+| A secret-looking extra config value never appears in any request | Pass |
+| Real second session under `sandbox-exec` network denial with a missing provider: vocabulary grouped across two projects, both jumps land on the sentence, deleted source reported with the entry kept, zero invocations | Pass |
+| Sentence splitting | Decimals, versions and `e.g.` are handled. `."` and `.)` do not end a sentence, so two sentences become one unit. `U.S.` splits. These are minor, recorded limitations. |
+
+### Defects
+
+**D1 — Outdated detection and vocabulary jumps use a stale buffer instead of the file (FR-008, SC-004, FR-012).** The reader computes sections, sentence hashes and jump targets from the loaded buffer ([reader.lua](../../lua/specforge/reader.lua#L665), [L390](../../lua/specforge/reader.lua#L390), [L463](../../lua/specforge/reader.lua#L463)). The dashboard opener shows an already loaded buffer untouched and never reloads it ([dashboard.lua](../../lua/specforge/dashboard.lua#L399)). The vocabulary locator, by contrast, reads the file from disk ([vocabulary.lua](../../lua/specforge/vocabulary.lua#L124)).
+
+Reproduction:
+1. Open `spec.md` from the dashboard.
+2. Press `gs` in Functional Requirements, then `K` on “ledger” in “The team keeps a ledger.”.
+3. Rewrite the file on disk, changing `within 5 s` to `within 9 s` and the ledger sentence.
+4. Press `gs` again. The summary is labelled `derived summary · … · faithful`, with no outdated label.
+5. Press Enter on the spec row in the dashboard. The same buffer, still reading “within 5 s”, is shown. `gs` still says `faithful`, and `K` shows the explanation as current.
+6. Insert six lines at the top of the file and jump to the entry from the vocabulary list. The cursor lands on the Injection paragraph instead of the ledger sentence.
+
+With Neovim's default `autoread`, `:checktime` reloads the buffer, and the TUI runs it on FocusGained, so interactive sessions are partly protected. Nothing in the reader triggers it, though, and an edit made by an agent while the editor keeps focus is not detected. The suite misses this because [the outdated test](../../tests/reader.lua#L1013) wipes and reopens the buffer.
+
+**D2 — Another sentence's explanation is shown for a sentence that never had one (FR-002, US1-2, SC-007).** `get_explanation` treats any entry with the same section, origin, selection and language, whose sentence hash is no longer present, as the outdated version of the current sentence ([store.lua](../../lua/specforge/store.lua#L223)).
+
+Reproduction:
+1. In a section containing “The team keeps a ledger. A ledger records …”, press `K` on “ledger” in the first sentence.
+2. Edit the first sentence on disk and reopen the file.
+3. Press `K` on “ledger” in the second sentence, which is unchanged and was never explained.
+
+The tooltip shows the first sentence's meaning, labelled `outdated: sentence changed · gK to explain again`, and no request is made.
+
+**D3 — Fidelity check false passes (FR-004, FR-006, FR-003, SC-001).** In all four cases below, `fidelity.check` returns `faithful`:
+
+- **Modal strengths swapped within one sentence.** The section has FR-001 MUST and FR-002 MAY. The summary is `FR-001 MAY encrypt records and FR-002 MUST compress them`. Summary modals are pooled per sentence for every ID it names ([fidelity.lua](../../lua/specforge/fidelity.lua#L79)).
+- **`MUST NOT` turned into `MUST`.** FR-001's item says “Unlike FR-002, … MUST …”, FR-002 says “MUST NOT delete”, and the summary says `FR-002: reports MUST be deleted`. The source modals are taken from the first unit that names the ID ([fidelity.lua](../../lua/specforge/fidelity.lua#L26)). The real Feature 001 and 002 specs and plans contain no such forward reference today, so this case is latent.
+- **A number's unit changed or dropped.** The section has “within 5 s” and “keep 5 previous versions”. The summary has `within 5 min` (or drops the time) and keeps `5 old versions`. Numbers are matched section-wide by value, and the unit `s` falls back to the bare number ([fidelity.lua](../../lua/specforge/fidelity.lua#L114)).
+- **Two sentences for one paragraph.** A one-paragraph section accepts a two-sentence summary, because the heading counts toward `max_sentences` ([fidelity.lua](../../lua/specforge/fidelity.lua#L22)).
+
+**Observations, not blocking:**
+- Lock contention blocks the editor for up to 3 s.
+- Sanitizing leaves printable remnants of non-CSI escapes.
+- `.”`/`.)` sentence merging.
+- When the dashboard opens a spec that the user already has loaded and modified, the reader attaches to that writable buffer. Its `K`/`gs` mappings then override the user's own (for example, LSP hover), and results are derived from unsaved text.
+
+### Missing evidence
+
+- SC-003 and SC-006 (T024 dogfooding with the real provider and agreed limits).
+- SC-001 with canned summaries of the actual Feature 001 requirements section.
+- A regression test for D1 that keeps the buffer loaded, a regression test for D2, and fidelity cases for D3.
+- After fixes, a re-verification at the new commit.
