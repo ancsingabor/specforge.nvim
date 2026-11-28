@@ -779,3 +779,97 @@ offline: network-deny profile active (probe connection failed as expected)
 ```
 
 A fresh independent review at this commit is still needed.
+
+## Sixth independent review of T023 — 2026-11-28
+
+**Verdict: fail, on one narrow structural case (Y1).** A1 and A2 are closed, and all three runners pass. One kind (a) case remains, and it belongs to the A2 family. In a sentence that opens with an ID, a modal word written *before* a reference (citation style, “… MUST compress them per FR-002”) is not checked against that reference's strength. A flag-only fix is enough. I found nothing else that gives wrong output. Every other open finding is kind (b) or a meaning-level case for SC-003. With Y1 fixed, a regression case for it, and the known limitations below recorded by the maintainer, I would expect T023 to pass on re-verification. That pass would not cover SC-003 and SC-006, which stay with T024.
+
+The verifier is the same separate agent session as in the earlier reviews. It has no access to the implementer's reasoning and did not take the "Rework after the fifth review" record on trust. It did not run the real provider (`claude`), made no network model calls and changed no code or tests. This section is its only change.
+
+### Revision and runners
+
+The checks ran on macOS arm64 in a clean detached worktree (`git worktree add --detach … f4b5234`). `git status --porcelain=v1 --ignored` printed nothing before the runners, after the runners and after all probes.
+
+```text
+$ git rev-parse HEAD
+f4b5234344bf5825d51e7736b65ea04bbd075b2b
+$ nvim --version | head -3
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                                   (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+41 passed, 0 failed                                   (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+41 passed, 0 failed                                   (exit 0)
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+### Earlier probes rerun
+
+All probes p1–p23 were rerun, and the results match the fifth review except where this commit changes them:
+- **Fixed:** in p22, X1 and U2 are now flagged (A2), and in p23, X3b is now flagged (A1).
+- **Remaining p22/p23 failures:** X2 and X3, which are the meaning-level cases, and O2.
+- **Expected failures, as before:** the remaining p4, p7, p12, p14, p16–p19 failures are by-design or kind (b) cases.
+- **Passed:** p8 (offline restart under `sandbox-exec`) and p21 (0 exposed units).
+
+### A1 and A2
+
+- **A1 — Closed.** `FR-001 MUST encrypt records, while FR-004 logging is optional.`, when it is FR-004's only mention, is now `modal_unverifiable: FR-004`. The shared-strength rule applies only to one adjacent group of IDs ([fidelity.lua](../../lua/specforge/fidelity.lua#L121)).
+- **A2 — Closed for modal words after the reference.** `FR-001 MUST encrypt records, and FR-002 MUST compress them too.`, even with a correct FR-002 sentence elsewhere, is now `modal_unverifiable: FR-002`. The same holds for user-story forms. These are flagged too:
+  - references followed by MUST NOT or SHOULD that are not their strength (Y10, Y11);
+  - groups of different strength, including slash lists and user-story lists (Y6, Y8, Y13);
+  - a trailing group of different strength (Y7).
+
+### Classifications proposed in the rework record
+
+- **X2** (`FR-001 MUST encrypt records before FR-003 deletes them.`) and **X3** (`… and FR-004 only logs writes when convenient.` with FR-004 stated correctly elsewhere): **agreed, meaning-level.** No modal word contradicts the reference. The wording looks structurally like a legitimate reference, such as the real FR-006 → FR-003 one, so these belong with “MUST never” under SC-003 human review.
+- **Y4** (new, same family): a grouped header with clauses of different meaning, `FR-001, FR-004: encryption MUST happen; logging is optional.`, passes `faithful` when it is FR-004's only mention. No modal word is attached to FR-004's clause; the weakening is in the word “optional”. I classify it as meaning-level too, consistent with X3. It should be recorded with X2 and X3.
+- **p23 O2 — agreed, a probe artifact.** My canned reply still held the earlier meaning. The tooltip had no outdated label, and a fresh request was made.
+
+### New kind (a) finding
+
+**Y1 — A modal word before a reference is not checked (FR-004, FR-006).** For a reference in a sentence that opens with an ID, only the text *after* the reference, up to the next ID, is compared with the reference's strength ([fidelity.lua](../../lua/specforge/fidelity.lua#L162)). The section has FR-001 MUST and FR-002 MAY.
+
+Reproduction: the summary `FR-001 MUST encrypt records and MUST compress them per FR-002.`, plus the correct sentences `FR-002 MAY compress them.`, `FR-003 MUST NOT delete unless confirmed.` and `FR-004 MUST log writes.`, is labelled **`faithful`**. It states that FR-002 is MUST in one sentence and MAY in another. The same happens with a lowercase “must” (Y14). Without the correct FR-002 sentence, the summary is correctly `modal_unverifiable`.
+
+**Fail-safe fix:** compare the modal words between the previous ID and each reference too, in addition to those after it. This only adds `modal_unverifiable` flags. It would also flag faithful citations such as `FR-001 MUST encrypt (see FR-002)`, which is acceptable as kind (b).
+
+**Kind (b) found:** `FR-001 MUST encrypt, and FR-004 MUST log.` (both MUST, written as two clauses, not one group), when it is FR-004's only mention, is flagged `modal_unverifiable` (Y12). This is acceptable; it is the combined-sentence limitation.
+
+### Requirement coverage (sixth review)
+
+- **FR-001 — Covered.**
+- **FR-002 — Covered.**
+- **FR-003 — Covered.** L5, L6 and L8 to be recorded.
+- **FR-004 — Partial.** Y1 only.
+- **FR-005 — Covered.**
+- **FR-006 — Partial.** Y1 only; the rest is kind (b) or meaning-level.
+- **FR-007 — Covered.**
+- **FR-008 — Covered.**
+- **FR-009 — Covered.**
+- **FR-010 — Covered.**
+- **FR-011 — Covered.**
+- **FR-012 — Covered.**
+
+Success criteria: SC-001 **Partial** (Y1; synthetic fixtures only). SC-002 **Covered**. SC-004 **Covered**. SC-005 **Covered**. SC-007 **Covered** for the headless part. SC-008 **Covered**. SC-003 and SC-006 are **not checked** (T024).
+
+### Known limitations the maintainer must record for a pass
+
+1. **L5, L6, L8 — sentence splitting.** A lowercase word after a quoted or bracketed ending, or after an initialism, continues the sentence. Source units can merge across a real break. A summary written in this pattern can hide a second sentence from the sentence limit; the word limit still applies.
+2. **`modal_unverifiable` on combined sentences (kind (b)).** A summary sentence that combines requirements of different strength, or restates a second ID as a separate clause outside a group (Y12), is flagged rather than checked. T024 should report how often real summaries trigger it.
+3. **Meaning-level changes without a contradicting modal word (SC-003 human review).** This covers “MUST never …” and similar inversions, X2, X3 and Y4: a referenced or grouped ID weakened or contradicted in plain words.
+4. **GiB versus GB** are different units and are flagged when swapped. This is correct behaviour, recorded for clarity.
+5. **Outdated explanations.** Without an exact sentence match, the latest explanation whose sentence is gone is shown, labelled with the earlier sentence it was made for. The tooltip keeps the line “Meaning in this sentence:” under that label.
+6. **Entries saved before `e6d327e`** have no section snapshot, so the unchanged-sentence protection does not apply to them. This only affects development data.
+7. **Lock contention.** It can block the editor for up to about 1 s.
+
+### Missing evidence
+
+- SC-003 and SC-006 (T024).
+- SC-001 with canned summaries of the real Feature 001 sections.
+- A fix and regression case for Y1, then re-verification.
