@@ -751,3 +751,31 @@ Success criteria: SC-001 **Partial** (A1/A2; synthetic fixtures only). SC-002 **
 - SC-001 with canned summaries of the real Feature 001 sections.
 - Fixes and regression cases for A1 and A2.
 - Recorded known-limitation entries for L5, L6, L8 and the combined-sentence flags.
+
+## Rework after the fifth review — 2026-11-28
+
+Implementer record, not a review. Commit `f4b5234` closes A1 and A2 by adding flags only. Nothing that was flagged before now passes.
+
+- **A1 (FR-004, FR-006).** The shared-strength rule now applies only to IDs in one group: adjacent, separated only by commas, slashes, brackets, "and" or "or". Examples are "FR-001 and FR-004 MUST …" and "… MUST … (FR-001, FR-004)". Same-strength IDs elsewhere in a sentence are references and need their own sentence. "FR-001 MUST encrypt records, while FR-004 logging is optional." is flagged. [Regression](../../tests/reader.lua#L1425)
+- **A2 (FR-004, FR-006).** In a sentence that opens with an ID, a modal word between a referenced ID and the next ID (or the end of the sentence) that is not part of that ID's strength makes the reference `modal_unverifiable`, even if another sentence states that ID correctly. "FR-001 MUST encrypt records, and FR-002 MUST compress them too." (FR-002 is MAY) is flagged, and so is the "User Story 2" form. The cost is fail-safe: "FR-001: unlike FR-002, a backup MUST be kept." is now flagged even with a correct FR-002 sentence. "FR-001: a backup MUST be kept, unlike FR-002." passes. The real-document guard still finds no problem. [Regression](../../tests/reader.lua#L1425)
+- **Meaning-level cases left to human review (SC-003), proposed as known limitations.** A summary can contradict a requirement without using any modal word. Examples: "FR-001 MUST encrypt records before FR-003 deletes them." (review X2) and "… and FR-004 only logs writes when convenient." next to a correct FR-004 sentence (review X3). These look structurally like legitimate references without modal words, such as the real FR-006 → FR-003 reference, so a structural rule would flag the real documents. They belong with "MUST never …", which the reviews already left to SC-003.
+- **Review probe O2 (p23)** is a probe artifact. The new request for "Operators" received the probe provider's canned "ORIGINAL" reply and was shown as a fresh, current result without an outdated label.
+
+### Revision and runners
+
+Clean detached checkout. `git status --porcelain=v1 --ignored` was empty before and after.
+
+```text
+$ git rev-parse HEAD
+f4b5234344bf5825d51e7736b65ea04bbd075b2b
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                      (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+41 passed, 0 failed                      (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+41 passed, 0 failed                      (exit 0)
+```
+
+A fresh independent review at this commit is still needed.
