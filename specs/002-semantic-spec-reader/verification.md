@@ -904,7 +904,8 @@ The sixth review lists these as the limitations the maintainer must record for T
    - a sentence that combines requirements of different strength;
    - a sentence that restates an ID as a separate clause outside a group;
    - a sentence that places a modal word next to a cross-reference of another strength;
-   - a summary that gives a multi-modal requirement's clauses in a different order from the source (added after the eighth review).
+   - a summary that gives a multi-modal requirement's clauses in a different order from the source (added after the eighth review);
+   - a faithful merge of consecutive same-strength clauses in a multi-modal requirement, such as "MUST NOT modify or store secrets", which is reported as `modal_unverifiable` (added after the ninth review).
 
    T024 should report how often these fire. If they fire often, reconsider them against SC-001.
 3. **Meaning-level changes with no contradicting modal word (FR-004; left to SC-003 human review).**
@@ -1264,3 +1265,42 @@ Success criteria: SC-001 **Partial** (C1/C2; synthetic fixtures only). SC-002 **
 - An updated item 2 and maintainer approval of the list.
 - SC-003 and SC-006 (T024).
 - SC-001 with canned summaries of the real Feature 001 sections.
+
+## Rework after the ninth review — 2026-11-28
+
+Implementer record, not a review. Commit `e7082f1` closes C1 and C2 by adding a flag only.
+
+For a requirement with more than one kind of modal word, the summary's full sequence of modal words is now compared with the source, clause by clause, without collapsing repeats. The outcomes are:
+- **The collapsed orders differ:** `modal_changed`, as before.
+- **The collapsed orders match but the full sequences differ:** `modal_unverifiable`, never a pass. This covers a clause taking its neighbour's strength and a merge of clauses, which cannot be told apart.
+- **Requirements with a single kind of modal word** are unaffected, so merging "MUST … MUST …" still passes.
+
+Effect on the review cases:
+- C1, the reviewer's inverted third clause in the real FR-009, is reported as exactly one modal problem.
+- C2 is flagged.
+- C3, a faithful merge, is flagged as `modal_unverifiable`. Known limitation 2 is extended to cover it.
+- The real-document guard still finds no problem.
+
+[Regression](../../tests/reader.lua#L1507)
+
+### Revision and runners
+
+Clean detached checkout. `git status --porcelain=v1 --ignored` was empty before and after.
+
+```text
+$ git rev-parse HEAD
+e7082f157773e7626b350aac44214196c559c475
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                      (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+43 passed, 0 failed                      (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+43 passed, 0 failed                      (exit 0)
+```
+
+I reran all the reviewer's probes against this tree:
+- p29 fails only C3 (the faithful merge is flagged, which is fail-safe, limitation 2).
+- p28 passes.
+- The other failures are the categories already classified.
