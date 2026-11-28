@@ -1504,6 +1504,54 @@ test('Eighth review Z2: modal words moved between one requirement’s clauses ar
   contains(kinds[1], 'modal_changed:FR-005: modal words in the order MUST NOT, MUST, MUST NOT expected, found MUST, MUST NOT, MUST', 'real FR-005 inversion')
 end)
 
+test('Ninth review C1/C2: a clause taking its neighbour’s strength is never passed', function()
+  local function only(md)
+    for _, x in ipairs(text.sections(vim.split(md, '\n', { plain = true }))) do
+      if x.heading_path == 'Req' then
+        return x
+      end
+    end
+  end
+  local s2 = only('# Req\n\n- **FR-001** The reader MUST NOT modify the source, MUST NOT store any secret in its files, and MUST label every summary as derived.\n')
+  local ok = fidelity.check(s2, { 'FR-001: the reader MUST NOT modify the source, MUST NOT store secrets, and MUST label summaries as derived.' })
+  for _, pr in ipairs(ok.problems or {}) do
+    check(not pr.kind:match('^modal'), 'clause by clause has no modal problem: ' .. pr.kind)
+  end
+  local r = fidelity.check(s2, { 'FR-001 MUST NOT modify the source, MUST store secrets, and MUST label summaries as derived.' })
+  eq(r.problems and r.problems[1].kind, 'modal_unverifiable', 'C2: inverted middle clause is not passed')
+  r = fidelity.check(s2, { 'FR-001 MUST NOT modify the source or store secrets, and MUST label summaries as derived.' })
+  eq(r.problems and r.problems[1].kind, 'modal_unverifiable', 'C3: a faithful merge is flagged, not passed (limitation 2)')
+  -- C1 on the real FR-009
+  local fr
+  for _, x in ipairs(text.sections(vim.fn.readfile(ROOT .. '/specs/002-semantic-spec-reader/spec.md'))) do
+    if x.heading_path:find('Functional Requirements', 1, true) then
+      fr = x
+    end
+  end
+  local _, spans = text.units(fr)
+  local copy, changed = {}, false
+  for _, u in ipairs(spans) do
+    if u.kind ~= 'heading' then
+      local t = u.text
+      if t:match('FR%-009') then
+        local n
+        t, n = t:gsub('An explanation request MUST send', 'An explanation request MUST NOT send')
+        changed = n == 1
+      end
+      copy[#copy + 1] = t
+    end
+  end
+  check(changed, 'FR-009 clause found in the real spec')
+  local kinds = {}
+  for _, pr in ipairs(fidelity.check(fr, copy).problems or {}) do
+    if pr.kind:match('^modal') then
+      kinds[#kinds + 1] = pr.kind .. ':' .. pr.detail
+    end
+  end
+  eq(#kinds, 1, 'one modal problem: ' .. vim.inspect(kinds))
+  contains(kinds[1], 'modal_unverifiable:FR-009', 'C1: the real FR-009 inversion is not passed')
+end)
+
 ---------------------------------------------------------------------------
 -- T018: US3 — saved help reused across restarts and offline
 ---------------------------------------------------------------------------

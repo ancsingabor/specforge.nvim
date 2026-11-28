@@ -39,24 +39,25 @@ end
 
 local MODAL_ORDER = { 'MUST NOT', 'MUST', 'SHOULD', 'MAY' }
 
---- Modal words in text order, with consecutive repeats collapsed, so that
---- "MUST … MUST …" merged into one MUST keeps the same sequence.
+--- Modal words in text order, one entry per occurrence.
 local function modal_seq(s)
+  return text.modals(text.strip_ids_and_protected(s))
+end
+
+local function append_seq(dst, seq)
+  vim.list_extend(dst, seq)
+end
+
+--- The sequence with consecutive repeats collapsed ("MUST, MUST, MAY" ->
+--- "MUST, MAY").
+local function collapse(seq)
   local out = {}
-  for _, m in ipairs(text.modals(text.strip_ids_and_protected(s))) do
+  for _, m in ipairs(seq) do
     if out[#out] ~= m then
       out[#out + 1] = m
     end
   end
   return out
-end
-
-local function append_seq(dst, seq)
-  for _, m in ipairs(seq) do
-    if dst[#dst] ~= m then
-      dst[#dst + 1] = m
-    end
-  end
 end
 
 local function modal_list(set)
@@ -149,8 +150,9 @@ end
 --- A sentence that opens with an ID gives its modal words to that ID; other
 --- IDs in it are references. Each attributed ID's modal words must equal its
 --- source strength (missing and added words are reported) and, when it has
---- several kinds, appear in the source order, so moving MUST and MUST NOT
---- between a requirement's clauses is reported. An ID named only in
+--- several kinds, match the source clause by clause: a different order is
+--- modal_changed, and a merge or a clause taking its neighbour's strength
+--- (same order once repeats are collapsed) is modal_unverifiable. An ID named only in
 --- sentences that cannot be attributed, whose source strength is ambiguous,
 --- or that has a contradicting modal word next to it is unverifiable, never
 --- passed.
@@ -240,9 +242,19 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
           end
         elseif not same_set(have, src[id]) then
           add('modal_changed', string.format('%s: %s expected, found %s', id, modal_list(src[id]), modal_list(have)))
-        elseif #src_seq[id] > 1 and not vim.deep_equal(src_seq[id], sum_seq[id]) then
-          add('modal_changed', string.format('%s: modal words in the order %s expected, found %s', id,
-            table.concat(src_seq[id], ', '), table.concat(sum_seq[id], ', ')))
+        elseif #collapse(src_seq[id]) > 1 and not vim.deep_equal(src_seq[id], sum_seq[id]) then
+          -- Several kinds of modal word: the clauses must keep their
+          -- strengths in order. If only the collapsed orders match, a clause
+          -- may have changed to its neighbour's strength or clauses were
+          -- merged; that cannot be told apart, so it is not passed.
+          local want, got = collapse(src_seq[id]), collapse(sum_seq[id])
+          if vim.deep_equal(want, got) then
+            add('modal_unverifiable', string.format('%s: modal words %s expected clause by clause, found %s', id,
+              table.concat(src_seq[id], ', '), table.concat(sum_seq[id], ', ')))
+          else
+            add('modal_changed', string.format('%s: modal words in the order %s expected, found %s', id,
+              table.concat(want, ', '), table.concat(got, ', ')))
+          end
         end
       end
     end
