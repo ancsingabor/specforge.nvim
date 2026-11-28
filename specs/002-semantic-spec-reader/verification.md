@@ -1035,3 +1035,110 @@ offline: network-deny profile active (probe connection failed as expected)
 I reran all the reviewer's probes against this tree:
 - p25 (N3–N5) passes 9/9, and so does every probe that passed before.
 - The remaining failures are the ones the reviews already classified: by-design checks of old behaviour (p4 A2 and B2, p7 L2), the heading-less p13, fail-safe flags (limitation 2), meaning-level cases (limitation 3), contrived splits (limitation 1), outdated results shown with their sentence quoted (limitation 5), and the p23 O2 artifact.
+
+## Eighth independent review of T023 — 2026-11-28
+
+**Verdict: fail. N3–N5 are closed, but a final sweep found a realistic kind (a) case (Z2).** The modal check compares the *set* of modal words per ID. When one requirement has more than one modal word, the summary can move those words between the requirement's own clauses and still pass. For example, the real FR-005 of this spec can be inverted to “The reader MUST modify the source artifact … MUST NOT be labelled as derived” and still pass. 7 of the 20 requirement units with modal words in the Feature 001 and 002 specs and plans have more than one distinct modal word. This is not a contrived case. It needs a fail-safe fix or an explicit maintainer decision before T023 can pass. Apart from Z2, the sweep found no other way for a modal word to make a defective summary pass. SC-003 and SC-006 stay with T024.
+
+The verifier is the same separate agent session as in the earlier reviews. It has no access to the implementer's reasoning and did not take the "Rework after the seventh review" record on trust. It did not run the real provider (`claude`), made no network model calls and changed no code or tests. This section is its only change. The "Approved by" line was left as it was.
+
+### Revision and runners
+
+The checks ran on macOS arm64 in a clean detached worktree (`git worktree add --detach … 20cbd38`). `git status --porcelain=v1 --ignored` printed nothing before the runners, after the runners and after all probes.
+
+```text
+$ git rev-parse HEAD
+20cbd38dda2dfc9175cec217b65f0b465bcfbdc7
+$ nvim --version | head -3
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                                   (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+41 passed, 0 failed                                   (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+41 passed, 0 failed                                   (exit 0)
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+### Probes rerun
+
+All probes p1–p25 were rerun:
+- **p25:** now 9 of 9. N3, N4 and N5 are flagged, and the single-strength group control stays faithful.
+- **All others:** results match the seventh review. The only remaining failures are by-design cases, kind (b) cases (limitation 2) and meaning-level cases (limitation 3: X2, X3, Y4).
+- **p8 and p21:** p8 (offline restart) passes, and p21 still reports 0 exposed units.
+
+### N3–N5
+
+**Closed.** In a sentence that does not open with an ID, every modal word is now compared with each ID's strength. These sentences, added next to correct ones, are now flagged `modal_unverifiable`:
+- `Records MUST be compressed per FR-002 and encrypted per FR-001.`
+- `Records MUST be encrypted and compressed (FR-001, FR-002).`
+- `Deletion MAY happen (FR-003) while encryption MUST happen (FR-001).`
+
+The change only adds flags, so it cannot create a false pass.
+
+### Final sweep over the three attribution branches (`p26_sweep.lua`)
+
+- **Single ID or one group: no false pass.** These are all flagged:
+  - a second sentence raising an ID's strength;
+  - a duplicated ID in a group with an extra modal word;
+  - an SC with no modal word given MUST;
+  - a group that includes an ID from outside the section;
+  - an ID in a code span;
+  - lowercase “must not”;
+  - “SHALL” replacing MUST.
+- **Opening ID with references: no false pass.** These are all flagged:
+  - a modal word far from its reference, after another reference;
+  - a reference to an ID outside the section;
+  - an opening ID inside brackets.
+- **Everything else: no false pass from a modal word.**
+  - N3–N5 are flagged.
+  - A sentence of one strength that is not grouped and adds another modal word is flagged.
+  - A sentence with no modal words that contradicts in plain words passes. That is meaning-level and already in limitation 3.
+- **Across all branches: Z2 (below).**
+
+### Kind (a) finding
+
+**Z2 — Modal words moved between the clauses of one requirement are not detected (FR-004, FR-006).** For each ID, the check compares the summary's set of modal words with the source's set. It does not look at which clause each word belongs to.
+
+Reproduction:
+- **Synthetic:** FR-004 is “MUST log every completed write and MAY attach the operator name”. The summary `FR-004 MAY log writes and MUST add the operator.`, with correct sentences for the other IDs, is labelled `faithful`.
+- **Real document:** in the Functional Requirements section of this spec, take a summary that copies each requirement word for word, which raises no modal problem. Replace FR-005 with `FR-005 The reader MUST modify the source artifact. Summaries and explanations MUST NOT be labelled as derived and MUST be offered as a replacement for the source.` The check reports no modal problem (`p28_realswap.lua`), although every strength in FR-005 is now inverted.
+
+**Exposure.** In the real Feature 001 and 002 specs and plans, 7 of the 20 requirement units with modal words have more than one distinct modal word (`p27_multimodal.lua`): 001 FR-004 and 002 FR-003, FR-004, FR-005, FR-008, FR-009 and FR-010. Most combine MUST and MUST NOT, so a swap inverts the requirement.
+
+**Fail-safe fix:** for an ID whose source has more than one modal word, compare the *ordered* sequence of modal words in its attributed summary text with the source sequence, and report `modal_changed` or `modal_unverifiable` when they differ. The FR-005 swap gives MUST, MUST NOT, MUST against the source's MUST NOT, MUST, MUST NOT, so it would be caught. A faithful summary that reorders clauses would then be flagged, which is kind (b). A rebinding that keeps the order, for example swapping the subjects of two clauses, would remain. That residue belongs under limitation 3. The strictest alternative is to flag every multi-modal requirement as unverifiable, but it would flag about a third of the real requirements on every summary.
+
+**Not recommended as a plain known limitation.** The case is realistic, it inverts requirements fully, and a mechanical fail-safe fix exists. If the maintainer still chooses to record it as a limitation, it must be listed explicitly. Limitation 3 currently covers only changes with *no contradicting modal word*, and Z2 involves modal words.
+
+### Known limitations list
+
+The section “Known limitations — pending maintainer approval” is accurate for items 1–7. It is **not complete:** it has no entry for Z2. After the fix above, the residue (a rebinding that keeps the order of modal words within one requirement) and any flags on faithful reordered clauses should be added. The residue belongs in item 3 (SC-003 human review), and the reordered-clause flags in item 2 (kind (b)).
+
+### Requirement coverage (eighth review)
+
+- **FR-001 — Covered.**
+- **FR-002 — Covered.**
+- **FR-003 — Covered.** Limitation 1 pending approval.
+- **FR-004 — Partial.** Z2.
+- **FR-005 — Covered.**
+- **FR-006 — Partial.** Z2. Everything else is kind (b) or meaning-level.
+- **FR-007 — Covered.**
+- **FR-008 — Covered.**
+- **FR-009 — Covered.**
+- **FR-010 — Covered.**
+- **FR-011 — Covered.**
+- **FR-012 — Covered.**
+
+Success criteria: SC-001 **Partial** (Z2; synthetic fixtures only). SC-002 **Covered**. SC-004 **Covered**. SC-005 **Covered**. SC-007 **Covered** for the headless part. SC-008 **Covered**. SC-003 and SC-006 are **not checked** (T024).
+
+### Missing evidence
+
+- A fail-safe fix and regression case for Z2 (including the real FR-005 swap), then re-verification.
+- An updated limitations list and maintainer approval.
+- SC-003 and SC-006 (T024).
+- SC-001 with canned summaries of the real Feature 001 sections.
