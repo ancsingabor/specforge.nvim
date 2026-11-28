@@ -912,3 +912,94 @@ The sixth review lists these as the limitations the maintainer must record for T
 7. **Store lock contention.** A save that waits for another session's lock can block the editor for up to about 1 s.
 
 Approved by: _pending_ · Date: _pending_
+
+## Seventh independent review of T023 — 2026-11-28
+
+**Verdict: fail, on one narrow structural case (N3–N5).** Y1 is closed, including the lowercase form, and the change introduces no new problem. All three runners pass. My new probes found one remaining kind (a) case of the same family as A2 and Y1. It sits in the other branch of the modal check: a summary sentence that does **not** open with an ID and combines IDs of different strength is skipped entirely when those IDs are also stated correctly elsewhere. That sentence can therefore contradict them and still pass. This behaviour has existed since `c91b116`; my fifth and sixth reviews missed it. The fix is flag-only, like Y1. Once it is fixed with a regression case, and the maintainer approves the listed limitations, I expect no kind (a) case to remain. SC-003 and SC-006 stay with T024.
+
+The verifier is the same separate agent session as in the earlier reviews. It has no access to the implementer's reasoning and did not take the "Rework after the sixth review" record on trust. It did not run the real provider (`claude`), made no network model calls and changed no code or tests. This section is its only change. The "Approved by" line was left as it was.
+
+### Revision and runners
+
+The checks ran on macOS arm64 in a clean detached worktree (`git worktree add --detach … b2b23e1`). `git status --porcelain=v1 --ignored` printed nothing before the runners, after the runners and after all probes.
+
+```text
+$ git rev-parse HEAD
+b2b23e1f416e8aa99beecc73f9acb18ac187c2db
+$ nvim --version | head -3
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                                   (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+41 passed, 0 failed                                   (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+41 passed, 0 failed                                   (exit 0)
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+### Probes rerun
+
+All probes p1–p24 were rerun, and the results match the sixth review except for Y1:
+- **p24:** Y1 and Y14 are now flagged. The only remaining failures are Y4, a meaning-level case in limitation 3, and Y12, a kind (b) case in limitation 2.
+- **By-design or kind (b) failures, unchanged:** p4, p7, p12, p14, p16–p19, p22 (X2 and X3, both in limitation 3) and p23 (the O2 probe artifact).
+- **p8:** the offline restart under `sandbox-exec` passes.
+- **p21:** still reports 0 exposed units in the real documents.
+
+### Y1
+
+**Closed.** These summaries, each with a correct FR-002 sentence elsewhere, are now flagged `modal_unverifiable: FR-002: a modal word next to this reference is not its strength`:
+- `FR-001 MUST encrypt records and MUST compress them per FR-002.`
+- the same sentence with a lowercase “must”.
+- `FR-001 MUST encrypt, see FR-004, and FR-002 MUST compress.`, where a second reference sits in between.
+
+The new check covers the text from the previous ID to the next one, so it can only add flags.
+
+### New kind (a) finding
+
+**N3–N5 — A non-opening sentence that combines IDs of different strength is not checked when each ID is attributed elsewhere (FR-004, FR-006).** For a sentence with several IDs that does not open with one and whose IDs differ in strength, every ID is only marked unattributable ([fidelity.lua](../../lua/specforge/fidelity.lua#L186)). If another sentence attributes the ID correctly, that is enough. No modal word in the combined sentence is compared, so the reference-side check added for Y1 never runs here.
+
+Reproduction: take a section with FR-001 MUST, FR-002 MAY, FR-003 MUST NOT, FR-004 MUST, plus one plain paragraph. Start from four correct one-ID summary sentences. Adding any one of these fifth sentences gives **`faithful`**:
+- **N3:** `Records MUST be compressed per FR-002 and encrypted per FR-001.` This states FR-002 as MUST.
+- **N4:** `Records MUST be encrypted and compressed (FR-001, FR-002).` This also states FR-002 as MUST.
+- **N5:** `Deletion MAY happen (FR-003) while encryption MUST happen (FR-001).` This states FR-003 as MAY instead of MUST NOT.
+
+A single-strength group such as `Writes MUST be encrypted and logged (FR-001, FR-004).` correctly stays faithful.
+
+**Fail-safe fix:** apply the Y1 rule here too. In a non-opening sentence that names IDs of different strength, flag an ID `modal_unverifiable` whenever a modal word between its neighbouring IDs is not part of its strength, even if another sentence states it correctly. Marking every ID of such a sentence unverifiable would be simpler and also safe. Either change only adds flags.
+
+### Known limitations list
+
+The section “Known limitations — pending maintainer approval” matches my sixth-review list and describes the current behaviour accurately:
+- Item 2's wording now also covers a modal word next to a cross-reference of another strength (the Y1 rule).
+- Y12 is in item 2 and Y4 is in item 3.
+
+The list is complete for everything except N3–N5, which is kind (a) and must be fixed rather than recorded. If the N3–N5 fix flags combined non-opening sentences that are faithful, those flags belong under item 2 and need no new item.
+
+### Requirement coverage (seventh review)
+
+- **FR-001 — Covered.**
+- **FR-002 — Covered.**
+- **FR-003 — Covered.** Limitation 1 pending approval.
+- **FR-004 — Partial.** N3–N5 only.
+- **FR-005 — Covered.**
+- **FR-006 — Partial.** N3–N5 only. Everything else here is kind (b) under limitation 2.
+- **FR-007 — Covered.**
+- **FR-008 — Covered.**
+- **FR-009 — Covered.**
+- **FR-010 — Covered.**
+- **FR-011 — Covered.**
+- **FR-012 — Covered.**
+
+Success criteria: SC-001 **Partial** (N3–N5; synthetic fixtures only). SC-002 **Covered**. SC-004 **Covered**. SC-005 **Covered**. SC-007 **Covered** for the headless part. SC-008 **Covered**. SC-003 and SC-006 are **not checked** (T024).
+
+### Missing evidence
+
+- A fix and regression case for N3–N5, then re-verification.
+- Maintainer approval of the listed limitations.
+- SC-003 and SC-006 (T024).
+- SC-001 with canned summaries of the real Feature 001 sections.
