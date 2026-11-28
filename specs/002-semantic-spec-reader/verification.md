@@ -459,3 +459,42 @@ Success criteria: SC-001 **Partial** (synthetic fixtures; R2/R3). SC-002 **Cover
 - SC-003 and SC-006 (T024).
 - SC-001 with canned summaries of the real Feature 001 sections.
 - Regression cases or recorded known-limitation decisions for R1, R2 and R3.
+
+## Third rework after the third review — 2026-11-28
+
+Implementer record, not a review. Commit `bbb1ee6` addresses R1–R3 and the sync observation. The guiding rule for all of them: when a rule cannot decide, it fails safe. It asks the provider again or flags the summary, and never shows another sentence's result or passes an ambiguous summary as faithful.
+
+- **R1 (FR-002, FR-008, SC-007).** For an entry with a section snapshot, the outdated result is offered only when the looked-up sentence is the single sentence that is both new since the snapshot and contains the selection. If two new sentences contain the selection, neither gets the old result, and `K` asks the provider for a fresh explanation. The old entry stays in the store, and the vocabulary list reports its sentence as changed. Entries without a snapshot (saved before `e6d327e`, development data only) keep the similarity fallback. [Regression](../../tests/reader.lua#L1266)
+- **R2 (FR-006).**
+  - Each ID in a summary sentence is classified as a citation (inside brackets, or in a group that ends the sentence) or as leading its clause.
+  - A sentence whose IDs all lead is read forward. One whose IDs are all citations is read backward.
+  - A sentence that mixes the two must keep every ID's strength in both readings. Otherwise only the modal words both readings agree on are counted, so the problem is reported.
+  - Text before the first leading ID, or after the last citing ID, no longer belongs to any ID.
+  - Both of the reviewer's R2 summaries are flagged, and faithful leading-ID and citation-style summaries still pass. [Regression](../../tests/reader.lua#L1295)
+- **R3 (FR-003, FR-006).** A lowercase word after a full stop continues the sentence only after a closing quote or bracket (`"Done." until`) or after an initialism (`U.S. office`). "The build finishes. npm then …" is two sentences again. [Regression](../../tests/reader.lua#L1314)
+- **Sync observation.** The file signature now includes the inode and change time. A same-size edit with the timestamp restored by `cp -p` and `touch -r` is detected. [Regression](../../tests/reader.lua#L1322)
+- **Units.** "kilobytes", "megabytes", "gigabytes" and "terabytes" are recognized.
+
+### Revision and runners
+
+Clean detached checkout. `git status --porcelain=v1 --ignored` was empty before and after.
+
+```text
+$ git rev-parse HEAD
+bbb1ee6e4f2ec70eb68c542e998a0debd28850cd
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                      (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+38 passed, 0 failed                      (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+38 passed, 0 failed                      (exit 0)
+```
+
+I reran the reviewer's probes against this tree:
+- p1, p2, p5, p10, p11, p12, p13b, p15 and p16 pass.
+- p14 passed except "2 gigabytes", which is fixed in this commit.
+- A2 (p4) and L2 (p7) fail by design.
+
+A fresh independent review at this commit is still needed.
