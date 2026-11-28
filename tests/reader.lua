@@ -1175,13 +1175,19 @@ test('Review D3: modal words per ID, exact units, and the heading outside the se
     'IDs sharing one predicate keep its modal')
   local s3 = sec('# Req\n\n- **FR-001** Unlike FR-002, the exporter MUST keep a backup copy of each report it writes to the shared folder.\n- **FR-002** The exporter MUST NOT delete a report from the shared reports folder after it has been written there.\n')
   eq(kinds(fidelity.check(s3, { 'FR-001: unlike FR-002, a backup MUST be kept.', 'FR-002: reports MUST be deleted after writing.' })),
-    { 'modal_changed:FR-002: MUST NOT expected, found MUST' }, 'strength comes from the requirement that opens with the ID')
+    { 'modal_unverifiable:FR-002: a modal word next to this reference is not its strength' },
+    'a reference followed by a modal word that is not its strength is flagged')
   eq(fidelity.check(s3, { 'FR-001: a backup MUST be kept.', 'FR-002: reports MUST NOT be deleted.' }).status, 'faithful', 'faithful control')
-  eq(fidelity.check(s3, { 'FR-001: unlike FR-002, a backup MUST be kept.', 'FR-002: reports MUST NOT be deleted.' }).status,
-    'faithful', 'an opening ID owns its sentence; the cross-reference is checked by its own sentence')
+  eq(fidelity.check(s3, { 'FR-001: unlike FR-002, a backup MUST be kept.', 'FR-002: reports MUST NOT be deleted.' }).problems[1].kind,
+    'modal_unverifiable', 'fifth review A2: a modal word after a cross-reference is flagged even when its own sentence is right')
+  eq(fidelity.check(s3, { 'FR-001: a backup MUST be kept, unlike FR-002.', 'FR-002: reports MUST NOT be deleted.' }).status,
+    'faithful', 'a cross-reference with no modal word after it is checked by its own sentence')
   eq(kinds(fidelity.check(s3, { 'FR-001: unlike FR-002, a backup MUST be kept.' })),
-    { 'modal_unverifiable:FR-002: named only in sentences that combine requirements of different strength' },
+    { 'modal_unverifiable:FR-002: a modal word next to this reference is not its strength' },
     'a requirement named only as a cross-reference is unverifiable, not passed')
+  eq(kinds(fidelity.check(s3, { 'FR-001: a backup MUST be kept, unlike FR-002.' })),
+    { 'modal_unverifiable:FR-002: named only in sentences that combine requirements of different strength' },
+    'a requirement named only as a cross-reference, with no modal word after it, is unverifiable')
   local s4 = sec('# Req\n\n- **FR-001** The exporter MUST finish writing each report within 5 s of the request and report progress to the console.\n- **FR-002** The exporter MUST keep 5 previous versions of each report in the archive folder for the operators.\n')
   eq(kinds(fidelity.check(s4, { 'FR-001: writing MUST finish quickly with progress.', 'FR-002: 5 old versions MUST be kept.' })), { 'number_missing:5 s' }, 'dropped unit with a bare 5 elsewhere')
   eq(kinds(fidelity.check(s4, { 'FR-001: writing MUST finish within 5 min with progress.', 'FR-002: 5 old versions MUST be kept.' })), { 'number_missing:5 s' }, 'changed unit')
@@ -1414,6 +1420,32 @@ test('SC-001 guard: word-for-word summaries of every real Feature 001/002 sectio
   end
   check(checked >= 40, 'sections checked: ' .. checked)
   eq(problems, {}, 'no false alarms on real documents')
+end)
+
+test('Fifth review A1/A2: ungrouped IDs of one strength and modal words after references', function()
+  local sec
+  for _, x in ipairs(text.sections(vim.split('# Req\n\n- **FR-001** The service MUST encrypt every stored record with the configured key.\n- **FR-002** The service MAY compress stored records when compression is enabled.\n- **FR-003** The service MUST NOT delete a stored record unless the owner confirms.\n- **FR-004** The service MUST log every write to the audit log for the operators.\n', '\n', { plain = true }))) do
+    if x.heading_path == 'Req' then
+      sec = x
+    end
+  end
+  local rest = { 'FR-002: records MAY be compressed.', 'FR-003: records MUST NOT be deleted unless confirmed.' }
+  local function with(...)
+    return vim.list_extend({ ... }, rest)
+  end
+  eq(fidelity.check(sec, with('FR-001 MUST encrypt records, while FR-004 logging is optional.')).status, 'problems', 'A1 weakened FR-004')
+  eq(fidelity.check(sec, with('FR-001 MUST encrypt records and FR-004 only logs writes when convenient.')).status, 'problems', 'A1 variant')
+  eq(fidelity.check(sec, with('FR-001 and FR-004 MUST encrypt and log every write.')).status, 'faithful', 'grouped IDs of one strength')
+  eq(fidelity.check(sec, with('Records MUST be encrypted and writes logged (FR-001, FR-004).')).status, 'faithful', 'bracketed group')
+  local r = fidelity.check(sec, vim.list_extend({ 'FR-001 MUST encrypt records, and FR-002 MUST compress them too.', 'FR-004: writes MUST be logged.' }, rest))
+  eq(r.problems and r.problems[1].kind, 'modal_unverifiable', 'A2 contradicting modal after a reference')
+  local us
+  for _, x in ipairs(text.sections(vim.split('# Req\n\n- **US1** The team MUST keep every report in the shared folder for a year.\n- **US2** The team MAY archive old reports to cold storage after review.\n', '\n', { plain = true }))) do
+    if x.heading_path == 'Req' then
+      us = x
+    end
+  end
+  eq(fidelity.check(us, { 'US1 MUST keep reports, and User Story 2 MUST archive them.', 'US2 MAY archive old reports.' }).status, 'problems', 'A2 User Story form')
 end)
 
 ---------------------------------------------------------------------------

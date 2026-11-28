@@ -116,9 +116,22 @@ end
 --- words are both reported. An ID named only in sentences that cannot be
 --- attributed, or whose source strength is ambiguous, is reported as
 --- unverifiable rather than passed.
+--- Do the IDs of a sentence form one group: adjacent, separated only by
+--- commas, slashes, brackets, "and" or "or"?
+local function grouped(plain, spans)
+  for i = 2, #spans do
+    local between = plain:sub(spans[i - 1].e + 1, spans[i].s - 1):lower()
+    between = between:gsub('%f[%a]and%f[%A]', ''):gsub('%f[%a]or%f[%A]', '')
+    if not between:match('^[%s,;/&%(%)%[%]]*$') then
+      return false
+    end
+  end
+  return true
+end
+
 local function check_modals(body, sentences, source_ids, sum_ids, add)
   local src, ambiguous = source_modals(body)
-  local attributed, unattributable = {}, {}
+  local attributed, unattributable, contradicted = {}, {}, {}
   local function credit(id, mods)
     attributed[id] = attributed[id] or {}
     for m in pairs(mods) do
@@ -140,18 +153,28 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
         end
       end
       local spans = text.id_spans(plain)
-      if same then
-        -- One ID, or IDs of one strength ("FR-001 and FR-002 MUST …").
+      if #ids == 1 or (same and grouped(plain, spans)) then
+        -- One ID, or one group of IDs of one strength ("FR-001 and FR-002
+        -- MUST …", "… MUST … (FR-001, FR-002)").
         for _, id in ipairs(ids) do
           credit(id, mods)
         end
       elseif spans[1].s <= 3 then
         -- "FR-006: … MUST … (see FR-003)": the opening ID owns the modal
-        -- words; the other IDs are references needing a sentence of their own.
+        -- words; the other IDs are references needing a sentence of their
+        -- own. A modal word right after a reference that is not part of that
+        -- ID's strength ("…, and FR-002 MUST …" for a MAY requirement) makes
+        -- the reference unverifiable even if another sentence is correct.
         credit(spans[1].id, mods)
-        for _, id in ipairs(ids) do
-          if id ~= spans[1].id then
-            unattributable[id] = true
+        for i, sp in ipairs(spans) do
+          if sp.id ~= spans[1].id then
+            unattributable[sp.id] = true
+            local to = spans[i + 1] and (spans[i + 1].s - 1) or #plain
+            for m in pairs(modal_set(plain:sub(sp.e + 1, to))) do
+              if not (src[sp.id] or {})[m] then
+                contradicted[sp.id] = true
+              end
+            end
           end
         end
       else
@@ -165,6 +188,8 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
     if sum_ids[id] then
       if ambiguous[id] then
         add('modal_unverifiable', id .. ': its source sentence names several IDs with modal words')
+      elseif contradicted[id] then
+        add('modal_unverifiable', id .. ': a modal word next to this reference is not its strength')
       elseif src[id] then
         local have = attributed[id]
         if not have then
