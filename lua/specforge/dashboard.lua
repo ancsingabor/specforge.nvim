@@ -379,10 +379,16 @@ end
 --- Show a literal path read-only without autocommands, modelines or swap.
 --- An already loaded buffer (possibly modified) is shown untouched.
 function M._show_readonly(path)
-  local saved = { ei = vim.o.eventignore, ml = vim.o.modeline, mls = vim.o.modelines }
-  vim.o.eventignore = 'all'
-  vim.o.modeline = false
-  vim.o.modelines = 0
+  -- Save and restore *global* values only. vim.o would read the current
+  -- (dashboard) buffer's local modeline and write it back as the global.
+  local G = { scope = 'global' }
+  local saved = {}
+  for _, opt in ipairs({ 'eventignore', 'modeline', 'modelines' }) do
+    saved[opt] = vim.api.nvim_get_option_value(opt, G)
+  end
+  vim.api.nvim_set_option_value('eventignore', 'all', G)
+  vim.api.nvim_set_option_value('modeline', false, G)
+  vim.api.nvim_set_option_value('modelines', 0, G)
   local ok, res = pcall(function()
     local buf = vim.fn.bufadd(path) -- literal name, never parsed as Ex
     if not vim.api.nvim_buf_is_loaded(buf) then
@@ -402,7 +408,9 @@ function M._show_readonly(path)
     vim.api.nvim_set_current_win(win)
     return { buf = buf, win = win }
   end)
-  vim.o.eventignore, vim.o.modeline, vim.o.modelines = saved.ei, saved.ml, saved.mls
+  for opt, val in pairs(saved) do
+    vim.api.nvim_set_option_value(opt, val, G)
+  end
   if not ok then
     return nil, tostring(res)
   end

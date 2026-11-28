@@ -622,6 +622,20 @@ test('US2: dashboard expands with Enter, shows unavailable execution status, ope
   goto_row('p:' .. p)
   press('<CR>')
   check(text():find('Constitution (project)', 1, true), 'constitution shown at project level')
+  check(text():find('▾ proj  ' .. p .. '  observed', 1, true), 'project shown by name and canonical path')
+  local shown_ids = {}
+  for lnum = 1, #lines() do
+    local row = S.rows[lnum]
+    if row and row.kind == 'feature' then
+      shown_ids[#shown_ids + 1] = row.id:match('%z(.*)$')
+    end
+  end
+  eq(shown_ids, { '001-alpha', '002-plan', '003-emptyplan', '004-conflict', '005-planonly', '006-emptytasks',
+    '007-empty', '008-locked', '009-unreadablespec', '010-escape', '20261128-101500-beta' },
+    'rendered feature identities, in order')
+  local beta = find_feature(S.projects[p].obs, '20261128-101500-beta')
+  check(text():find('20261128-101500-beta  Spec present — evidence complete · observed '
+    .. os.date('%Y-%m-%d %H:%M:%S', beta.time), 1, true), 'rendered feature observation time')
   goto_row('f:' .. p .. SEP .. '004-conflict')
   press('<CR>')
   local t = text()
@@ -629,6 +643,16 @@ test('US2: dashboard expands with Enter, shows unavailable execution status, ope
   check(t:find('execution: unavailable', 1, true), 'execution status separate and unavailable')
   check(not t:lower():find('running') and not t:lower():find('finished') and not t:lower():find('blocked'),
     'no execution claims')
+  -- full keyboard path: Enter on the artifact row opens the original
+  goto_row('a:' .. p .. SEP .. 'specs/004-conflict/spec.md')
+  preserving({ base }, 'open via Enter', function()
+    press('<CR>')
+    wait(function()
+      return vim.api.nvim_buf_get_name(0) == p .. '/specs/004-conflict/spec.md'
+    end, 'Enter opened the spec')
+  end)
+  check(vim.api.nvim_get_current_win() ~= vim.fn.bufwinid(S.buf), 'opened in a separate window')
+  vim.api.nvim_set_current_win(vim.fn.bufwinid(S.buf))
   for _, file in ipairs({ 'spec.md', 'tasks.md' }) do
     local row = goto_row('a:' .. p .. SEP .. 'specs/004-conflict/' .. file)
     local opened = preserving({ base }, 'open ' .. file, function()
@@ -681,9 +705,15 @@ test('US2: opening from each worktree opens that worktree copy', function()
   git(main, 'commit', '-q', '-m', 'init')
   git(main, 'worktree', 'add', '-q', base .. '/wt', '-b', 'wt')
   write(base .. '/wt/specs/001-a/spec.md', 'worktree copy\n')
+  write(base .. '/wt/specs/002-only-wt/spec.md', 'only here\n')
   registry.add(main)
   registry.add(base .. '/wt')
   open_dashboard()
+  local t = text()
+  check(t:find('repo  ' .. main .. '  observed', 1, true), 'main worktree row shows its folder path')
+  check(t:find('wt  ' .. base .. '/wt  observed', 1, true), 'second worktree row shows its folder path')
+  check(find_feature(S.projects[base .. '/wt'].obs, '002-only-wt'), 'local feature listed in its worktree')
+  check(not find_feature(S.projects[main].obs, '002-only-wt'), 'feature of the other worktree absent')
   for dir, content in pairs({ [main] = 'main copy', [base .. '/wt'] = 'worktree copy' }) do
     goto_row('p:' .. dir)
     press('<CR>')
@@ -707,7 +737,9 @@ end)
 
 local function two_projects()
   local base = fixture_dir('refresh')
-  local a = make_project(base .. '/approved/a', { features = { ['001-x'] = { ['spec.md'] = 's' } } })
+  local a = make_project(base .. '/approved/a', {
+    features = { ['001-x'] = { ['spec.md'] = 's' }, ['002-edit'] = { ['spec.md'] = 's', ['plan.md'] = 'p' } },
+  })
   local b = make_project(base .. '/approved/b', { features = { ['001-y'] = FULL } })
   registry.add(a)
   registry.add(b)
@@ -732,7 +764,12 @@ test('US3: one refresh per opening; focus is passive; manual r updates all; no i
   vim.api.nvim_exec_autocmds('FocusGained', {})
   vim.wait(100)
   eq(S.refreshes, 2, 'idle/focus events are passive')
+  -- in-place content edit of an existing file
+  write(a .. '/specs/002-edit/plan.md', '   \n')
   vim.uv.sleep(1100)
+  dashboard._render()
+  check(not text():find('OUTDATED', 1, true), 'elapsed time alone never marks an observation outdated')
+  eq(S.projects[a].obs.time, t_a, 'time unchanged without refresh')
   preserving({ base }, 'manual refresh', function()
     press('r')
     wait(function()
@@ -742,7 +779,9 @@ test('US3: one refresh per opening; focus is passive; manual r updates all; no i
   eq(find_feature(S.projects[a].obs, '001-x').phase, 'Plan present', 'addition observed')
   eq(find_feature(S.projects[b].obs, '001-y').phase, 'Plan present', 'deletion observed')
   check(find_feature(S.projects[b].obs, '002-new'), 'new feature observed')
+  eq(find_feature(S.projects[a].obs, '002-edit').reason, 'Plan is empty', 'in-place content edit observed')
   check(S.projects[a].obs.time > t_a, 'observation time advanced')
+  check(not text():find('OUTDATED', 1, true), 'successful refresh shows no outdated marker')
   eq(S.order, { a, b }, 'new unregistered project not added by refresh')
 end)
 
@@ -753,7 +792,10 @@ test('US3: close/reopen refreshes; failed later read keeps time and marks outdat
   dashboard.close()
   write(a .. '/specs/001-x/plan.md', 'p')
   lock(b)
+  local before_reopen = S.refreshes
   open_dashboard()
+  vim.wait(200)
+  eq(S.refreshes - before_reopen, 2, 'reopening refreshes each registered project exactly once')
   eq(find_feature(S.projects[a].obs, '001-x').phase, 'Plan present', 'reopen observed change')
   check(S.projects[b].error, 'failed read reported')
   eq(S.projects[b].obs.time, t_b, 'retained observation keeps original time')
@@ -777,6 +819,8 @@ test('US3: partial failure keeps successful siblings and prior feature data', fu
   local a = two_projects()
   write(a .. '/specs/002-z/spec.md', 's')
   open_dashboard()
+  local z_time = find_feature(S.projects[a].obs, '002-z').time
+  vim.uv.sleep(1100)
   lock(a .. '/specs/002-z')
   press('r')
   wait(function()
@@ -785,6 +829,12 @@ test('US3: partial failure keeps successful siblings and prior feature data', fu
   local z = find_feature(S.projects[a].obs, '002-z')
   check(z.ok and z.outdated, 'prior feature data retained as outdated')
   eq(z.phase, 'Spec present', 'prior phase kept')
+  eq(z.time, z_time, 'failed feature keeps its original observation time')
+  check(find_feature(S.projects[a].obs, '001-x').time > z_time, 'healthy sibling has a new time')
+  goto_row('p:' .. a)
+  press('<CR>')
+  check(text():find('002-z  Spec present — evidence complete · observed ' .. os.date('%Y-%m-%d %H:%M:%S', z_time), 1, true)
+    and text():find('OUTDATED — Feature folder cannot be read', 1, true), 'rendered outdated feature with original time')
   eq(find_feature(S.projects[a].obs, '001-x').outdated, nil, 'sibling updated normally')
   check(S.projects[a].error == nil, 'project itself healthy')
   unlock_all()
@@ -968,6 +1018,119 @@ test('US4: removal during refresh is not restored by in-flight results', functio
 end)
 
 ---------------------------------------------------------------------------
+-- SC-004 / FR-008: every operation individually; offline, no subprocesses
+---------------------------------------------------------------------------
+
+local PLUGIN_FILES = { 'plugin/specforge.lua', 'lua/specforge/observer.lua', 'lua/specforge/registry.lua',
+  'lua/specforge/dashboard.lua' }
+
+test('FR-008: plugin source uses no network, subprocess or LLM interfaces', function()
+  local forbidden = { 'new_tcp', 'new_udp', 'getaddrinfo', 'tcp_connect', 'uv.spawn', 'vim.system', 'jobstart',
+    'fn.system', 'io.popen', 'os.execute', 'termopen', 'curl', 'http', 'socket' }
+  for _, rel in ipairs(PLUGIN_FILES) do
+    local src = table.concat(vim.fn.readfile(ROOT .. '/' .. rel), '\n')
+    for _, word in ipairs(forbidden) do
+      check(not src:find(word, 1, true), rel .. ' mentions ' .. word)
+    end
+  end
+end)
+
+test('SC-004: each observer operation preserves inventory and bytes; no network or process use', function()
+  local base = fixture_dir('sc004')
+  local root = base .. '/root'
+  local a = make_project(root .. '/a', { features = { ['001-x'] = FULL } })
+  local b = make_project(root .. '/b', { features = { ['001-y'] = { ['spec.md'] = 's\n' } } })
+  local calls = {}
+  local guarded = {
+    { uv, 'new_tcp' }, { uv, 'new_udp' }, { uv, 'new_pipe' }, { uv, 'getaddrinfo' }, { uv, 'spawn' },
+    { vim, 'system' }, { vim.fn, 'jobstart' }, { vim.fn, 'system' }, { vim.fn, 'systemlist' },
+    { io, 'popen' }, { os, 'execute' },
+  }
+  local saved = {}
+  for i, g in ipairs(guarded) do
+    saved[i] = g[1][g[2]]
+    g[1][g[2]] = function(...)
+      calls[#calls + 1] = g[2]
+      return saved[i](...)
+    end
+  end
+  local labels = {}
+  local function op(label, fn)
+    labels[#labels + 1] = label
+    -- deliberate fixture edit, then snapshot immediately before the operation
+    write(b .. '/specs/001-y/notes-' .. #labels .. '.txt', label)
+    preserving({ base }, label, fn)
+  end
+  local function dash()
+    vim.api.nvim_set_current_win(vim.fn.bufwinid(S.buf))
+  end
+  local ok, err = pcall(function()
+    op('open dashboard (US3)', open_dashboard)
+    op('register with a (US1)', function()
+      answer({ a })
+      press('a')
+      wait(function()
+        return S.projects[a] and S.projects[a].obs
+      end, 'registered')
+    end)
+    op('discover with d (US1)', function()
+      answer({ root }, { 'Discover here' })
+      press('d')
+      wait(function()
+        return S.members[b] and S.projects[b] and S.projects[b].obs
+      end, 'discovered')
+    end)
+    op('focus (US3)', function()
+      dashboard.open()
+    end)
+    op('expand project (US2)', function()
+      goto_row('p:' .. a)
+      press('<CR>')
+    end)
+    op('expand feature (US2)', function()
+      goto_row('f:' .. a .. SEP .. '001-x')
+      press('<CR>')
+    end)
+    op('open source with Enter (US2)', function()
+      goto_row('a:' .. a .. SEP .. 'specs/001-x/spec.md')
+      press('<CR>')
+      wait(function()
+        return vim.api.nvim_buf_get_name(0) == a .. '/specs/001-x/spec.md'
+      end, 'source opened')
+    end)
+    op('refresh with r (US3)', function()
+      dash()
+      local n = S.refreshes
+      press('r')
+      wait(function()
+        return S.refreshes == n + 2
+      end, 'refresh')
+    end)
+    op('close with q (US3)', function()
+      dash()
+      press('q')
+    end)
+    op('reopen (US3)', open_dashboard)
+    op('remove with x (US4)', function()
+      goto_row('p:' .. b)
+      press('x')
+    end)
+  end)
+  for i, g in ipairs(guarded) do
+    g[1][g[2]] = saved[i]
+  end
+  check(ok, type(err) == 'table' and err.assertion or tostring(err))
+  eq(calls, {}, 'observer operations used no network, subprocess or shell interface')
+  eq(#labels, 11, 'every operation bracketed individually')
+  op('restart in a new editor session (US4)', function()
+    session_wait([[
+      local d = require('specforge.dashboard')
+      local done; d.open(function() done = true end); wait(function() return done end)
+    ]])
+  end)
+end)
+
+---------------------------------------------------------------------------
 -- Source boundary (T019 independent checks)
 ---------------------------------------------------------------------------
 
@@ -990,6 +1153,11 @@ test('Boundary: Ex metacharacter path, untrusted modeline, autocommands, swap, m
   goto_row('f:' .. p .. SEP .. '001-m')
   press('<CR>')
   goto_row('a:' .. p .. SEP .. 'specs/001-m/spec.md')
+  local G = { scope = 'global' }
+  vim.api.nvim_set_option_value('modeline', true, G)
+  vim.api.nvim_set_option_value('modelines', 5, G)
+  vim.api.nvim_set_option_value('eventignore', '', G)
+  vim.bo[S.buf].modeline = false -- dashboard-local value must not leak into the global
   local res = preserving({ base }, 'open metachar path', function()
     return sync(function(cb)
       dashboard.activate(function(o, shown, e)
@@ -1005,6 +1173,15 @@ test('Boundary: Ex metacharacter path, untrusted modeline, autocommands, swap, m
   check(vim.bo[buf].readonly, 'read-only')
   eq(vim.g.repo_autocmd_fired, false, 'repository autocommands suppressed during load')
   eq(vim.fn.glob(p .. '/specs/001-m/.*.sw?', true, true), {}, 'no swap created in checkout')
+  eq(vim.api.nvim_get_option_value('modeline', G), true, 'global modeline preserved')
+  eq(vim.api.nvim_get_option_value('modelines', G), 5, 'global modelines preserved')
+  eq(vim.api.nvim_get_option_value('eventignore', G), '', 'global eventignore preserved')
+  local control = base .. '/control.txt'
+  write(control, 'x\n\nvim: set ts=3 :\n')
+  local cbuf = vim.fn.bufadd(control)
+  vim.bo[cbuf].swapfile = false
+  vim.fn.bufload(cbuf)
+  eq(vim.bo[cbuf].tabstop, 3, 'later normal buffers still honor modelines')
   -- already modified buffer is preserved
   local plan = vim.fn.bufadd(p .. '/specs/001-m/plan.md')
   vim.fn.bufload(plan)
