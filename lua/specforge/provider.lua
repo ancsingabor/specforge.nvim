@@ -82,8 +82,11 @@ end
 -- Sanitizing and validation
 ---------------------------------------------------------------------------
 
---- Remove C0/C1 control characters and DEL; newlines and tabs become spaces.
+--- Remove terminal escape sequences, C0/C1 control characters and DEL;
+--- newlines and tabs become spaces.
 function M.sanitize(s)
+  s = s:gsub('\27%[[%d;:?<=>]*[ -/]*[@-~]', ''):gsub('\27%][^\7\27]*\7', ''):gsub('\27%][^\7\27]*\27\\', '')
+  s = s:gsub('\194\155[%d;:?<=>]*[ -/]*[@-~]', '')
   s = s:gsub('[\t\n\r]', ' '):gsub('[%z\1-\31\127]', ''):gsub('\194[\128-\159]', '')
   return s
 end

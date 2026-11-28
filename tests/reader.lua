@@ -648,7 +648,7 @@ test('provider: every failure mode is reported and sanitized; working directory 
   eq(res, { unsummarizable = 'Only a table of links.' }, 'unsummarizable reason')
   fake('control')
   res = run('explanation', 'explain probe')
-  eq(res, { meaning = 'bad[31m red text', equivalent = 'okx', undetermined = false }, 'control characters removed')
+  eq(res, { meaning = 'bad red text', equivalent = 'okx', undetermined = false }, 'control characters removed')
   vim.g.specforge = { provider = { 'sh', FAKE }, provider_timeout_ms = 300 }
   fake('sleep')
   vim.env.SPECFORGE_FAKE_SLEEP = '5'
@@ -1337,7 +1337,7 @@ test('Boundary: Ex metacharacter path; control-character output sanitized in the
     return explain_word(buf, 'Provisioning')
   end)
   local tip = tip_text(view)
-  contains(tip, 'bad[31m red text', 'sanitized meaning')
+  contains(tip, 'bad red text', 'sanitized meaning')
   for _, l in ipairs(view.tip.lines) do
     check(not l:find('[%z\1-\31\127]'), 'no control characters in the tooltip: ' .. vim.inspect(l))
   end
