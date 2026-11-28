@@ -50,3 +50,46 @@ I used a separate headless session with disposable fixtures and registry state. 
 **Failure found outside the runner.** The independent modeline check also asserted that opening the artifact preserved the global option. Immediately before Enter, the dashboard buffer had local `modeline=false` while `nvim_get_option_value('modeline', { scope = 'global' })` returned `true`. Immediately after opening the artifact, the global value was `false`. `modelines` stayed at 5. The opener saves `vim.o.modeline` while the dashboard is current and assigns that value back after switching buffers. The existing boundary test checks that the artifact modeline is ignored and does not assert preservation of the global setting. [Source opener](../../lua/specforge/dashboard.lua#L381) · [Runner boundary case](../../tests/observer.lua#L974)
 
 The quickstart's interactive dogfooding and SC-005 timing measurements remain outstanding under T020. This review changed only this report.
+
+## T019 re-verification — 2026-11-28
+
+The modeline defect is fixed. All 28 acceptance cases passed. FR-001 through FR-007 are Covered. FR-008 remains Partial because the runtime guards cover selected interfaces in one editor process and the explicit offline run is still outstanding.
+
+### Revision and runner
+
+I ran the suite on macOS arm64 in a separate, detached checkout. Before the run, `git status --porcelain=v1 --ignored` had no output. After the checks, the only entry was the ignored `nvim.log`. The runner exited with status 0.
+
+```text
+$ git rev-parse HEAD
+5626c2e93ab9c44819ae0b35e2929e2eb06b046e
+$ nvim --version
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+Run "nvim -V1 -v" for more info
+$ nvim --headless --clean -l tests/observer.lua
+28 passed, 0 failed
+```
+
+### Independent source-opening check
+
+I ran the same standalone headless probe at both revisions with disposable fixtures and isolated registry state. I opened `:SpecForge` and used its Enter mapping to expand the project and feature and open the original spec. Immediately before Enter, the dashboard buffer had local `modeline=false` and `nvim_get_option_value('modeline', { scope = 'global' })` returned `true`.
+
+- At `f265cf6`, the global value changed to `false`. Normal loads before and after the artifact gave `tabstop=3` and `tabstop=8`, respectively, for identical `vim: set ts=3 :` modelines.
+- At `5626c2e`, the global value stayed `true`. Both normal loads gave `tabstop=3`. The artifact kept `tabstop=8` at both revisions. Global `modelines=5` and `eventignore=CursorHold` were preserved.
+- At `5626c2e`, the probe also verified the exact Ex-metacharacter path and expected contents in a separate, read-only, nonmodifiable window buffer with swap and the monitored autocommands suppressed. A task file replaced by an escaping symlink after observation produced a row error without loading either path. Enter on the next artifact reused a modified plan buffer and preserved its unsaved text, writable state and original disk contents. [Source opener](../../lua/specforge/dashboard.lua#L381) · [Runner regression](../../tests/observer.lua#L1137)
+
+### Updated requirement coverage
+
+- **FR-001 — Covered.** Direct registration and explicit discovery approval are exercised through the mappings. The fixtures check deep traversal, cycles, pruning and sibling discovery, the approved root itself, and zero monitored reads on the target of an escaping link. Refresh leaves a new unregistered checkout undiscovered. [Discovery and approval](../../tests/observer.lua#L369) · [Refresh](../../tests/observer.lua#L749)
+- **FR-002 — Covered.** The suite recognizes fixtures reporting versions `1.4.0` and `9.9.9`, deduplicates canonical paths across aliases and overlapping roots, and opens the distinct original from each real Git worktree. The new assertions check both displayed folder paths and the worktree-only feature's presence and absence in the respective observations. A separate probe expanded each of two real worktrees and checked the exact visible feature list, with a different exclusive feature in each. [Discovery and identity](../../tests/observer.lua#L369) · [Worktree rendering and source opening](../../tests/observer.lua#L696)
+- **FR-003 — Covered.** The inventory includes sequential, timestamp and inactive features and excludes the notes folder. The new runner assertion checks the rendered project name and all feature row IDs in order. One feature ID is also checked directly in the buffer text. The separate worktree probe checked both project names, the literal feature labels, and the project-level constitution. The suite checks artifact inventory and both explained empty states. [Inventory](../../tests/observer.lua#L573) · [Dashboard and empty states](../../tests/observer.lua#L618)
+- **FR-004 — Covered.** The phase-table and inventory cases check all eight combinations, expected artifact states and uncertainty reasons. The new assertions check the exact rendered feature timestamp and the original time and outdated reason retained after one feature fails inside a healthy checkout. A healthy sibling gets a newer time. The runner checks that elapsed time alone does not produce an outdated marker. The separate probe also left an expanded feature list visible, re-rendered after 1.2 seconds and verified identical lines. [Phase table](../../tests/observer.lua#L299) · [Rendered evidence](../../tests/observer.lua#L618) · [Refresh and retained timestamps](../../tests/observer.lua#L749)
+- **FR-005 — Covered.** The rendered fixture shows execution status separately as unavailable and rejects running, blocked or finished claims across complete, incomplete and conflicting artifact evidence. [Execution status assertions](../../tests/observer.lua#L643)
+- **FR-006 — Covered.** The runner now follows Enter from project and feature rows to the exact original spec in a separate window. Manual refresh observes an addition, a deletion, a new feature and an in-place edit that makes a plan empty. Initial opening and reopening each produce two refresh completions for two projects. The separate probe counted one read per checkout on each opening. Focus and idle stay passive and new checkout discovery remains explicit. [Keyboard source opening](../../tests/observer.lua#L618) · [Refresh lifecycle](../../tests/observer.lua#L749)
+- **FR-007 — Covered.** Unsupported, missing, non-directory and unreadable paths get local explanations. Refresh failures leave healthy projects and features usable. The redirected-checkout test records zero monitored filesystem calls against the new target across refresh, reopen and activation. Unsafe and vanished artifacts get item errors, and the independent late-link check verified that the next source still opens. [Registration errors](../../tests/observer.lua#L470) · [Redirected checkout](../../tests/observer.lua#L865) · [Source errors](../../tests/observer.lua#L1203)
+- **FR-008 — Partial.** The separate editor sessions prove registration and removal persist across restarts. The new SC-004 case closes the previous per-operation snapshot gap for the tested workflow. It compares inventory and bytes after each of 11 dashboard actions and separately around a fresh editor launch and dashboard opening. The full persistence scenario also compares the repository snapshots across both restarts. Duplicate registration, interrupted writes and overlapping updates retain their coverage. [Persistence](../../tests/observer.lua#L932) · [Per-operation snapshots](../../tests/observer.lua#L1038)
+
+For FR-008, the source scan checks all four plugin files for known network and process entry points. I also reviewed their imports and I/O call sites and found local filesystem, editor and registry operations and no LLM integration. The runtime wrappers record calls to selected network, process and shell APIs and forward any calls they receive. They recorded zero calls during the 11 dashboard actions. The wrappers are restored before the child editor is launched, and the child runs without them. This supports offline operation for the exercised paths. For SC-004's offline-session requirement, I looked for a run that enforced network denial across the parent and the restart sessions. The macOS `sandbox-exec` network-deny preflight failed with `sandbox_apply: Operation not permitted`, so that run remains outstanding. [Source scan and runtime guards](../../tests/observer.lua#L1027) · [Child editor setup](../../tests/observer.lua#L914)
+
+T020 interactive dogfooding and SC-005 timing measurements remain outstanding. This re-verification changed only this report.
