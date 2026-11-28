@@ -1003,3 +1003,35 @@ Success criteria: SC-001 **Partial** (N3–N5; synthetic fixtures only). SC-002 
 - Maintainer approval of the listed limitations.
 - SC-003 and SC-006 (T024).
 - SC-001 with canned summaries of the real Feature 001 sections.
+
+## Rework after the seventh review — 2026-11-28
+
+Implementer record, not a review. Commit `20cbd38` closes N3–N5 by adding a flag only. Some summary sentences do not open with an ID but still name IDs of different strength, or name IDs that are not in one group. In such a sentence, every modal word is now compared with each named ID's strength. An ID whose strength does not include them all is `modal_unverifiable`, even when another sentence states it correctly. The cases flagged are:
+
+- "Records MUST be compressed per FR-002 and encrypted per FR-001." (N3)
+- "Records MUST be encrypted and compressed (FR-001, FR-002)." (N4)
+- "Deletion MAY happen (FR-003) while encryption MUST happen (FR-001)." (N5)
+- "Records MUST be encrypted per FR-001 and MAY be logged per FR-004."
+
+A group of one strength, "Writes MUST be encrypted and logged (FR-001, FR-004).", stays faithful. Any faithful combined sentence that is now flagged falls under known limitation 2. [Regression](../../tests/reader.lua#L1425)
+
+### Revision and runners
+
+Clean detached checkout. `git status --porcelain=v1 --ignored` was empty before and after.
+
+```text
+$ git rev-parse HEAD
+20cbd38dda2dfc9175cec217b65f0b465bcfbdc7
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                      (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+41 passed, 0 failed                      (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+41 passed, 0 failed                      (exit 0)
+```
+
+I reran all the reviewer's probes against this tree:
+- p25 (N3–N5) passes 9/9, and so does every probe that passed before.
+- The remaining failures are the ones the reviews already classified: by-design checks of old behaviour (p4 A2 and B2, p7 L2), the heading-less p13, fail-safe flags (limitation 2), meaning-level cases (limitation 3), contrived splits (limitation 1), outdated results shown with their sentence quoted (limitation 5), and the p23 O2 artifact.
