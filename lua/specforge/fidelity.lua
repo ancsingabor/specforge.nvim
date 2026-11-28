@@ -159,6 +159,7 @@ end
 local function check_modals(body, sentences, source_ids, sum_ids, add)
   local src, ambiguous, src_seq = source_modals(body)
   local attributed, unattributable, contradicted, sum_seq = {}, {}, {}, {}
+  local mixed_owner = {} -- opening IDs whose sentence also cites other IDs with modal words
   local function credit(id, mods, seq)
     attributed[id] = attributed[id] or {}
     for m in pairs(mods) do
@@ -198,6 +199,9 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
         -- requirement) makes the reference unverifiable even if another
         -- sentence states it correctly.
         credit(spans[1].id, mods, seq)
+        if next(mods) then
+          mixed_owner[spans[1].id] = true
+        end
         for i, sp in ipairs(spans) do
           if sp.id ~= spans[1].id then
             unattributable[sp.id] = true
@@ -228,6 +232,20 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
       end
     end
   end
+  local in_section = {}
+  for _, id in ipairs(source_ids) do
+    in_section[id] = true
+  end
+  local outside = {}
+  for id in pairs(contradicted) do
+    if not in_section[id] then
+      outside[#outside + 1] = id
+    end
+  end
+  table.sort(outside)
+  for _, id in ipairs(outside) do
+    add('modal_unverifiable', id .. ': not in this section, but a modal word is next to it')
+  end
   for _, id in ipairs(source_ids) do
     if sum_ids[id] then
       if ambiguous[id] then
@@ -242,6 +260,10 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
           end
         elseif not same_set(have, src[id]) then
           add('modal_changed', string.format('%s: %s expected, found %s', id, modal_list(src[id]), modal_list(have)))
+        elseif #collapse(src_seq[id]) > 1 and mixed_owner[id] then
+          -- A reference's clause may supply a modal word the requirement's
+          -- own clause lost, so its clause sequence cannot be checked.
+          add('modal_unverifiable', id .. ': its sentence also cites other IDs, so its clauses cannot be checked one by one')
         elseif #collapse(src_seq[id]) > 1 and not vim.deep_equal(src_seq[id], sum_seq[id]) then
           -- Several kinds of modal word: the clauses must keep their
           -- strengths in order. If only the collapsed orders match, a clause

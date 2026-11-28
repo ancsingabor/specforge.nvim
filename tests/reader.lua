@@ -1552,6 +1552,37 @@ test('Ninth review C1/C2: a clause taking its neighbour’s strength is never pa
   contains(kinds[1], 'modal_unverifiable:FR-009', 'C1: the real FR-009 inversion is not passed')
 end)
 
+test('Tenth review Q4/Q5: a reference’s modal word cannot stand in for a lost clause', function()
+  local fr
+  for _, x in ipairs(text.sections(vim.fn.readfile(ROOT .. '/specs/002-semantic-spec-reader/spec.md'))) do
+    if x.heading_path:find('Functional Requirements', 1, true) then
+      fr = x
+    end
+  end
+  local _, spans = text.units(fr)
+  local function with_fr005(replacement)
+    local copy = {}
+    for _, u in ipairs(spans) do
+      if u.kind ~= 'heading' then
+        copy[#copy + 1] = u.text:match('FR%-005') and replacement or u.text
+      end
+    end
+    local kinds = {}
+    for _, pr in ipairs(fidelity.check(fr, copy).problems or {}) do
+      if pr.kind:match('^modal') then
+        kinds[#kinds + 1] = pr.kind .. ':' .. pr.detail
+      end
+    end
+    return kinds
+  end
+  local q4 = with_fr005('FR-005 The reader MUST NOT modify the source artifact, as FR-008 MUST record its source text, and results MUST NOT be offered as a replacement for the source.')
+  check(#q4 > 0 and table.concat(q4, '\n'):find('modal_unverifiable:FR-005', 1, true), 'Q4 flagged: ' .. vim.inspect(q4))
+  local q5 = with_fr005('FR-005 The reader MUST NOT modify the source artifact, as SC-004 MUST hold, and results MUST NOT be offered as a replacement for the source.')
+  check(table.concat(q5, '\n'):find('modal_unverifiable:SC-004: not in this section', 1, true), 'Q5 outside reference reported: ' .. vim.inspect(q5))
+  eq(with_fr005('FR-005 The reader MUST NOT modify the source artifact. Summaries and explanations MUST be labelled as derived and MUST NOT be offered as a replacement for the source.'),
+    {}, 'the word-for-word requirement still passes')
+end)
+
 ---------------------------------------------------------------------------
 -- T018: US3 — saved help reused across restarts and offline
 ---------------------------------------------------------------------------
