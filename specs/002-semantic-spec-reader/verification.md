@@ -356,3 +356,106 @@ I reran the reviewer's probes against this tree:
 - p13 fails as described above.
 
 A fresh independent review at this commit is still needed.
+
+## Third independent review of T023 — 2026-11-28
+
+**Verdict: fail. No defect of the earlier severity remains.** The second rework fixes every reported case of D2, N1, N2, N3 and the unit spellings, and all three runners pass. My new probes found narrower failures, listed under "Remaining failures": one more D2 case (R1) and two ways a structurally unfaithful summary can still be labelled faithful (R2, R3). They are low severity, but Constitution VI makes failed checks block a pass. T023 can pass once each is fixed, or once the maintainer records it as an accepted known limitation against the requirement named. SC-003 and SC-006 (T024) remain outstanding.
+
+The verifier is the same separate agent session as in the earlier reviews. It has no access to the implementer's reasoning and did not take the "Second rework" record on trust. It did not run the real provider (`claude`), made no network model calls and changed no code or tests. This section is its only change.
+
+### Revision and runners
+
+The checks ran on macOS arm64 in a clean detached worktree (`git worktree add --detach … e6d327e`). `git status --porcelain=v1 --ignored` printed nothing before the runners, after the runners and after all probes. Exit statuses were captured without pipes.
+
+```text
+$ git rev-parse HEAD
+e6d327e0b4adc7e4542fc4d6a438853a43cde813
+$ nvim --version | head -3
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                                   (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+34 passed, 0 failed                                   (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+34 passed, 0 failed                                   (exit 0)
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+### Earlier probes rerun
+
+All earlier probes were rerun against this tree:
+- **Passed:** p1 (boundary), p2 (19 per-operation snapshots, jumps, tooltips), p5 (D3 cases), p8 (offline restart under `sandbox-exec`), p9 (SC-002), p10 (sync, 20 of 20, including N1), p11 (outdated matching, 10 of 10) and p12 (segmentation, quotes and units, 21 of 21).
+- **Failed by design:** p4 A2 asserted the old stale buffer, and p7 L2 asserted the old 3 s lock wait.
+- **Live tooltip check:** a live editor driven over `--listen` closed the tooltip on typed `l` and `<C-w>w`, and kept it after `:echo`.
+
+### Status of earlier defects
+
+- **D1 — Fixed.**
+- **D2 — Fixed for every reported case.** These cases are covered: near-identical sentences, a heavy rewrite, a removed selection, a moved sentence, duplicate identical sentences (the copy reuses the saved result, and an edited copy gets a new request) and a sentence moved to another section (new request). Each explanation now stores `section_units`, the hashes of every sentence in its section at lookup time ([reader.lua](../../lua/specforge/reader.lua#L453), [store.lua](../../lua/specforge/store.lua#L249)). Entries saved before this commit have no snapshot and keep the old behaviour: the near-identical case still borrows from them. The feature is unreleased, so this only affects development data. One narrow case still fails (R1).
+- **N1 — Fixed.** Sync reads the file as the buffer holds it ([reader.lua](../../lua/specforge/reader.lua#L83)). For latin1, CRLF and BOM files, unchanged files are not reported as changed, and edited files are synced and converted correctly. A same-size edit within the same second is detected through the nanosecond mtime.
+- **N2 — Fixed.** Trailing IDs and plan sentences that cite several IDs now pass. Ten defective summaries in different styles (swaps, weakening, mixed leading and trailing IDs, parentheticals) were all flagged. The two-reading rule can still accept a contrived defect (R2).
+- **N3 — Fixed.** Quoted labels ending in a period and “U.S.” stay in one sentence. The lowercase rule hides some real breaks (R3).
+- **Unit spellings — Fixed.** These match: `5 s` and `5 seconds`, `90 seconds` and `90 s`, `500 ms` and `500 milliseconds`, `3 times` and `3 time`. These are still flagged: `5 s`→`5 ms`, `500 ms`→`500 s`, `2 GB`→`2 GiB`. `2 gigabytes` is not a known spelling and is flagged, which is a false failure, not a false pass.
+
+**The p13 / FR-004 interpretation is acceptable, not a defect.** FR-004 says summaries keep every user story ID “in their section”, and the heading “User Story N - …” is part of the section, so requiring the summary to repeat `USN` is the literal reading. The summary prompt asks for it, and it is the stricter choice. The 9 reports came from my probe leaving the heading out of the copied text. A version that keeps every unit, headings included (`p13b`), raised **0** problems across all 47 sections of the Feature 001 and 002 specs and plans. The only cost is a possible false failure when a model omits an ID that the summary window already shows in its heading line. That fails safe: it never marks an unfaithful summary as faithful.
+
+### Remaining failures
+
+**R1 — D2 case: a sentence added after the save (FR-002, US1-2, SC-007; low).** A sentence that was not in the section when the explanation was saved can still be chosen by similarity.
+
+Reproduction:
+1. In a section containing “The team keeps a ledger. Operators sign every entry.”, press `K` on “ledger”.
+2. Add “The team keeps a journal of ledger changes.” on disk.
+3. Rewrite the first sentence to “Accounts are tracked in a ledger by staff.”
+4. Press `K` on “ledger” in the added sentence, which was never explained. It shows the first sentence's explanation, labelled `outdated: sentence changed`, and no request is made.
+
+If `K` is pressed in the added sentence before the rewrite, it correctly gets a new request.
+
+**R2 — The two-reading modal rule can choose a favourable reading for a defect (FR-006; low).** Each summary sentence is read twice: once with each ID owning the text after it, once with each ID owning the text before it. If either reading keeps every source strength, it is used ([fidelity.lua](../../lua/specforge/fidelity.lua#L122)).
+
+Reproduction: take a section where FR-001 MUST encrypt, FR-002 MAY compress and FR-003 MUST NOT delete. The summary `Records MUST be encrypted; FR-001 MAY compress them, FR-002 MUST NOT delete them unless confirmed, as FR-003 says.` is labelled `faithful`. Read naturally, it gives FR-001 MAY and FR-002 MUST NOT, swapping both strengths. The backward reading attributes MUST, MAY and MUST NOT to FR-001, FR-002 and FR-003, which matches the source. A shorter case is `Reports MUST be kept; FR-001 MAY delete temporary files after a run (FR-002).`, where FR-001 MUST is weakened.
+
+Both cases need a sentence that switches between the two ID styles. None of my 10 single-style defects got through.
+
+**R3 — Lowercase continuation hides real sentence breaks (FR-003, FR-006; low).** A break followed by a lowercase word never ends a sentence ([text.lua](../../lua/specforge/text.lua#L238)):
+- “The build finishes. npm then publishes the package.” is one unit.
+- “Android builds run nightly. iOS builds run weekly.” is one unit.
+- For a one-paragraph section, the summary `Reports go to the shared folder. errors do not stop the batch.` passes as one sentence (`faithful`). With a capital E it is flagged `too_many_sentences`.
+- A break followed by inline code still splits correctly.
+
+**Observation (not counted as a failure).** The sync signature is size plus nanosecond mtime ([reader.lua](../../lua/specforge/reader.lua#L77)). Replace the file with different content of the same size, then restore the exact timestamp with `cp -p` and `touch -r`, and the edit is not detected (the buffer stays at the previous text). This needs a byte-identical size and a deliberately copied nanosecond timestamp. Normal editors, agents and git update the mtime. Adding the inode or ctime to the signature would close it.
+
+### Requirement coverage (third review)
+
+- **FR-001 — Covered.**
+- **FR-002 — Partial.** R1 only. All other D2 cases are fixed.
+- **FR-003 — Partial.** R3 sentence-limit false pass for summaries that start a sentence in lowercase.
+- **FR-004 — Covered for structure.** The reading of user-story IDs in headings is accepted as above.
+- **FR-005 — Covered.** All 19 snapshots pass.
+- **FR-006 — Partial.** R2 and R3 false passes. N2 and N3 false failures are fixed.
+- **FR-007 — Covered.**
+- **FR-008 — Covered.** N1 is fixed, and dos and latin1 edits sync. The mtime observation is noted.
+- **FR-009 — Covered.**
+- **FR-010 — Covered.**
+- **FR-011 — Covered.**
+- **FR-012 — Covered.**
+
+Success criteria: SC-001 **Partial** (synthetic fixtures; R2/R3). SC-002 **Covered**. SC-004 **Covered**. SC-005 **Covered**. SC-007 **Partial** (R1). SC-008 **Covered**. SC-003 and SC-006 are **not checked** (T024).
+
+### New probes
+
+- **`p13b_verbatim_heading.lua`:** 47 real sections copied with headings, 0 problems.
+- **`p14_fid3.lua`:** 10 defective and 2 faithful two-reading cases all classified correctly. Lowercase splitting cases C2, C4 and C6 fail (R3). Canonical units D1–D5 pass; D6 (`gigabytes`) is a false failure.
+- **`p15_tworeading.lua`:** E1 and E2 fail (R2).
+- **`p16_units_sig.lua`:** 13 of 15 checks passed. U3b is R1, and G2 is the restored-mtime observation. This covers the snapshot, the legacy-entry note, duplicates, moves between sections, the same-second edit, dos, latin1, appends and the read-only state after syncs.
+
+### Missing evidence
+
+- SC-003 and SC-006 (T024).
+- SC-001 with canned summaries of the real Feature 001 sections.
+- Regression cases or recorded known-limitation decisions for R1, R2 and R3.
