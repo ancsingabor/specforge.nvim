@@ -1434,3 +1434,95 @@ I reran the reviewer's probes:
 - p29 fails only C3, a fail-safe flag covered by limitation 2.
 - p26 fails only Z14, a meaning-level case covered by limitation 3.
 - All other results are unchanged.
+
+## Eleventh independent review of T023 — 2026-11-28
+
+**Verdict: fail, narrowly. Q4 and Q5 are closed, and nothing newly passes, but the final sweep found the same borrowing through the group rule (F1/F2).** When a group of IDs includes an ID from outside the section, the group still counts as one strength. That is because only IDs with a known strength are compared. A multi-modal requirement in that group is then credited every modal word of the sentence. One of its clauses can be replaced by a clause about the outside ID and still pass. This is the Q5 situation reached through a different branch, and a flag-only fix closes it. No other wrong-output case was found. SC-003 and SC-006 stay with T024.
+
+This review covers `ec84756` only. The later commit `2884e4d` (which-key key bindings) is on the branch but was not reviewed.
+
+The verifier is the same separate agent session as in the earlier reviews. It has no access to the implementer's reasoning and did not take the "Rework after the tenth review" record on trust. It did not run the real provider (`claude`), made no network model calls and changed no code or tests. This section is its only change. The "Approved by" line was left as it was.
+
+### Revision and runners
+
+The checks ran on macOS arm64 in a clean detached worktree (`git worktree add --detach … ec84756`). `git status --porcelain=v1 --ignored` printed nothing before the runners, after the runners and after all probes.
+
+```text
+$ git rev-parse HEAD
+ec84756dc18c5e0231cfc93a332172106112bc56
+$ nvim --version | head -3
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                                   (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+44 passed, 0 failed                                   (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+44 passed, 0 failed                                   (exit 0)
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+### Probes rerun
+
+All probes p1–p30 were rerun:
+- **p30:** now 9 of 9. Q4 and Q5 are flagged, and Q0/Q1 stay clean.
+- **All others:** results match the tenth review, apart from expected by-design, kind (b) and meaning-level failures.
+- **p8 and p21:** p8 (offline restart) passes, and p21 still reports 0 exposed units.
+
+### Q4, Q5 and monotonicity
+
+**Q4 — Closed.** `FR-005 The reader MUST NOT modify …, as FR-008 MUST record its source text, and results MUST NOT be offered …` now gives `modal_unverifiable: FR-005: its sentence also cites other IDs, so its clauses cannot be checked one by one`.
+
+**Q5 — Closed.** The SC-004 variant now also gives `modal_unverifiable: SC-004: not in this section, but a modal word is next to it`.
+
+**Nothing newly passes.** The commit adds two `add(...)` calls and one `elseif` branch. The new branch sits after the set check and reports `modal_unverifiable` where the sequence check would otherwise run. Every path that reported a problem still reports one.
+
+### Final sweep (`p31_final.lua`, real Functional Requirements section)
+
+**Flagged:**
+- **F3:** an opening FR-005 sentence with an outside reference and a lost clause.
+- **F4:** an opening FR-005 sentence, inverted, that cites the single-strength FR-012.
+
+**Not flagged (F5):** a sentence about an outside ID only, with a modal word. This adds information about another document. It does not change a requirement of this section, and it falls under the existing meaning-level review.
+
+### Kind (a) finding
+
+**F1/F2 — An outside ID in a group lets the group rule credit a borrowed modal word (FR-004, FR-006).** “Same strength” is computed only over IDs with a known strength in this section ([fidelity.lua](../../lua/specforge/fidelity.lua#L177)). A group of FR-005 and SC-004, where SC-004 is outside the section, therefore takes the single-ID-or-group branch ([fidelity.lua](../../lua/specforge/fidelity.lua#L187)). FR-005 is credited every modal word of the sentence.
+
+Reproduction: in a summary that copies the section word for word, replace FR-005 (source sequence MUST NOT, MUST, MUST NOT) with one of these. Neither reports a modal problem:
+- **F1:** `FR-005 and SC-004: the reader MUST NOT modify the source artifact, results MUST hold across restarts, and summaries MUST NOT be offered as a replacement for the source.` FR-005's clause “MUST be labelled as derived” is gone, and its MUST comes from a clause about something else.
+- **F2:** `The reader MUST NOT modify the source artifact, the store MUST be outside repositories, and results MUST NOT be offered as a replacement (FR-005, SC-004).`
+
+**Fail-safe fix:** treat an ID of unknown strength (outside the section) as breaking “same strength”, so the sentence goes to the opening-ID or non-opening branch, where Q4/Q5 and N3–N5 already flag it. Alternatively, report `modal_unverifiable` for a multi-modal ID credited through a group that contains another ID. Either change only adds flags.
+
+### Known limitations list
+
+Items 1–7 are accurate. The list is not complete only for F1/F2, which should be fixed rather than recorded. If the fix flags a faithful group sentence with an outside ID, that is kind (b) and fits item 2 (“a sentence that combines requirements …”); a short added wording would make that explicit.
+
+### Requirement coverage (eleventh review)
+
+- **FR-001 — Covered.**
+- **FR-002 — Covered.**
+- **FR-003 — Covered.** Limitation 1 pending approval.
+- **FR-004 — Partial.** F1/F2.
+- **FR-005 — Covered.**
+- **FR-006 — Partial.** F1/F2. Everything else is kind (b) or meaning-level.
+- **FR-007 — Covered.**
+- **FR-008 — Covered.**
+- **FR-009 — Covered.**
+- **FR-010 — Covered.**
+- **FR-011 — Covered.**
+- **FR-012 — Covered.**
+
+Success criteria: SC-001 **Partial** (F1/F2; synthetic fixtures only). SC-002 **Covered**. SC-004 **Covered**. SC-005 **Covered**. SC-007 **Covered** for the headless part. SC-008 **Covered**. SC-003 and SC-006 are **not checked** (T024).
+
+### Missing evidence
+
+- A fix and regression cases for F1 and F2, then re-verification at a commit that also contains `2884e4d` or its successor.
+- Maintainer approval of the list.
+- SC-003 and SC-006 (T024).
+- SC-001 with canned summaries of the real Feature 001 sections.
