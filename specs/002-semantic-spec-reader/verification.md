@@ -1651,3 +1651,31 @@ Success criteria: SC-001 **Partial** (G1/G5; synthetic fixtures only). SC-002 **
 - Maintainer approval of the list.
 - SC-003 and SC-006 (T024).
 - SC-001 with canned summaries of the real Feature 001 sections.
+
+## Rework after the twelfth review — 2026-11-28
+
+Implementer record, not a review. Commit `70ad2f44c6bde2d889173bd1634c22d09f283f58` closes G1, the regression introduced by the F1/F2 fix, and G5, by adding flags only. Some summary sentences neither open with an ID nor name one group of one strength. In such a sentence, if it contains modal words, any named ID that has several kinds of modal word, or whose strength is unknown, is now `modal_unverifiable`. This mirrors the Q4 and Q5 rules for the other branch.
+
+- The reviewer's inverted FR-005 restatement is flagged with SC-004, with FR-004, with FR-012 and with FR-010; p32 passes 5/5.
+- p33, the reviewer's boundary probe for the which-key change, passes 9/9.
+- The real-document guard still passes.
+- The flags on faithful combined sentences fall under limitation 2.
+
+[Regression](../../tests/reader.lua#L1555)
+
+### Revision and runners
+
+Clean detached checkout. `git status --porcelain=v1 --ignored` was empty before and after.
+
+```text
+$ git rev-parse HEAD
+70ad2f44c6bde2d889173bd1634c22d09f283f58
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                      (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+45 passed, 0 failed                      (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+45 passed, 0 failed                      (exit 0)
+```
