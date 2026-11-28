@@ -182,3 +182,33 @@ The tooltip shows the first sentence's meaning, labelled `outdated: sentence cha
 - SC-001 with canned summaries of the actual Feature 001 requirements section.
 - A regression test for D1 that keeps the buffer loaded, a regression test for D2, and fidelity cases for D3.
 - After fixes, a re-verification at the new commit.
+
+## Rework after the independent review — 2026-11-28
+
+Implementer record, not a review. Commit `d579413` addresses the review's defects. Each one now has a regression case in `tests/reader.lua`.
+
+- **D1 (FR-008, FR-012, SC-004).** Before `gs`, `gS`, `K` and `gK`, and when the dashboard reopens a loaded buffer, the reader brings an unmodified buffer up to date with the file on disk. A buffer with unsaved edits is still shown untouched. The reader keys go only on SpecForge's read-only view, never on a buffer that is open for editing, and the dashboard reports when it skips them. A vocabulary jump into a modified buffer places the cursor by the text actually shown. [Regression](../../tests/reader.lua#L1096) · [Writable buffer](../../tests/reader.lua#L1181)
+- **D2 (FR-002, SC-007).** A saved explanation whose sentence changed counts as outdated only for the current sentence it most resembles (word-set similarity across the section's sentences). It is never offered for a different, unchanged sentence. [Regression](../../tests/reader.lua#L1132)
+- **D3 (FR-003, FR-004, FR-006).** Source modal words now belong to the ID that opens each unit. Within a summary sentence, the text from one ID up to the next belongs to that ID, and a segment with no modal word takes the modal word of the next segment that has one, as in "FR-001 and FR-002 MUST …". Units must match exactly, except that word units accept singular and plural. The sentence limit counts non-heading units only. [Regression](../../tests/reader.lua#L1152)
+- **Non-blocking items.**
+  - Fixed: closing quotes and brackets after sentence punctuation; non-CSI escape sequences and bidirectional or zero-width controls are now stripped; the store lock waits at most 1 s instead of 3 s.
+  - Still open: "U.S." still splits a sentence. Meaning inversions that keep the same modal word ("MUST never …") stay with SC-003 human review.
+
+### Revision and runners
+
+Clean detached checkout. `git status --porcelain=v1 --ignored` was empty before and after.
+
+```text
+$ git rev-parse HEAD
+d579413633daee4cb957454c8ce188dd65f69f9e
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                      (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+31 passed, 0 failed                      (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+31 passed, 0 failed                      (exit 0)
+```
+
+The reviewer's own probes (`p4_outdated.lua`, `p5_fidelity.lua` and the rest) were rerun against this tree with no failures. The one check that now fails, A2, is the one that demonstrated D1: it asserted that the stale buffer was reused. A fresh independent review at this commit is still needed.
