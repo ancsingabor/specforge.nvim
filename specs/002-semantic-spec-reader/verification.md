@@ -611,3 +611,42 @@ Success criteria: SC-001 **Partial**. SC-002 **Covered**. SC-004 **Covered**. SC
 - SC-001 with canned summaries of the real Feature 001 sections.
 - Fixes or recorded decisions for every kind (a) finding.
 - Recorded known-limitation entries for the accepted kind (b) findings and for L5, L6 and L8.
+
+## Design change after the fourth review — 2026-11-28
+
+Implementer record, not a review. The maintainer approved replacing the two guessing heuristics with designs that cannot produce wrong output. Commit `c91b116`.
+
+- **Outdated explanations (FR-002, FR-008, SC-007).** The reader no longer guesses which new sentence an edited sentence became. If the current sentence has no exact match, the most recent explanation of the same selection in the same section whose sentence no longer exists is shown with the label `outdated: explained for the earlier sentence “<sentence>” · gK to explain again`. A sentence that already existed, unchanged, when the explanation was saved (`section_units`) is never offered it. The fourth review's B1, B3, B4, B5 and B7 now show the old result, but clearly tied to the sentence it was made for, so the label never misleads. `gK` explains the current sentence and replaces the outdated entry. The reader contract and data model are updated. [Regression](../../tests/reader.lua#L1372)
+- **Modal strength (FR-004, FR-006, SC-001).** Strength is checked only where a summary sentence's modal words can be attributed:
+  - the sentence names one ID;
+  - the sentence names IDs that share one source strength;
+  - the sentence opens with an ID, which then owns its modal words, while any other IDs it names are references.
+
+  For an attributed ID, its modal words must equal the source strength, so missing and added words are both reported. Otherwise the problem kind is `modal_unverifiable`, which is a problem and never a pass. That applies to an ID named only in sentences that combine requirements of different strength, and to an ID whose source sentence cites several IDs with modal words without opening with one of them. The two-reading ID-style logic is removed.
+  - The fourth review's D1–D3 summaries are flagged. P3 is flagged as `modal_unverifiable`.
+  - Faithful summaries that combine requirements of different strength in one sentence (F1–F8, M4, M5, M11, P4) are now flagged as well. This is the accepted fail-safe cost. The prompt now asks the model never to combine requirements of different strength in one sentence.
+  - A guard test copies every section of the real Feature 001/002 specs and plans word for word as a summary and asserts no structural problem, so the real documents produce no false alarms. [Regression](../../tests/reader.lua#L1398)
+- **Proposed known limitations (fail-safe or contrived):**
+  - L5, L6 and L8 (a lowercase word after a quoted ending or an initialism continues the sentence).
+  - The `modal_unverifiable` flags on combined sentences above.
+  - GiB versus GB.
+  - Entries saved before `e6d327e` have no section snapshot; this affects development data only.
+
+### Revision and runners
+
+Clean detached checkout. `git status --porcelain=v1 --ignored` was empty before and after.
+
+```text
+$ git rev-parse HEAD
+c91b116728ffdbf9d1def5dc98d8565fd0c2fdf4
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                      (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+40 passed, 0 failed                      (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+40 passed, 0 failed                      (exit 0)
+```
+
+A fresh independent review at this commit is still needed.
