@@ -650,3 +650,104 @@ offline: network-deny profile active (probe connection failed as expected)
 ```
 
 A fresh independent review at this commit is still needed.
+
+## Fifth independent review of T023 — 2026-11-28
+
+**Verdict: fail. The outdated-explanation design passes, but the modal check still labels two kinds of defective summary as faithful.** The new design for outdated explanations works as intended. An old explanation is only ever shown together with the sentence it was made for, and none of my probes found a misleading tooltip or stale text presented as current. The new modal check closes every earlier false pass (D1–D3, P3, the R2 cases). However, two of its attribution rules still let a defective summary pass as `faithful`, which is kind (a): the shared-strength rule (A1) and the opening-ID rule (A2). Each needs a small change that keeps the design's fail-safe intent. Every other open finding is kind (b) or contrived, and I consider them acceptable as recorded known limitations (see the last section). SC-003 and SC-006 (T024) remain outstanding.
+
+The verifier is the same separate agent session as in the earlier reviews. It has no access to the implementer's reasoning and did not take the "Design change after the fourth review" record on trust. It did not run the real provider (`claude`), made no network model calls and changed no code or tests. This section is its only change.
+
+### Revision and runners
+
+The checks ran on macOS arm64 in a clean detached worktree (`git worktree add --detach … c91b116`). `git status --porcelain=v1 --ignored` printed nothing before the runners, after the runners and after all probes.
+
+```text
+$ git rev-parse HEAD
+c91b116728ffdbf9d1def5dc98d8565fd0c2fdf4
+$ nvim --version | head -3
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                                   (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+40 passed, 0 failed                                   (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+40 passed, 0 failed                                   (exit 0)
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+### Earlier probes rerun
+
+All probes p1–p21 were rerun. In my copy, p21's worktree path had to be corrected; it still finds 0 exposed units in the real documents.
+
+- **Passed:** p1, p2 (19 snapshots), p5, p8 (offline restart), p9, p10, p11, p13b (47 real sections, 0 problems), p15, p20, p21.
+- **Fail by design:** p4 A2 and p7 L2, as before. p4 B2 searched for the old label text.
+- **Faithful combined sentences, now flagged by design (b):** in p12, p14, p18 and p19, every remaining failure is a faithful summary that combines requirements of different strength and is now flagged `modal_unverifiable` (or `modal_changed` for semicolon-joined sentences). The L5, L6 and L8 failures in p18 are the proposed known limitations.
+- **Old explanation shown with its quoted sentence (now acceptable):** p16 U3b and p17 B1, B3, B4, B5 and B7 now show the old explanation as outdated. Each time, the tooltip quotes the sentence it was made for.
+
+### Earlier findings re-classified under the new design
+
+- **Old explanations for a different sentence.** This covers B3, B4, B5 and R1 (U3b, p17 B1), B7, and the legacy entries without a snapshot. They are now shown as `outdated: explained for the earlier sentence “The team keeps a ledger.” · gK to explain again`, with no request. `gK` replaces the entry, and the next `K` shows the new result as current (probe O1–O4). The label says which sentence the explanation belongs to, so these are **no longer kind (a)**. They are acceptable. A small wording point: the tooltip keeps the line “Meaning in this sentence: …” below that label. “in the earlier sentence” would be more exact, but the label right above it makes the meaning clear.
+- **Defective summaries that passed** (D1, D2, D3, P3, R2 E1/E2). All are now flagged (`modal_unverifiable` or `modal_changed`). **Resolved.**
+- **Faithful summaries that are flagged** (F1–F8, P1/P4, M4/M5/M11, p14 B1/B2). These are **kind (b)**. Every one combines requirements of different strength in one sentence, which the summary prompt now forbids.
+- **Sentence splitting.** L5 and L6 are source units that merge across a real break. L8 is a hidden break in a summary that passes the sentence limit. All three are unchanged and contrived (see the last section).
+
+### New kind (a) findings
+
+The probes are in `p22_design.lua` and `p23_more.lua`. The section has FR-001 MUST encrypt, FR-002 MAY compress, FR-003 MUST NOT delete and FR-004 MUST log.
+
+**A1 — Shared-strength rule credits a modal word to an ID whose clause has none (FR-004, FR-006).** When every ID in a sentence has the same source strength, all of the sentence's modal words are credited to all of those IDs ([fidelity.lua](../../lua/specforge/fidelity.lua#L143)). The rule cannot tell “FR-001 and FR-004 MUST …” from a sentence in which only FR-001's clause carries the modal word.
+
+Reproduction: the summary `FR-001 MUST encrypt records, while FR-004 logging is optional.`, plus correct sentences for FR-002 and FR-003, is labelled **`faithful`**. FR-004's strength has been dropped from MUST to “optional”. The same claim in its own sentence, `FR-004 logging is optional.`, is correctly flagged as `modal_changed: FR-004: MUST expected, found none`. `FR-001 MUST encrypt records and FR-004 only logs writes when convenient.` also passes.
+
+**A2 — Opening-ID rule ignores a wrong modal word stated for a referenced ID that is also stated correctly elsewhere (FR-004, FR-006).** In a sentence that opens with an ID, the other IDs are treated as references and their modal words are ignored. A referenced ID that is attributed in another sentence is therefore never checked against the conflicting statement ([fidelity.lua](../../lua/specforge/fidelity.lua#L148)).
+
+Reproduction: the summary `FR-001 MUST encrypt records, and FR-002 MUST compress them too.`, plus the correct sentences `FR-002 MAY compress them.`, `FR-003 MUST NOT delete unless confirmed.` and `FR-004 MUST log writes.`, is labelled **`faithful`**. It states that FR-002 is both MUST and MAY. The same happens with user-story forms: `US1 MUST keep reports, and User Story 2 MUST archive them.` plus `US2 MAY archive old reports.` passes.
+
+A related case is a meaning-level change rather than a modal one: `FR-001 MUST encrypt records before FR-003 deletes them.` (FR-003 is MUST NOT) also passes. It falls under SC-003 human review.
+
+**Fail-safe fixes for A1 and A2:**
+- In a sentence that names more than one ID, a referenced ID should be `modal_unverifiable` whenever the sentence's modal words do not equal that ID's strength, even if another sentence attributes it.
+- The shared-strength rule should apply only when the IDs form one group: adjacent, joined by “and” or commas, or in one bracket list. Otherwise each ID should be unverifiable unless it opens the sentence.
+
+Both changes only add flags.
+
+**No new kind (a) found:**
+- **Correctly flagged:** `MUST NOT`→`MUST` in one-ID sentences, “MUST never”, an added weaker modal word, a lowercase “must” raising MAY, bracketed citations, `User Story N`/`US1` swaps, and modal words added for outside references.
+- **Outdated tooltips and stale text:** none found.
+- **Sync:** p10, p16 G1–G7 and p20 all pass.
+
+### Requirement coverage (fifth review)
+
+- **FR-001 — Covered.**
+- **FR-002 — Covered.** Old explanations are always labelled with the sentence they were made for.
+- **FR-003 — Covered**, with L5, L6 and L8 to be recorded as known limitations.
+- **FR-004 — Partial.** A1 and A2.
+- **FR-005 — Covered.**
+- **FR-006 — Partial.** A1 and A2 are kind (a). The `modal_unverifiable` flags on combined sentences are kind (b).
+- **FR-007 — Covered.**
+- **FR-008 — Covered.**
+- **FR-009 — Covered.**
+- **FR-010 — Covered.**
+- **FR-011 — Covered.**
+- **FR-012 — Covered.**
+
+Success criteria: SC-001 **Partial** (A1/A2; synthetic fixtures only). SC-002 **Covered**. SC-004 **Covered**. SC-005 **Covered**. SC-007 **Covered** for the headless part. SC-008 **Covered**. SC-003 and SC-006 are **not checked** (T024).
+
+### View on the proposed known limitations
+
+- **L5, L6 — acceptable.** A real break after a quoted ending or an initialism, followed by a lowercase word, is merged. The only effect is a larger context sentence in the source and a two-sentence selection that is accepted instead of refused. Both are rare.
+- **L8 — acceptable.** This is technically kind (a): two summary sentences hidden behind `(always.) errors …` pass the sentence limit. But it needs a lowercase sentence start right after a closing quote or bracket, and the word limit still applies.
+- **`modal_unverifiable` on combined sentences — acceptable as kind (b),** because the summary prompt now forbids combining strengths and the flag never passes a summary. T024 should record how often real summaries trigger it. If it is frequent, the limitation should be reconsidered against SC-001.
+- **GiB versus GB — acceptable, and arguably correct behaviour.** GiB and GB are different units, so flagging the change is right.
+
+### Missing evidence
+
+- SC-003 and SC-006 (T024).
+- SC-001 with canned summaries of the real Feature 001 sections.
+- Fixes and regression cases for A1 and A2.
+- Recorded known-limitation entries for L5, L6, L8 and the combined-sentence flags.
