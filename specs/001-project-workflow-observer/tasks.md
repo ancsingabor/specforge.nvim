@@ -49,7 +49,7 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [data-model.md](data-m
 ## Phase 7 — Cross-cutting verification
 
 - [X] T019 Run `nvim --headless --clean -l tests/observer.lua` from a clean tested revision. Independently verify the source boundary with a path containing Ex metacharacters, an escaping link, an untrusted modeline and an already modified buffer. Record revision, FR-001–008 coverage, failures and missing evidence against `specs/001-project-workflow-observer/quickstart.md`.
-- [ ] T020 Follow `specs/001-project-workflow-observer/quickstart.md` to dogfood SpecForge and a second disposable checkout offline. Record SC-001–005 outcomes, workspace folder/project/feature counts and separate discovery and refresh timings on the developer’s Mac. Agree on limits, repeat on the same workspace, and obtain independent verification before acceptance.
+- [X] T020 Follow `specs/001-project-workflow-observer/quickstart.md` to dogfood SpecForge and a second disposable checkout offline. Record SC-001–005 outcomes, workspace folder/project/feature counts and separate discovery and refresh timings on the developer’s Mac. Agree on limits, repeat on the same workspace, and obtain independent verification before acceptance.
 
 ## Dependencies and parallel execution
 

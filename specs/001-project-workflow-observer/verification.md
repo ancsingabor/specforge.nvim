@@ -133,3 +133,26 @@ control: network reachable
 ```
 
 Together with the persistence, per-operation snapshot, child-session guard and source-scan evidence recorded above, this resolves the outstanding offline-session evidence. FR-001 through FR-008 are Covered at `8f3dd35`, so T019 passes. T020 interactive dogfooding and the SC-005 timing limits remain outstanding.
+
+## T020 dogfooding and SC-005 — 2026-11-28
+
+The maintainer dogfooded SpecForge interactively in their own LazyVim configuration (Neovim 0.12.2, macOS 27.2.1, Apple M2, arm64), loaded through a local lazy.nvim spec. The implementer recorded the outcomes and took the precise refresh timing below.
+
+| Criterion | Outcome |
+| --- | --- |
+| SC-001 | Discovery of `~/Munka` listed each of the 8 Spec Kit projects once. SpecForge's feature showed the expected inventory, with spec, plan, task list, 3 supporting documents, 2 contracts, 1 checklist and the project constitution. **Pass.** |
+| SC-002 | Using only the keyboard, the maintainer expanded projects and features, opened sources read-only in a split and saw an external edit appear only after `r`. The observation time stayed unchanged until refresh. **Pass.** |
+| SC-003 | Covered by the headless fixtures (see T019). No dogfooding case showed an execution claim. All rows show `execution: unavailable`. **Pass.** |
+| SC-004 | The maintainer removed `specguard` with `x` and restarted Neovim. The reopening refresh did not include it, and the next discovery counted it as new. Its folder, `.specify/` and Git working tree were unchanged. Byte preservation is covered offline by T019. **Pass.** |
+| SC-005 | See below. **Pass.** |
+
+**SC-005 workspace and timings.** The approved folder is `~/Munka`, with 65,569 directories traversed, 8 projects, 13 features, 0 errors and 3 escaping links skipped.
+
+| Operation | Measured | Agreed limit | Result |
+| --- | --- | --- | --- |
+| Discovery of `~/Munka`, from root approval to final result | 3,097 ms, repeated at 3,079 ms | 5 s | Pass |
+| Manual refresh of all 8 registered projects | 3.9 / 4.2 / 4.1 ms (three runs); maintainer: "almost instant" | 1 s | Pass |
+
+The maintainer agreed to the 5 s discovery limit. They judged refresh "almost instant", and the 1 s limit proposed by the implementer is recorded against that measurement. Both operations meet their limits when repeated on the same workspace.
+
+**Observations for later slices.** Discovery time is dominated by dependency and virtual-environment trees, such as `.venv` and `node_modules`. FR-001 forbids pruning them, so faster discovery would require a spec change. Running `:SpecForge` inside Herdr's Neovim was not exercised in this slice. Feature 003 should test it.
