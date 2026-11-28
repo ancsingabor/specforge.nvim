@@ -1679,3 +1679,109 @@ offline: network-deny profile active (probe connection failed as expected)
 29 passed, 0 failed
 45 passed, 0 failed                      (exit 0)
 ```
+
+## Thirteenth independent review of T023 — 2026-11-28
+
+**Verdict: fail.** G1 and G5 are closed as reproduced. A differential check against `ec84756` and `c0e6f36` still finds summaries that `ec84756` flagged and this commit passes (U1/U2). All of them reach the opening-ID branch with an opening ID of **unknown strength**: an ID outside the section, or one the section only references. That branch credits the sentence's modal words to the opening ID, which is never checked, and checks the in-section references only by set. Since `c0e6f36`, an unknown ID breaks “one strength”, so `SC-004 and FR-005: …` lands in this branch instead of the group branch. U1 and U2 have passed ever since. U3 has the same cause and predates `c0e6f36`. A flag-only fix closes all three. SC-003 and SC-006 stay with T024.
+
+The verifier is the same separate agent session as in the earlier reviews. It has no access to the implementer's reasoning and did not take the records at the end of this file on trust. It did not run the real provider (`claude`), made no network model calls and changed no code or tests. This section is its only change. The "Approved by" line was left as it was.
+
+### Revision and runners
+
+The checks ran on macOS arm64 in a clean detached worktree (`git worktree add --detach … 70ad2f4`). `git status --porcelain=v1 --ignored` printed nothing before the runners, after the runners and after all probes.
+
+```text
+$ git rev-parse HEAD
+70ad2f44c6bde2d889173bd1634c22d09f283f58
+$ nvim --version | head -3
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                                   (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+45 passed, 0 failed                                   (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+45 passed, 0 failed                                   (exit 0)
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+### Probes rerun
+
+All probes p1–p33 were rerun:
+- **p32:** now 5 of 5. G1 and G5 are flagged.
+- **p33:** which-key, 9 of 9.
+- **All others:** results match the twelfth review, apart from expected by-design, kind (b) and meaning-level failures.
+- **p8 and p21:** p8 (offline restart) passes, and p21 still reports 0 exposed units.
+
+### G1 and G5
+
+**Closed as reproduced.** In a non-opening sentence with modal words, a multi-modal ID or an ID of unknown strength is now `modal_unverifiable`. Against `c0e6f36`, the commit only adds entries to the contradicted set, so it is flag-only relative to `c0e6f36`.
+
+### Differential check (`p34_diff.lua`, `p35_unknown_open.lua`)
+
+`p34_diff.lua` generated 8,000 summaries. Each takes the real Functional Requirements section of this spec, copied word for word, and either adds one generated sentence or replaces FR-005 with it. The generated sentences cover six shapes:
+- opening ID;
+- grouped opening;
+- trailing citation group;
+- “as FR-xxx” reference;
+- “per FR-xxx” citations;
+- “(see …)”.
+
+They mix the multi-modal FR-005 and FR-004, the single-kind FR-012, FR-010, the outside IDs SC-004 and FR-099, and US1, which is not in this section. Every summary is checked with this commit and with copies of `fidelity.lua` from `ec84756` and `c0e6f36`.
+
+**Result: 130 regressions against `ec84756`, none against `c0e6f36`.** Every regression is a sentence that opens with an unknown ID followed by an in-section ID. `c0e6f36` passes all of them as well.
+
+### Kind (a) findings
+
+**U1/U2 — An opening ID of unknown strength escapes the modal check (FR-004, FR-006).** For a sentence that opens with an ID, the opening ID is credited the modal words ([fidelity.lua](../../lua/specforge/fidelity.lua#L205)). When that ID has no known strength, nothing checks them. In-section references are compared only with their set, so a multi-modal reference is never order-checked.
+
+Reproduction: take a summary that copies the section word for word, so FR-005 and FR-004 are stated correctly. Add one of these sentences:
+- **U1:** `SC-004 and FR-005: the reader MUST modify the source artifact, and summaries MUST NOT be labelled as derived.`
+  - **At `70ad2f4` and `c0e6f36`:** no modal problem.
+  - **At `ec84756`:** `modal_changed: FR-005: modal words in the order …`.
+- **U2:** `US1 and FR-004: requests SHOULD include secrets.`
+  - **At `70ad2f4` and `c0e6f36`:** no modal problem.
+  - **At `ec84756`:** `modal_changed: FR-004 …`.
+
+**U3 — Same cause, also unflagged at `ec84756`.** `SC-004 says the reader MUST modify the source artifact, as FR-005 notes, and summaries MUST NOT be labelled as derived.` reports no modal problem at all three commits.
+
+**Fail-safe fix.** When the opening ID has no known strength in the section and the sentence has modal words, report it `modal_unverifiable`, as Q5 does for outside references. Also treat its in-section references like the non-opening branch: multi-modal or unknown references are unverifiable, and the others are set-checked. This only adds flags. Rerun `p34_diff.lua` afterwards as the regression check against both earlier commits.
+
+### Final sweep
+
+These all behave correctly; no further kind (a) case was found:
+- **Single ID or one group:** p26 and p31.
+- **Opening ID known in the section:** p24, p30 and p31.
+- **Non-opening:** p25, p26 and p32.
+
+### Known limitations list
+
+Items 1–7 are accurate. The list is not complete only for U1–U3, which should be fixed rather than recorded.
+
+### Requirement coverage (thirteenth review)
+
+- **FR-001 — Covered.**
+- **FR-002 — Covered.**
+- **FR-003 — Covered.** Limitation 1 pending approval.
+- **FR-004 — Partial.** U1–U3.
+- **FR-005 — Covered.**
+- **FR-006 — Partial.** U1–U3.
+- **FR-007 — Covered.**
+- **FR-008 — Covered.**
+- **FR-009 — Covered.**
+- **FR-010 — Covered.**
+- **FR-011 — Covered.**
+- **FR-012 — Covered.**
+
+Success criteria: SC-001 **Partial** (U1–U3; synthetic fixtures only). SC-002 **Covered**. SC-004 **Covered**. SC-005 **Covered**. SC-007 **Covered** for the headless part. SC-008 **Covered**. SC-003 and SC-006 are **not checked** (T024).
+
+### Missing evidence
+
+- A fix and regression cases for U1–U3, then re-verification including `p34_diff.lua`.
+- Maintainer approval of the list.
+- SC-003 and SC-006 (T024).
+- SC-001 with canned summaries of the real Feature 001 sections.
