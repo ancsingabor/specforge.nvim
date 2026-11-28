@@ -181,6 +181,10 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
             same = false
           end
           shared = shared or src[id]
+        elseif #ids > 1 then
+          -- An ID of unknown strength (outside the section, or only
+          -- referenced in it) cannot share a strength with the others.
+          same = false
         end
       end
       local spans = text.id_spans(plain)

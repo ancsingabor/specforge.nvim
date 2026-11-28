@@ -1552,7 +1552,7 @@ test('Ninth review C1/C2: a clause taking its neighbour’s strength is never pa
   contains(kinds[1], 'modal_unverifiable:FR-009', 'C1: the real FR-009 inversion is not passed')
 end)
 
-test('Tenth review Q4/Q5: a reference’s modal word cannot stand in for a lost clause', function()
+test('Tenth/eleventh review Q4/Q5/F1/F2: a reference’s modal word cannot stand in for a lost clause', function()
   local fr
   for _, x in ipairs(text.sections(vim.fn.readfile(ROOT .. '/specs/002-semantic-spec-reader/spec.md'))) do
     if x.heading_path:find('Functional Requirements', 1, true) then
@@ -1581,6 +1581,13 @@ test('Tenth review Q4/Q5: a reference’s modal word cannot stand in for a lost 
   check(table.concat(q5, '\n'):find('modal_unverifiable:SC-004: not in this section', 1, true), 'Q5 outside reference reported: ' .. vim.inspect(q5))
   eq(with_fr005('FR-005 The reader MUST NOT modify the source artifact. Summaries and explanations MUST be labelled as derived and MUST NOT be offered as a replacement for the source.'),
     {}, 'the word-for-word requirement still passes')
+  for _, f in ipairs({
+    'FR-005 and SC-004: the reader MUST NOT modify the source artifact, results MUST hold across restarts, and summaries MUST NOT be offered as a replacement for the source.',
+    'The reader MUST NOT modify the source artifact, the store MUST be outside repositories, and results MUST NOT be offered as a replacement (FR-005, SC-004).',
+  }) do
+    local k = with_fr005(f)
+    check(#k > 0 and table.concat(k, '\n'):find('FR-005', 1, true), 'eleventh review F1/F2 flagged: ' .. f .. '\n' .. vim.inspect(k))
+  end
 end)
 
 test('Key hints: which-key style groups learn the reader keys; other autocommands stay suppressed', function()
