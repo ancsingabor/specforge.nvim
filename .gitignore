@@ -1,2 +1,7 @@
 # Editor logs
 nvim.log
+
+# OS / editor
+.DS_Store
+*.swp
+*.tmp
