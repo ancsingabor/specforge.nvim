@@ -321,3 +321,38 @@ Heavy rewrite variant: start with “The team keeps a ledger. The team keeps a j
 - SC-001 with canned summaries of the real Feature 001 sections.
 - Regression cases for the D2 residual, N2 and N3.
 - If the D2 heuristic is to be accepted as a known limitation rather than fixed, that decision belongs to the maintainer and should be recorded against US1-2 and FR-002.
+
+## Second rework after the re-review — 2026-11-28
+
+Implementer record, not a review. Commit `e6d327e` addresses the re-review's findings. Each one has a regression case.
+
+- **D2 leftovers (FR-002, SC-007).** Each explanation now also stores the hashes of every sentence in its section at lookup time (`section_units`). A current sentence that was already in that snapshot existed unchanged when the explanation was saved, so it is never offered that explanation as outdated. Similarity is used only to choose among sentences that are new since then. Entries saved before this change have no snapshot and fall back to similarity alone. [Regression](../../tests/reader.lua#L1199)
+- **N1 (FR-008).** Buffer sync reads the file as the buffer holds it: in the buffer's `fileencoding` (converted with `iconv`), without a byte-order mark and without the carriage returns of `fileformat=dos`. It compares the text only when the file's size or modification time changed since the last sync. [Regression](../../tests/reader.lua#L1223)
+- **N2 (FR-004, FR-006).** A source unit that opens with an ID keeps all its modal words on that ID. Any other unit, such as a plan sentence citing several IDs, is split by ID. Each summary sentence is read two ways: with each ID owning the text after it, and with each ID owning the text before it. The reading that keeps every ID's source strength is used, so "… MUST … (FR-001, FR-002)" passes while swapped strengths are still flagged in either reading. [Regression](../../tests/reader.lua#L1241)
+- **N3 (FR-003).** A sentence break followed by a lowercase word does not end the sentence. That covers quoted labels such as "Done." and abbreviations such as "U.S.". [Regression](../../tests/reader.lua#L1241)
+- **Unit spellings.** Units are compared in a canonical form: "5 s" equals "5 seconds", and "1 time" equals "3 times".
+- **The reviewer's p13 probe (37 real sections copied word for word) still reports 9 `missing_id` problems.** Each is a user-story ID that appears only in its section heading ("User Story N - …"). The probe builds its summary from the section body without the heading. The same 9 appear at `d579413`, so this is not a regression. FR-004 requires every user story ID in a section to be kept, so the check requires the ID in the summary text, and the summary prompt asks for it. If the maintainer prefers to count the heading line shown in the summary window as keeping the ID, that is a requirement interpretation to record, not a code defect.
+
+### Revision and runners
+
+Clean detached checkout. `git status --porcelain=v1 --ignored` was empty before and after.
+
+```text
+$ git rev-parse HEAD
+e6d327e0b4adc7e4542fc4d6a438853a43cde813
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                      (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+34 passed, 0 failed                      (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+34 passed, 0 failed                      (exit 0)
+```
+
+I reran the reviewer's probes against this tree:
+- p1, p2, p5, p10, p11 and p12 pass.
+- A2 in p4 and L2 in p7 fail by design: they assert the old stale-buffer behaviour and the old 3 s lock wait.
+- p13 fails as described above.
+
+A fresh independent review at this commit is still needed.
