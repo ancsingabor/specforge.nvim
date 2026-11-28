@@ -93,3 +93,43 @@ I ran the same standalone headless probe at both revisions with disposable fixtu
 For FR-008, the source scan checks all four plugin files for known network and process entry points. I also reviewed their imports and I/O call sites and found local filesystem, editor and registry operations and no LLM integration. The runtime wrappers record calls to selected network, process and shell APIs and forward any calls they receive. They recorded zero calls during the 11 dashboard actions. The wrappers are restored before the child editor is launched, and the child runs without them. This supports offline operation for the exercised paths. For SC-004's offline-session requirement, I looked for a run that enforced network denial across the parent and the restart sessions. The macOS `sandbox-exec` network-deny preflight failed with `sandbox_apply: Operation not permitted`, so that run remains outstanding. [Source scan and runtime guards](../../tests/observer.lua#L1027) · [Child editor setup](../../tests/observer.lua#L914)
 
 T020 interactive dogfooding and SC-005 timing measurements remain outstanding. This re-verification changed only this report.
+
+## FR-008 re-verification — 2026-11-28
+
+**FR-008 — Partial.** The observer suite passed at `8f3dd3551ff8c6b6a684b55b693912dda7fa2b65`. Persistence, repository preservation and child-session guard coverage are verified. The maintainer's offline transcript is pending, so this review has no confirmed run under explicit network denial.
+
+```text
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed
+```
+
+The runner exited with status 0 on Neovim 0.12.2. The persistence case verifies that registration survives one restart and removal survives a second, with matching repository inventory and bytes. SC-004 checks inventory and bytes around 11 dashboard actions and a fresh editor launch that opens the dashboard. The source scan also passed across all four plugin files. [Persistence](../../tests/observer.lua#L958) · [Source scan and SC-004](../../tests/observer.lua#L1053)
+
+The child helper installs the same 11 network, process and shell API wrappers used by the parent SC-004 case before loading observer code. The wrappers record and forward calls, and a recorded call makes the child exit with status 3. The regression test invokes `vim.fn.system` and checks both the exit status and the diagnostic. The guarded restart and concurrency cases passed. [Child helper and regression](../../tests/observer.lua#L920) · [Parent guards](../../tests/observer.lua#L1064)
+
+`sh -n tests/offline.sh` passed. The script probes HTTPS with `curl` under the macOS `(deny network*)` profile, then runs the entire suite under the same profile. The editor children and Git inherit the denial. Any probe failure produces the same message, including a failed sandbox launch, DNS error or timeout. The message alone is therefore insufficient evidence. A completed suite run is also needed to show the runner launched under the profile. [Offline runner](../../tests/offline.sh#L7)
+
+## FR-008 maintainer offline run — 2026-11-28
+
+**FR-008 — Covered.** The maintainer, who is independent of the implementer, executed both runs below on the same Mac from a normal terminal at `8f3dd3551ff8c6b6a684b55b693912dda7fa2b65`. The only uncommitted change was this report, which the runner does not read. The implementer only recorded the transcripts in this section.
+
+The completed suite run shows that the runner launched under the `(deny network*)` profile and passed with network access denied to the parent editor, the child editor sessions and Git.
+
+```text
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+PASS  FR-008: child-session guard fails a session that starts a process
+PASS  US4: registration survives restart, removal survives a second restart, repos untouched
+PASS  SC-004: each observer operation preserves inventory and bytes; no network or process use
+… (all 29 cases PASS)
+29 passed, 0 failed
+```
+
+The unsandboxed control run uses the same probe. It shows that the network was reachable, so the probe failed inside the profile because of the denial rather than DNS, a timeout or a missing connection.
+
+```text
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+Together with the persistence, per-operation snapshot, child-session guard and source-scan evidence recorded above, this resolves the outstanding offline-session evidence. FR-001 through FR-008 are Covered at `8f3dd35`, so T019 passes. T020 interactive dogfooding and the SC-005 timing limits remain outstanding.
