@@ -39,6 +39,26 @@ end
 
 local MODAL_ORDER = { 'MUST NOT', 'MUST', 'SHOULD', 'MAY' }
 
+--- Modal words in text order, with consecutive repeats collapsed, so that
+--- "MUST … MUST …" merged into one MUST keeps the same sequence.
+local function modal_seq(s)
+  local out = {}
+  for _, m in ipairs(text.modals(text.strip_ids_and_protected(s))) do
+    if out[#out] ~= m then
+      out[#out + 1] = m
+    end
+  end
+  return out
+end
+
+local function append_seq(dst, seq)
+  for _, m in ipairs(seq) do
+    if dst[#dst] ~= m then
+      dst[#dst + 1] = m
+    end
+  end
+end
+
 local function modal_list(set)
   local out = {}
   for _, m in ipairs(MODAL_ORDER) do
@@ -79,9 +99,10 @@ end
 --- that names a single ID. A unit with modal words that names several IDs
 --- without opening with one (plan prose such as "… MUST … per FR-002, and
 --- … MAY … per FR-005") leaves those IDs unattributed. Returns the strength
---- per ID and the set of IDs whose strength is ambiguous.
+--- per ID, the set of IDs whose strength is ambiguous, and each ID's modal
+--- words in source order.
 local function source_modals(units)
-  local out, ambiguous = {}, {}
+  local out, ambiguous, seqs = {}, {}, {}
   for _, u in ipairs(units) do
     local plain = text.plain(u)
     local spans = text.id_spans(plain)
@@ -94,6 +115,8 @@ local function source_modals(units)
         for m in pairs(mods) do
           out[owner][m] = true
         end
+        seqs[owner] = seqs[owner] or {}
+        append_seq(seqs[owner], modal_seq(plain))
       elseif next(mods) then
         for _, id in ipairs(ids) do
           ambiguous[id] = true
@@ -104,18 +127,9 @@ local function source_modals(units)
   for id in pairs(out) do
     ambiguous[id] = nil
   end
-  return out, ambiguous
+  return out, ambiguous, seqs
 end
 
---- Check modal strength per ID (FR-004). A summary sentence that opens with
---- an ID gives its modal words to that ID; other IDs in it are references.
---- Otherwise a sentence's modal words belong to the IDs it names when those
---- IDs share one source strength (one ID, or "… MUST … (FR-001, FR-002)"). A sentence naming IDs of different
---- strengths cannot be attributed. Each ID's modal words, from the sentences
---- that can be attributed, must equal its source strength: missing and added
---- words are both reported. An ID named only in sentences that cannot be
---- attributed, or whose source strength is ambiguous, is reported as
---- unverifiable rather than passed.
 --- Do the IDs of a sentence form one group: adjacent, separated only by
 --- commas, slashes, brackets, "and" or "or"?
 local function grouped(plain, spans)
@@ -129,20 +143,34 @@ local function grouped(plain, spans)
   return true
 end
 
+--- Check modal strength per ID (FR-004). A summary sentence's modal words
+--- belong to the IDs it names when it names one ID or one group of IDs of
+--- one strength ("FR-001 and FR-002 MUST …", "… MUST … (FR-001, FR-002)").
+--- A sentence that opens with an ID gives its modal words to that ID; other
+--- IDs in it are references. Each attributed ID's modal words must equal its
+--- source strength (missing and added words are reported) and, when it has
+--- several kinds, appear in the source order, so moving MUST and MUST NOT
+--- between a requirement's clauses is reported. An ID named only in
+--- sentences that cannot be attributed, whose source strength is ambiguous,
+--- or that has a contradicting modal word next to it is unverifiable, never
+--- passed.
 local function check_modals(body, sentences, source_ids, sum_ids, add)
-  local src, ambiguous = source_modals(body)
-  local attributed, unattributable, contradicted = {}, {}, {}
-  local function credit(id, mods)
+  local src, ambiguous, src_seq = source_modals(body)
+  local attributed, unattributable, contradicted, sum_seq = {}, {}, {}, {}
+  local function credit(id, mods, seq)
     attributed[id] = attributed[id] or {}
     for m in pairs(mods) do
       attributed[id][m] = true
     end
+    sum_seq[id] = sum_seq[id] or {}
+    append_seq(sum_seq[id], seq)
   end
   for _, sentence in ipairs(sentences) do
     local plain = text.plain(sentence)
     local ids = unique_ids(plain)
     if #ids > 0 then
       local mods = modal_set(plain)
+      local seq = modal_seq(plain)
       local shared, same = nil, true
       for _, id in ipairs(ids) do
         if src[id] then
@@ -157,7 +185,7 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
         -- One ID, or one group of IDs of one strength ("FR-001 and FR-002
         -- MUST …", "… MUST … (FR-001, FR-002)").
         for _, id in ipairs(ids) do
-          credit(id, mods)
+          credit(id, mods, seq)
         end
       elseif spans[1].s <= 3 then
         -- "FR-006: … MUST … (see FR-003)": the opening ID owns the modal
@@ -167,7 +195,7 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
         -- FR-002 MUST …" or "… MUST compress per FR-002" for a MAY
         -- requirement) makes the reference unverifiable even if another
         -- sentence states it correctly.
-        credit(spans[1].id, mods)
+        credit(spans[1].id, mods, seq)
         for i, sp in ipairs(spans) do
           if sp.id ~= spans[1].id then
             unattributable[sp.id] = true
@@ -212,6 +240,9 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
           end
         elseif not same_set(have, src[id]) then
           add('modal_changed', string.format('%s: %s expected, found %s', id, modal_list(src[id]), modal_list(have)))
+        elseif #src_seq[id] > 1 and not vim.deep_equal(src_seq[id], sum_seq[id]) then
+          add('modal_changed', string.format('%s: modal words in the order %s expected, found %s', id,
+            table.concat(src_seq[id], ', '), table.concat(sum_seq[id], ', ')))
         end
       end
     end

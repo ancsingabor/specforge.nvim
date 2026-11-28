@@ -1466,6 +1466,44 @@ test('Fifth to seventh review A1/A2/Y1/N3-N5: ungrouped IDs of one strength and 
     'faithful', 'a group of one strength stays faithful')
 end)
 
+test('Eighth review Z2: modal words moved between one requirement’s clauses are reported', function()
+  local sec
+  for _, x in ipairs(text.sections(vim.split('# Req\n\n- **FR-004** The service MUST log every completed write and MAY attach the operator name to each log line.\n', '\n', { plain = true }))) do
+    if x.heading_path == 'Req' then
+      sec = x
+    end
+  end
+  eq(fidelity.check(sec, { 'FR-004 MUST log writes and MAY add the operator.' }).status, 'faithful', 'same order passes')
+  local r = fidelity.check(sec, { 'FR-004 MAY log writes and MUST add the operator.' })
+  eq(r.problems and r.problems[1].kind, 'modal_changed', 'swapped order flagged')
+  contains(r.problems[1].detail, 'order MUST, MAY expected, found MAY, MUST', 'detail')
+  local split = fidelity.check(sec, { 'FR-004 MUST log writes.', 'FR-004 MAY add the operator.' })
+  eq(vim.tbl_map(function(x) return x.kind end, split.problems or {}), { 'too_many_sentences' }, 'order across sentences: no modal problem')
+  -- the real FR-005 inverted inside the real 002 Functional Requirements section
+  local real = text.sections(vim.fn.readfile(ROOT .. '/specs/002-semantic-spec-reader/spec.md'))
+  local fr
+  for _, x in ipairs(real) do
+    if x.heading_path:find('Functional Requirements', 1, true) then
+      fr = x
+    end
+  end
+  local _, spans = text.units(fr)
+  local copy = {}
+  for _, u in ipairs(spans) do
+    if u.kind ~= 'heading' then
+      copy[#copy + 1] = u.text:match('FR%-005') and 'FR-005 The reader MUST modify the source artifact. Summaries and explanations MUST NOT be labelled as derived and MUST be offered as a replacement for the source.' or u.text
+    end
+  end
+  local kinds = {}
+  for _, pr in ipairs(fidelity.check(fr, copy).problems or {}) do
+    if pr.kind:match('^modal') then
+      kinds[#kinds + 1] = pr.kind .. ':' .. pr.detail
+    end
+  end
+  eq(#kinds, 1, 'exactly one modal problem: ' .. vim.inspect(kinds))
+  contains(kinds[1], 'modal_changed:FR-005: modal words in the order MUST NOT, MUST, MUST NOT expected, found MUST, MUST NOT, MUST', 'real FR-005 inversion')
+end)
+
 ---------------------------------------------------------------------------
 -- T018: US3 — saved help reused across restarts and offline
 ---------------------------------------------------------------------------
