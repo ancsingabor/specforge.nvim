@@ -1260,6 +1260,86 @@ test('Re-review N2/N3: IDs after their clause, plan references, quoted labels en
   local s4 = sec('# Req\n\n- **FR-001** The exporter MUST finish each report within 5 s and retry 1 time before it reports the failure to the operator.\n')
   eq(fidelity.check(s4, { 'FR-001: reports MUST finish within 5 seconds, retrying 1 time.' }).status, 'faithful', 'unit spellings match')
   eq(fidelity.check(s4, { 'FR-001: reports MUST finish within 5 min, retrying 1 time.' }).status, 'problems', 'different unit still flagged')
+  eq(text.numbers('Keep 2 GB, or 2 gigabytes.'), { { value = '2', unit = 'gb' }, { value = '2', unit = 'gb' } }, 'spelled-out byte units')
+end)
+
+test('Third review R1: an ambiguous edit never offers the old explanation to an added sentence', function()
+  local spec = '# Spec\n\n## Notes\n\nThe team keeps a ledger. Operators sign every entry. This paragraph has more words so it is a real section.\n'
+  local p = make_project(fixture_dir('r1'), { ['001-a'] = { ['spec.md'] = spec } })
+  local rel = 'specs/001-a/spec.md'
+  local buf = open_source(p, rel)
+  fake('reply', explanation('régi', 'régi'), 'EXPLAIN')
+  explain_word(buf, 'ledger')
+  write(p .. '/' .. rel, (spec:gsub('The team keeps a ledger%. Operators',
+    'Accounts are tracked in a ledger by staff. The team keeps a journal of ledger changes. Operators')))
+  buf = reopen(p, rel)
+  vim.fn.delete(LOG)
+  fake('reply', explanation('új', 'új'), 'EXPLAIN')
+  local view = explain_word(buf, 'ledger changes')
+  lacks(tip_text(view), 'régi', 'added sentence does not borrow the old result')
+  contains(tip_text(view), 'új', 'fresh explanation')
+  eq(#requests(), 1, 'asked the provider')
+  -- an unambiguous edit still shows the outdated result
+  local spec2 = '# Spec\n\n## Notes\n\nThe team keeps a ledger. Operators sign every entry. This paragraph has more words so it is a real section.\n'
+  local q = make_project(fixture_dir('r1b'), { ['001-a'] = { ['spec.md'] = spec2 } })
+  local b2 = open_source(q, rel)
+  fake('reply', explanation('régi', 'régi'), 'EXPLAIN')
+  explain_word(b2, 'ledger')
+  write(q .. '/' .. rel, (spec2:gsub('The team keeps a ledger%.', 'Accounts are tracked in a ledger by staff.')))
+  b2 = reopen(q, rel)
+  local v2 = explain_word(b2, 'ledger')
+  contains(tip_text(v2), 'outdated: sentence changed', 'single rewritten sentence is outdated')
+  contains(tip_text(v2), 'régi', 'with the old text')
+end)
+
+test('Third review R2: a sentence mixing ID styles is flagged unless both readings keep every strength', function()
+  local function sec(md)
+    for _, x in ipairs(text.sections(vim.split(md, '\n', { plain = true }))) do
+      if x.heading_path:find('Req', 1, true) then
+        return x
+      end
+    end
+  end
+  local s1 = sec('# Req\n\n- **FR-001** The service MUST encrypt every stored record with the configured key before writing.\n- **FR-002** The service MAY compress stored records when the operator enables compression in settings.\n- **FR-003** The service MUST NOT delete a stored record unless the owner confirms the deletion first.\n')
+  eq(fidelity.check(s1, { 'Records MUST be encrypted; FR-001 MAY compress them, FR-002 MUST NOT delete them unless confirmed, as FR-003 says.' }).status,
+    'problems', 'swapped strengths across ID styles')
+  eq(fidelity.check(s1, { 'Reports MUST be kept; FR-001 MAY delete temporary files after a run (FR-002).', 'FR-003 MUST NOT delete records unless confirmed.' }).status,
+    'problems', 'weakened leading ID next to a citation')
+  eq(fidelity.check(s1, { 'Records MUST be encrypted, per FR-001.', 'Records MAY be compressed (FR-002), and MUST NOT be deleted unless confirmed (FR-003).' }).status,
+    'faithful', 'citations at the end or in brackets')
+  eq(fidelity.check(s1, { 'FR-001: records MUST be encrypted.', 'FR-002: records MAY be compressed.', 'FR-003: records MUST NOT be deleted unless confirmed.' }).status,
+    'faithful', 'leading IDs')
+end)
+
+test('Third review R3: a lowercase word starts a sentence unless it follows a quoted ending or an initialism', function()
+  eq(text.split_sentences('The build finishes. npm then publishes it.'), { 'The build finishes.', 'npm then publishes it.' }, 'npm')
+  eq(text.split_sentences('Show "Done." until the next export.'), { 'Show "Done." until the next export.' }, 'quoted label')
+  eq(text.split_sentences('The U.S. office runs it. Then stop.'), { 'The U.S. office runs it.', 'Then stop.' }, 'initialism')
+  local sec = text.sections({ '# Req', '', 'The exporter writes reports to the shared folder for every operator who requested them, and it keeps going after errors in single reports without stopping.' })[1]
+  eq(fidelity.check(sec, { 'Reports go to the shared folder. errors do not stop the batch.' }).problems[1].kind, 'too_many_sentences', 'lowercase second sentence counted')
+end)
+
+test('Third review: a same-size edit with the old timestamp restored is still synced', function()
+  local p = std_project()
+  local rel = 'specs/001-widgets/spec.md'
+  local path = p .. '/' .. rel
+  local buf = open_source(p, rel)
+  local view = view_of(buf)
+  reader.sync_buffer(buf, path)
+  local st = uv.fs_stat(path)
+  local ref = TMP .. '/timestamp-ref'
+  eq(vim.system({ 'cp', '-p', path, ref }):wait().code, 0, 'reference copy')
+  local f = assert(io.open(path, 'r+b'))
+  local body = f:read('*a')
+  f:seek('set', 0)
+  f:write((body:gsub('within 5 s', 'within 6 s')))
+  f:close()
+  eq(vim.system({ 'touch', '-r', ref, path }):wait().code, 0, 'timestamp restored with touch -r')
+  eq(uv.fs_stat(path).size, st.size, 'same size')
+  eq(uv.fs_stat(path).mtime, st.mtime, 'timestamp restored')
+  check(reader.sync_buffer(buf, path), 'change detected')
+  contains(vim.api.nvim_buf_get_lines(buf, 0, -1, false)[find(buf, '**FR-001**')], 'within 6 s', 'view updated')
+  check(view, 'view kept')
 end)
 
 ---------------------------------------------------------------------------

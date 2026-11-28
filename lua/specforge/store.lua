@@ -242,23 +242,39 @@ local function similarity(a, b)
 end
 M._similarity = similarity
 
---- Is `sentence_hash` the current sentence that the stale entry `e` most
---- likely became? `current` maps the hash of every current sentence in the
---- section to its text; the most similar sentence wins (ties go to the
---- sentence being looked up).
-local function became(e, sentence_hash, current)
-  -- Sentences that existed unchanged when the entry was saved cannot be the
-  -- sentence it was made for (entries saved with a section snapshot).
-  local before = {}
-  for _, h in ipairs(type(e.section_units) == 'table' and e.section_units or {}) do
-    before[h] = true
-  end
-  if before[sentence_hash] then
-    return false
+--- Is `sentence_hash` the current sentence that the stale entry `e` was
+--- made for before it changed? `current` maps the hash of every current
+--- sentence in the section to its text.
+--- With a section snapshot (`section_units`, saved since e6d327e): a
+--- sentence that existed unchanged then is never the one, and the entry is
+--- offered only when the looked-up sentence is the single new sentence that
+--- contains the selection. Anything ambiguous returns false, so the reader
+--- asks again rather than showing another sentence's result.
+--- Without a snapshot (older entries): the most similar sentence wins.
+local function became(e, sentence_hash, current, selection)
+  if type(e.section_units) == 'table' then
+    local before = {}
+    for _, h in ipairs(e.section_units) do
+      before[h] = true
+    end
+    if before[sentence_hash] then
+      return false
+    end
+    local sel = selection:lower()
+    local candidates = 0
+    for h, t in pairs(current) do
+      if type(t) == 'string' and not before[h] and t:lower():find(sel, 1, true) then
+        if h ~= sentence_hash then
+          return false -- another new sentence holds the selection: ambiguous
+        end
+        candidates = candidates + 1
+      end
+    end
+    return candidates == 1
   end
   local best, best_score = nil, -1
   for h, t in pairs(current) do
-    if type(t) == 'string' and not before[h] then
+    if type(t) == 'string' then
       local score = similarity(e.sentence or '', t)
       if score > best_score or (score == best_score and h == sentence_hash) then
         best, best_score = h, score
@@ -272,7 +288,7 @@ end
 --- optionally maps the hash of every sentence that still exists in the
 --- section to its text. An entry whose sentence still exists belongs to that
 --- sentence, and an entry whose sentence changed is outdated only for the
---- current sentence it most resembles (FR-008), never for a different one.
+--- sentence it became (see `became`), never for a different one (FR-008).
 function Artifact:get_explanation(heading_path, occurrence, origin, selection, language, sentence_hash, current)
   local rec, err = self:load()
   if not rec then
@@ -288,7 +304,7 @@ function Artifact:get_explanation(heading_path, occurrence, origin, selection, l
         return 'saved', e
       end
       if not (current and current[e.sentence_hash])
-        and (not current or became(e, sentence_hash, current)) then
+        and (not current or became(e, sentence_hash, current, selection)) then
         if not stale or (e.generated_at or '') > (stale.generated_at or '') then
           stale = e
         end

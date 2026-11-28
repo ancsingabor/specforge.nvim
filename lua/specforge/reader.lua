@@ -75,7 +75,8 @@ local function sorted_keys(t)
 end
 
 local function file_signature(st)
-  return string.format('%d:%d.%d', st.size, st.mtime.sec, st.mtime.nsec or 0)
+  return string.format('%d:%d:%d.%d:%d.%d', st.ino or 0, st.size, st.mtime.sec, st.mtime.nsec or 0,
+    st.ctime.sec, st.ctime.nsec or 0)
 end
 
 --- Read a file as the buffer holds it: in the buffer's encoding, without a

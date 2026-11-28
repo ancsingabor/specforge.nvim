@@ -229,13 +229,17 @@ local function split_paragraph(segs, out)
     if ch == '.' or ch == '!' or ch == '?' then
       local j = after_closers(i + 1)
       local nxt = chars[j]
-      -- A lowercase word after the break means the sentence goes on: a
-      -- quoted label such as "Done." or an abbreviation such as "U.S.".
+      -- The sentence goes on when a lowercase word follows a quoted or
+      -- bracketed ending such as "Done." or an initialism such as "U.S.".
+      -- Elsewhere a lowercase word ("npm then …") still starts a sentence.
       local k = j
       while chars[k] and chars[k]:match('%s') do
         k = k + 1
       end
-      local continues = chars[k] ~= nil and chars[k]:match('%l') ~= nil
+      local lower_next = chars[k] ~= nil and chars[k]:match('%l') ~= nil
+      local closed = j > i + 1
+      local initialism = ch == '.' and table.concat(chars, '', math.max(start, i - 3), i):match('%f[%w]%u%.%u%.$') ~= nil
+      local continues = lower_next and (closed or initialism)
       if (nxt == nil or nxt:match('%s')) and j > start and not continues then
         if ch ~= '.' or not ends_with_abbreviation(table.concat(chars, '', start, i)) then
           emit(j - 1)
@@ -569,8 +573,9 @@ for canon, spellings in pairs({
   ['%'] = { '%', 'percent' }, ms = { 'ms', 'millisecond', 'milliseconds' },
   s = { 's', 'sec', 'secs', 'second', 'seconds' }, min = { 'min', 'mins', 'minute', 'minutes' },
   h = { 'h', 'hour', 'hours' }, day = { 'day', 'days' }, week = { 'week', 'weeks' },
-  b = { 'b', 'byte', 'bytes' }, kb = { 'kb' }, mb = { 'mb' }, gb = { 'gb' }, tb = { 'tb' }, kib = { 'kib' },
-  mib = { 'mib' }, gib = { 'gib' }, word = { 'word', 'words' }, character = { 'character', 'characters', 'chars' },
+  b = { 'b', 'byte', 'bytes' }, kb = { 'kb', 'kilobyte', 'kilobytes' }, mb = { 'mb', 'megabyte', 'megabytes' },
+  gb = { 'gb', 'gigabyte', 'gigabytes' }, tb = { 'tb', 'terabyte', 'terabytes' }, kib = { 'kib' }, mib = { 'mib' },
+  gib = { 'gib' }, word = { 'word', 'words' }, character = { 'character', 'characters', 'chars' },
   line = { 'line', 'lines' }, px = { 'px' }, entry = { 'entry', 'entries' }, file = { 'file', 'files' },
   item = { 'item', 'items' }, time = { 'time', 'times' }, request = { 'request', 'requests' },
   sentence = { 'sentence', 'sentences' },
