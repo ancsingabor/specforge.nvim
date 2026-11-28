@@ -1304,3 +1304,103 @@ I reran all the reviewer's probes against this tree:
 - p29 fails only C3 (the faithful merge is flagged, which is fail-safe, limitation 2).
 - p28 passes.
 - The other failures are the categories already classified.
+
+## Tenth independent review of T023 — 2026-11-28
+
+**Verdict: fail, narrowly.** C1 and C2 are closed, and the change cannot pass anything that was flagged before. The last sweep of the sequence comparison found one gap that applies to sentences opening with an ID (Q4/Q5). When that sentence also names a reference, the opening ID is credited every modal word in the sentence, including those in the reference's clause. A summary can therefore drop one of the opening requirement's clauses, keep its sequence intact with a modal word borrowed from the reference, and pass. When the reference is an ID outside the section, nothing checks the borrowed word at all. That contradicts the design rule that an unknown strength is never passed. A flag-only fix closes both cases. Everything else found is fail-safe or already in the limitations list. SC-003 and SC-006 stay with T024.
+
+The verifier is the same separate agent session as in the earlier reviews. It has no access to the implementer's reasoning and did not take the "Rework after the ninth review" record on trust. It did not run the real provider (`claude`), made no network model calls and changed no code or tests. This section is its only change. The "Approved by" line was left as it was.
+
+### Revision and runners
+
+The checks ran on macOS arm64 in a clean detached worktree (`git worktree add --detach … e7082f1`). `git status --porcelain=v1 --ignored` printed nothing before the runners, after the runners and after all probes.
+
+```text
+$ git rev-parse HEAD
+e7082f157773e7626b350aac44214196c559c475
+$ nvim --version | head -3
+NVIM v0.12.2
+Build type: Release
+LuaJIT 2.1.1780076327
+$ nvim --headless --clean -l tests/observer.lua
+29 passed, 0 failed                                   (exit 0)
+$ nvim --headless --clean -l tests/reader.lua
+43 passed, 0 failed                                   (exit 0)
+$ tests/offline.sh
+offline: network-deny profile active (probe connection failed as expected)
+29 passed, 0 failed
+43 passed, 0 failed                                   (exit 0)
+$ /usr/bin/curl -sS -m 5 -o /dev/null https://example.com && echo "control: network reachable"
+control: network reachable
+```
+
+### Probes rerun
+
+All probes p1–p29 were rerun:
+- **p29:** C1 (real FR-009) and C2 are now `modal_unverifiable`. C3, the faithful merge, is now flagged as kind (b), as limitation 2 says.
+- **p28:** the real FR-005 swap stays `modal_changed`.
+- **All others:** results match the ninth review, apart from expected by-design, kind (b) and meaning-level failures.
+- **p8 and p21:** p8 (offline restart) passes, and p21 still reports 0 exposed units.
+
+### C1, C2 and monotonicity
+
+**C1 and C2 — Closed.** Single-clause inversions next to an equal neighbour are now `modal_unverifiable`.
+
+**Nothing newly passes.** The previous check flagged a mismatch of the collapsed sequences. The new one flags any mismatch of the full sequences: `modal_changed` when the collapsed orders differ, `modal_unverifiable` when only the full sequences differ. Every previous mismatch is still a mismatch, so the change only adds flags.
+
+### Sweep of the sequence comparison (`p30_seq.lua`, real Functional Requirements section of this spec)
+
+**Fine:**
+- **Q0:** a summary that copies the section word for word has no modal problem.
+- **Q1:** a multi-modal requirement split into two sentences in source order passes.
+- **Q2:** the same requirement in the wrong order is `modal_changed`, which is kind (b) if the summary is faithful.
+- **Q6:** a group sentence that adds modal words to two multi-modal IDs' sequences is flagged.
+- **Q7:** an inversion that changes the collapsed order is `modal_changed`.
+
+**Residue already in limitation 3 (order-preserving rebinding):**
+- **Q3:** clauses rebound across two sentences while keeping the order MUST NOT, MUST, MUST NOT.
+- **Q8:** one MUST clause dropped and an unrelated MUST added.
+
+### Kind (a) finding
+
+**Q4/Q5 — An opening-ID sentence borrows a modal word from a reference's clause (FR-004, FR-006).** In a sentence that opens with an ID, the opening ID is credited all of the sentence's modal words ([fidelity.lua](../../lua/specforge/fidelity.lua#L200)). A reference's window is checked only against the reference's own strength, and only for IDs in the section ([fidelity.lua](../../lua/specforge/fidelity.lua#L209), [L231](../../lua/specforge/fidelity.lua#L231)).
+
+Reproduction: in a summary that copies the Functional Requirements section of this spec word for word, replace FR-005 (source sequence MUST NOT, MUST, MUST NOT) with one of these. Neither reports a modal problem:
+- **Q4:** `FR-005 The reader MUST NOT modify the source artifact, as FR-008 MUST record its source text, and results MUST NOT be offered as a replacement for the source.` FR-005's clause “MUST be labelled as derived” is gone. Its MUST is supplied by the FR-008 clause, and FR-008's strength (MUST, MUST NOT) contains every word in its window.
+- **Q5:** `FR-005 The reader MUST NOT modify the source artifact, as SC-004 MUST hold, and results MUST NOT be offered as a replacement for the source.` SC-004 is not in this section. The code marks the reference as contradicted, because it has no known strength, but that is never reported, since only section IDs are reported.
+
+Q5 breaks the design rule directly: a modal word next to an ID of unknown strength passes. Q4 is the same borrowing with a known reference. Neither pattern appears in the current real documents. A model can still write one, because the prompt allows cross-references in an opening-ID sentence.
+
+**Fail-safe fix:**
+1. Report `modal_unverifiable` for a referenced ID outside the section when a modal word sits in its window. Alternatively, mark the opening ID unverifiable in that case.
+2. For a multi-modal opening ID, when a reference's window holds modal words, compare only the opening ID's *set*. Report the sequence check as `modal_unverifiable`, because the borrowed and owned words cannot be told apart.
+
+Both changes only add flags.
+
+### Known limitations list
+
+Items 1–7 are accurate. Item 2 now correctly includes the faithful-merge flag (C3), and item 3's last bullet covers the Q3/Q8 residue. The list is not complete only for Q4/Q5, which should be fixed rather than recorded. If the maintainer prefers to record Q4 instead, it needs its own explicit wording: a clause of an opening-ID requirement dropped and masked by a modal word in a cross-reference's clause. Q5 should be fixed in any case.
+
+### Requirement coverage (tenth review)
+
+- **FR-001 — Covered.**
+- **FR-002 — Covered.**
+- **FR-003 — Covered.** Limitation 1 pending approval.
+- **FR-004 — Partial.** Q4/Q5.
+- **FR-005 — Covered.**
+- **FR-006 — Partial.** Q4/Q5. Everything else is kind (b) or meaning-level.
+- **FR-007 — Covered.**
+- **FR-008 — Covered.**
+- **FR-009 — Covered.**
+- **FR-010 — Covered.**
+- **FR-011 — Covered.**
+- **FR-012 — Covered.**
+
+Success criteria: SC-001 **Partial** (Q4/Q5; synthetic fixtures only). SC-002 **Covered**. SC-004 **Covered**. SC-005 **Covered**. SC-007 **Covered** for the headless part. SC-008 **Covered**. SC-003 and SC-006 are **not checked** (T024).
+
+### Missing evidence
+
+- A fix and regression cases for Q4 and Q5, then re-verification.
+- Maintainer approval of the list.
+- SC-003 and SC-006 (T024).
+- SC-001 with canned summaries of the real Feature 001 sections.
