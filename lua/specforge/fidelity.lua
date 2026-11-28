@@ -227,6 +227,13 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
         -- if another sentence states it correctly.
         for _, id in ipairs(ids) do
           unattributable[id] = true
+          if next(mods) then
+            if not src[id] or #collapse(src_seq[id]) > 1 then
+              -- Unknown strength, or several kinds of modal word whose
+              -- clause order cannot be checked in a combined sentence.
+              contradicted[id] = true
+            end
+          end
           for m in pairs(mods) do
             if src[id] and not src[id][m] then
               contradicted[id] = true

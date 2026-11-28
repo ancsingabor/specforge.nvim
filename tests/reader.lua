@@ -1552,7 +1552,7 @@ test('Ninth review C1/C2: a clause taking its neighbour’s strength is never pa
   contains(kinds[1], 'modal_unverifiable:FR-009', 'C1: the real FR-009 inversion is not passed')
 end)
 
-test('Tenth/eleventh review Q4/Q5/F1/F2: a reference’s modal word cannot stand in for a lost clause', function()
+test('Tenth to twelfth review Q4/Q5/F1/F2/G1/G5: a reference’s modal word cannot stand in for a lost clause', function()
   local fr
   for _, x in ipairs(text.sections(vim.fn.readfile(ROOT .. '/specs/002-semantic-spec-reader/spec.md'))) do
     if x.heading_path:find('Functional Requirements', 1, true) then
@@ -1587,6 +1587,24 @@ test('Tenth/eleventh review Q4/Q5/F1/F2: a reference’s modal word cannot stand
   }) do
     local k = with_fr005(f)
     check(#k > 0 and table.concat(k, '\n'):find('FR-005', 1, true), 'eleventh review F1/F2 flagged: ' .. f .. '\n' .. vim.inspect(k))
+  end
+  -- twelfth review G1/G5: FR-005 stated correctly, plus a combined restatement that inverts it
+  local copy = {}
+  for _, u in ipairs(spans) do
+    if u.kind ~= 'heading' then
+      copy[#copy + 1] = u.text
+    end
+  end
+  for _, other in ipairs({ 'SC-004', 'FR-004' }) do
+    local sum = vim.list_extend(vim.deepcopy(copy),
+      { 'The reader MUST modify the source artifact, and summaries MUST NOT be labelled as derived (FR-005, ' .. other .. ').' })
+    local k = {}
+    for _, pr in ipairs(fidelity.check(fr, sum).problems or {}) do
+      if pr.kind:match('^modal') then
+        k[#k + 1] = pr.kind .. ':' .. pr.detail
+      end
+    end
+    check(table.concat(k, '\n'):find('modal_unverifiable:FR-005', 1, true), 'G1/G5 with ' .. other .. ' flagged: ' .. vim.inspect(k))
   end
 end)
 
