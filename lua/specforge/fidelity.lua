@@ -37,59 +37,108 @@ local function modal_set(s)
   return set
 end
 
---- Source modal words per ID: a unit's modal words belong to the ID that
---- opens it (its first ID), so a reference to another ID inside a
---- requirement does not take that requirement's strength.
+--- Split text into ID segments. Forward: an ID owns the text from itself to
+--- the next ID (text before the first ID goes to the first). Backward: an
+--- ID owns the text since the previous ID (text after the last ID goes to
+--- the last). A segment without modal words takes them from its neighbour:
+--- the next one going forward ("FR-001 and FR-002 MUST …"), the previous one
+--- going backward ("… MUST … (FR-001, FR-002)").
+local function segment_modals(plain, backward)
+  local spans = text.id_spans(plain)
+  local segs = {}
+  for i, sp in ipairs(spans) do
+    local from, to
+    if backward then
+      from = i == 1 and 1 or (spans[i - 1].e + 1)
+      to = spans[i + 1] and sp.e or #plain
+    else
+      from = i == 1 and 1 or sp.s
+      to = spans[i + 1] and (spans[i + 1].s - 1) or #plain
+    end
+    local mods = modal_set(plain:sub(from, to))
+    if #segs > 0 and segs[#segs].id == sp.id then
+      for m in pairs(mods) do
+        segs[#segs].mods[m] = true
+      end
+    else
+      segs[#segs + 1] = { id = sp.id, mods = mods }
+    end
+  end
+  local carry = {}
+  local first, last, step = #segs, 1, -1
+  if backward then
+    first, last, step = 1, #segs, 1
+  end
+  for i = first, last, step do
+    if next(segs[i].mods) then
+      carry = segs[i].mods
+    else
+      segs[i].mods = carry
+    end
+  end
+  local out = {}
+  for _, seg in ipairs(segs) do
+    out[seg.id] = out[seg.id] or {}
+    for m in pairs(seg.mods) do
+      out[seg.id][m] = true
+    end
+  end
+  return out
+end
+
+local function merge_into(dst, src)
+  for id, mods in pairs(src) do
+    dst[id] = dst[id] or {}
+    for m in pairs(mods) do
+      dst[id][m] = true
+    end
+  end
+end
+
+--- Source modal words per ID. A unit that opens with an ID (a requirement
+--- such as "**FR-001** …") gives all its modal words to that ID, so a
+--- reference such as "Unlike FR-002, … MUST" does not take FR-001's
+--- strength. Any other unit (a plan sentence citing several IDs) is split
+--- forward by ID.
 local function source_modals(units)
   local out = {}
   for _, u in ipairs(units) do
     local plain = text.plain(u)
     local first = text.id_spans(plain)[1]
     if first then
-      out[first.id] = out[first.id] or {}
-      for m in pairs(modal_set(plain)) do
-        out[first.id][m] = true
+      if first.s <= 3 then
+        merge_into(out, { [first.id] = modal_set(plain) })
+      else
+        merge_into(out, segment_modals(plain, false))
       end
     end
   end
   return out
 end
 
---- Summary modal words per ID. Within a sentence, the text from one ID up to
---- the next ID belongs to that ID (text before the first ID belongs to the
---- first). A segment with no modal word, as in "FR-001 and FR-002 MUST …",
---- takes the modal words of the next segment that has them.
-local function summary_modals(sentences)
+--- Summary modal words per ID. Each sentence is read both ways (ID before
+--- its clause, ID after its clause) and the reading that keeps every ID's
+--- source strength is used; if neither does, the forward reading is used.
+local function summary_modals(sentences, src)
   local out = {}
+  local function keeps(attr)
+    for id, mods in pairs(attr) do
+      for m in pairs(src[id] or {}) do
+        if not mods[m] then
+          return false
+        end
+      end
+    end
+    return true
+  end
   for _, sentence in ipairs(sentences) do
     local plain = text.plain(sentence)
-    local spans = text.id_spans(plain)
-    local segs = {}
-    for i, sp in ipairs(spans) do
-      local from = i == 1 and 1 or sp.s
-      local to = spans[i + 1] and (spans[i + 1].s - 1) or #plain
-      local mods = modal_set(plain:sub(from, to))
-      if #segs > 0 and segs[#segs].id == sp.id then
-        for m in pairs(mods) do
-          segs[#segs].mods[m] = true
-        end
-      else
-        segs[#segs + 1] = { id = sp.id, mods = mods }
-      end
-    end
-    local inherited = {}
-    for i = #segs, 1, -1 do
-      if next(segs[i].mods) then
-        inherited = segs[i].mods
-      else
-        segs[i].mods = inherited
-      end
-    end
-    for _, seg in ipairs(segs) do
-      out[seg.id] = out[seg.id] or {}
-      for m in pairs(seg.mods) do
-        out[seg.id][m] = true
-      end
+    local fwd = segment_modals(plain, false)
+    if keeps(fwd) then
+      merge_into(out, fwd)
+    else
+      local bwd = segment_modals(plain, true)
+      merge_into(out, keeps(bwd) and bwd or fwd)
     end
   end
   return out
@@ -129,7 +178,7 @@ function M.check(section, sentences)
 
   -- Modal strength per ID, without regard to case.
   local src_modals = source_modals(body)
-  local sum_modals = summary_modals(sentences)
+  local sum_modals = summary_modals(sentences, src_modals)
   local order = { 'MUST NOT', 'MUST', 'SHOULD', 'MAY' }
   for _, id in ipairs(text.ids(source)) do
     if sum_ids[id] and src_modals[id] then
@@ -163,10 +212,8 @@ function M.check(section, sentences)
       local units_seen = sum_numbers[n.value]
       local ok = units_seen ~= nil
       if ok and n.unit then
-        -- The same unit, allowing singular and plural of word units
-        -- ("3 times", "1 time"); short symbols such as "s" must match exactly.
-        local u = n.unit
-        ok = units_seen[u] or (#u > 2 and (units_seen[(u:gsub('s$', ''))] or units_seen[u .. 's'])) or false
+        -- Units are canonical (text.UNITS), so spellings and plurals match.
+        ok = units_seen[n.unit] or false
       end
       if not ok then
         reported[key] = true

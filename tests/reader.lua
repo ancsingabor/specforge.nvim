@@ -520,7 +520,7 @@ test('text: extractors for IDs, modal words, numbers, protected text, uncertaint
   for _, n in ipairs(nums) do
     flat[#flat + 1] = n.value .. (n.unit and (' ' .. n.unit) or '')
   end
-  eq(flat, { '5 s', '90000 ms', '3 times', '50 %', '1.5 gb' }, 'numbers with units, IDs excluded')
+  eq(flat, { '5 s', '90000 ms', '3 time', '50 %', '1.5 gb' }, 'numbers with units, IDs excluded')
   eq(text.protected('Run `nvim -l x` then see “Sync Status” and "Open" in lua/specforge/text.lua.'),
     { 'nvim -l x', 'Sync Status', 'Open', 'lua/specforge/text.lua' }, 'protected text')
   eq(text.uncertainty('NEEDS CLARIFICATION: unspecified, TBD, an open question.'),
@@ -1194,6 +1194,72 @@ test('Review: closing quotes after punctuation, escape sequences and bidi contro
   check(shown.reader_skipped and reader.view(b) == nil, 'no reader keys over a buffer open for editing')
   eq(vim.api.nvim_buf_get_lines(b, 0, 1, false)[1], '# Edited title', 'unsaved edit kept')
   check(vim.tbl_isempty(vim.fn.maparg('gs', 'n', false, true)) or vim.fn.maparg('gs', 'n', false, true).buffer ~= 1, 'user mappings not overridden')
+end)
+
+test('Re-review D2: near-identical and heavily rewritten sentences never borrow another sentence’s result', function()
+  local function scenario(first, second, rewritten, word_in_second)
+    local spec = '# Spec\n\n## Notes\n\n' .. first .. ' ' .. second .. ' This paragraph has more words so it is a real section of text.\n'
+    local p = make_project(fixture_dir('d2'), { ['001-a'] = { ['spec.md'] = spec } })
+    local rel = 'specs/001-a/spec.md'
+    local buf = open_source(p, rel)
+    fake('reply', explanation('régi', 'régi'), 'EXPLAIN')
+    explain_word(buf, 'ledger', 1)
+    write(p .. '/' .. rel, (spec:gsub(vim.pesc(first), rewritten)))
+    buf = reopen(p, rel)
+    vim.fn.delete(LOG)
+    fake('reply', explanation('új', 'új'), 'EXPLAIN')
+    local view = explain_word(buf, word_in_second)
+    lacks(tip_text(view), 'outdated', 'unchanged sentence: ' .. second)
+    contains(tip_text(view), 'új', 'fresh explanation for: ' .. second)
+    eq(#requests(), 1, 'request for the unexplained sentence')
+    explain_word(buf, 'ledger', 1)
+    contains(tip_text(view), 'outdated: sentence changed', 'edited sentence still gets its outdated result')
+    contains(tip_text(view), 'régi', 'with its own text')
+  end
+  scenario('The team keeps a ledger.', 'The team keeps a ledger book.', 'The team keeps a paper ledger.', 'ledger book')
+  scenario('The team keeps a ledger.', 'The team keeps a journal of ledger changes.', 'Accounts are tracked in a ledger by staff.', 'ledger changes')
+end)
+
+test('Re-review N1: a non-UTF-8 file is not reported as changed and is not garbled', function()
+  local p = make_project(fixture_dir('latin1'), {})
+  local rel = 'specs/001-l/spec.md'
+  write(p .. '/' .. rel, '# Spec\n\n## Caf\233\n\nThe caf\233 sells coffee to every developer who works late on the widget service.\n')
+  local saved = vim.o.fileencodings
+  vim.o.fileencodings = 'ucs-bom,utf-8,latin1'
+  local buf = open_source(p, rel)
+  vim.o.fileencodings = saved
+  eq(vim.bo[buf].fileencoding, 'latin1', 'loaded as latin1')
+  local before = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  fake('reply', explanation('kávézó', 'kávézó'), 'EXPLAIN')
+  local view = explain_word(buf, 'sells')
+  lacks(tip_text(view), 'changed on disk', 'no false change')
+  contains(tip_text(view), 'kávézó', 'explained')
+  eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), before, 'buffer text unchanged')
+  contains(before[3], 'Café', 'text shown decoded')
+end)
+
+test('Re-review N2/N3: IDs after their clause, plan references, quoted labels ending in a period, unit spellings', function()
+  local function sec(md)
+    for _, s in ipairs(text.sections(vim.split(md, '\n', { plain = true }))) do
+      if s.heading_path:find('Req', 1, true) then
+        return s
+      end
+    end
+  end
+  local s1 = sec('# Req\n\n- **FR-001** The service MUST encrypt every stored record with the configured key before writing it out.\n- **FR-002** The service MUST encrypt every archive file with the same key before it moves to cold storage.\n- **FR-003** The service MAY compress a stored record before writing when the operator enables compression.\n')
+  eq(fidelity.check(s1, { 'Records and archives MUST be encrypted (FR-001, FR-002).', 'Records MAY be compressed (FR-003).' }).status, 'faithful', 'IDs after the clause')
+  eq(fidelity.check(s1, { 'Records and archives MUST be encrypted (FR-001, FR-002), and records MAY be compressed (FR-003).' }).status, 'faithful', 'two clauses with trailing IDs')
+  eq(fidelity.check(s1, { 'Records and archives MAY be encrypted (FR-001, FR-002), and records MUST be compressed (FR-003).' }).status, 'problems', 'swapped strengths with trailing IDs are flagged')
+  eq(fidelity.check(s1, { 'FR-001 MAY encrypt, FR-002 MUST encrypt archives and FR-003 MUST compress.' }).status, 'problems', 'swap with leading IDs still flagged')
+  local s2 = sec('# Req\n\nPer FR-002 the worker MUST ask the owner before deleting anything remotely, while FR-005 MAY batch uploads to reduce the number of requests sent.\n')
+  eq(fidelity.check(s2, { 'FR-002: the worker MUST ask first; FR-005 MAY batch uploads.' }).status, 'faithful', 'plan-style unit split by ID')
+  local s3 = sec('# Req\n\n- **FR-001** The status bar MUST show "Done." until the next export starts, and keep it visible for the operator.\n')
+  eq(text.split_sentences('The status bar MUST show "Done." until the next export.'), { 'The status bar MUST show "Done." until the next export.' }, 'quoted label ending in a period')
+  eq(fidelity.check(s3, { 'FR-001: the status bar MUST show "Done." until the next export.' }).status, 'faithful', 'one sentence with a quoted label')
+  eq(text.split_sentences('The U.S. office runs it. Then stop.'), { 'The U.S. office runs it.', 'Then stop.' }, 'U.S. no longer splits')
+  local s4 = sec('# Req\n\n- **FR-001** The exporter MUST finish each report within 5 s and retry 1 time before it reports the failure to the operator.\n')
+  eq(fidelity.check(s4, { 'FR-001: reports MUST finish within 5 seconds, retrying 1 time.' }).status, 'faithful', 'unit spellings match')
+  eq(fidelity.check(s4, { 'FR-001: reports MUST finish within 5 min, retrying 1 time.' }).status, 'problems', 'different unit still flagged')
 end)
 
 ---------------------------------------------------------------------------

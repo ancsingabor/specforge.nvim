@@ -68,10 +68,52 @@ local function buf_lines(buf)
   return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 end
 
+local function sorted_keys(t)
+  local k = vim.tbl_keys(t)
+  table.sort(k)
+  return k
+end
+
+local function file_signature(st)
+  return string.format('%d:%d.%d', st.size, st.mtime.sec, st.mtime.nsec or 0)
+end
+
+--- Read a file as the buffer holds it: in the buffer's encoding, without a
+--- byte-order mark or carriage returns of its file format.
+local function read_as_buffer(buf, path)
+  local ok, lines = pcall(vim.fn.readfile, path, 'b')
+  if not ok then
+    return nil
+  end
+  if lines[#lines] == '' then
+    lines[#lines] = nil
+  end
+  if lines[1] then
+    lines[1] = lines[1]:gsub('^\239\187\191', '')
+  end
+  if vim.bo[buf].fileformat == 'dos' then
+    for i, l in ipairs(lines) do
+      lines[i] = l:gsub('\r$', '')
+    end
+  end
+  local fenc = vim.bo[buf].fileencoding
+  if fenc ~= '' and fenc ~= 'utf-8' and fenc ~= 'utf8' then
+    for i, l in ipairs(lines) do
+      local conv = vim.iconv(l, fenc, 'utf-8')
+      if conv == nil or conv == '' and l ~= '' then
+        return nil
+      end
+      lines[i] = conv
+    end
+  end
+  return lines
+end
+
 --- Bring an unmodified loaded buffer up to date with its file, so outdated
 --- detection and jumps follow the file on disk even when it changed while
 --- the editor kept focus (FR-008). A buffer with unsaved edits is left
---- alone. Returns true when the buffer text changed.
+--- alone. The file is compared in the buffer's own encoding and only when
+--- its size or modification time changed. Returns true when the text changed.
 function M.sync_buffer(buf, path)
   if not (vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf)) or vim.bo[buf].modified then
     return false
@@ -80,10 +122,15 @@ function M.sync_buffer(buf, path)
   if not st or st.type ~= 'file' then
     return false
   end
-  local ok, lines = pcall(vim.fn.readfile, path)
-  if not ok then
+  local sig = file_signature(st)
+  if vim.b[buf].specforge_file_sig == sig then
     return false
   end
+  local lines = read_as_buffer(buf, path)
+  if not lines then
+    return false
+  end
+  vim.b[buf].specforge_file_sig = sig
   if vim.deep_equal(lines, buf_lines(buf)) then
     return false
   end
@@ -403,7 +450,8 @@ function M.explain_ctx(view, ctx, opts)
     end
     local new = {
       heading_path = ctx.heading_path, occurrence = ctx.occurrence, origin = ctx.origin, selection = ctx.selection,
-      sentence = ctx.sentence, sentence_hash = ctx.sentence_hash, language = code, meaning = res.meaning,
+      sentence = ctx.sentence, sentence_hash = ctx.sentence_hash, section_units = ctx.current and sorted_keys(ctx.current) or nil,
+      language = code, meaning = res.meaning,
       equivalent = res.equivalent, undetermined = res.undetermined, generated_at = store.now(),
     }
     local saved, serr = art:put_explanation(new, entry and entry.sentence_hash or nil)

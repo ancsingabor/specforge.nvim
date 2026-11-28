@@ -229,7 +229,14 @@ local function split_paragraph(segs, out)
     if ch == '.' or ch == '!' or ch == '?' then
       local j = after_closers(i + 1)
       local nxt = chars[j]
-      if (nxt == nil or nxt:match('%s')) and j > start then
+      -- A lowercase word after the break means the sentence goes on: a
+      -- quoted label such as "Done." or an abbreviation such as "U.S.".
+      local k = j
+      while chars[k] and chars[k]:match('%s') do
+        k = k + 1
+      end
+      local continues = chars[k] ~= nil and chars[k]:match('%l') ~= nil
+      if (nxt == nil or nxt:match('%s')) and j > start and not continues then
         if ch ~= '.' or not ends_with_abbreviation(table.concat(chars, '', start, i)) then
           emit(j - 1)
           i = j - 1
@@ -556,12 +563,21 @@ function M.word_count(text)
   return n
 end
 
+-- Unit spellings and their canonical form, so "5 s" and "5 seconds" match.
 M.UNITS = {}
-for _, u in ipairs({ '%', 'ms', 's', 'sec', 'secs', 'second', 'seconds', 'min', 'mins', 'minute', 'minutes', 'h',
-  'hour', 'hours', 'day', 'days', 'week', 'weeks', 'b', 'kb', 'mb', 'gb', 'tb', 'kib', 'mib', 'gib', 'byte', 'bytes',
-  'word', 'words', 'character', 'characters', 'chars', 'line', 'lines', 'px', 'entries', 'files', 'items',
-  'percent', 'times', 'requests', 'sentences' }) do
-  M.UNITS[u] = true
+for canon, spellings in pairs({
+  ['%'] = { '%', 'percent' }, ms = { 'ms', 'millisecond', 'milliseconds' },
+  s = { 's', 'sec', 'secs', 'second', 'seconds' }, min = { 'min', 'mins', 'minute', 'minutes' },
+  h = { 'h', 'hour', 'hours' }, day = { 'day', 'days' }, week = { 'week', 'weeks' },
+  b = { 'b', 'byte', 'bytes' }, kb = { 'kb' }, mb = { 'mb' }, gb = { 'gb' }, tb = { 'tb' }, kib = { 'kib' },
+  mib = { 'mib' }, gib = { 'gib' }, word = { 'word', 'words' }, character = { 'character', 'characters', 'chars' },
+  line = { 'line', 'lines' }, px = { 'px' }, entry = { 'entry', 'entries' }, file = { 'file', 'files' },
+  item = { 'item', 'items' }, time = { 'time', 'times' }, request = { 'request', 'requests' },
+  sentence = { 'sentence', 'sentences' },
+}) do
+  for _, u in ipairs(spellings) do
+    M.UNITS[u] = canon
+  end
 end
 
 --- Numbers with optional units: list of {value, unit|nil}. Ordered list
@@ -580,11 +596,11 @@ function M.numbers(text)
     local unit
     local attached = s:match('^(%a+)%f[%A]', b + 1) or s:match('^%%', b + 1)
     if attached and M.UNITS[attached:lower()] then
-      unit = attached:lower()
+      unit = M.UNITS[attached:lower()]
     else
       local word = s:match('^%s+(%a+)%f[%A]', b + 1)
       if word and M.UNITS[word:lower()] then
-        unit = word:lower()
+        unit = M.UNITS[word:lower()]
       end
     end
     if not s:match('^%a', b + 1) or unit then

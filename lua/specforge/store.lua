@@ -247,9 +247,18 @@ M._similarity = similarity
 --- section to its text; the most similar sentence wins (ties go to the
 --- sentence being looked up).
 local function became(e, sentence_hash, current)
+  -- Sentences that existed unchanged when the entry was saved cannot be the
+  -- sentence it was made for (entries saved with a section snapshot).
+  local before = {}
+  for _, h in ipairs(type(e.section_units) == 'table' and e.section_units or {}) do
+    before[h] = true
+  end
+  if before[sentence_hash] then
+    return false
+  end
   local best, best_score = nil, -1
   for h, t in pairs(current) do
-    if type(t) == 'string' then
+    if type(t) == 'string' and not before[h] then
       local score = similarity(e.sentence or '', t)
       if score > best_score or (score == best_score and h == sentence_hash) then
         best, best_score = h, score
