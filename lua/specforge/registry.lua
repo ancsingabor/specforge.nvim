@@ -110,6 +110,8 @@ local function ensure_dir(dir)
   end
   return true
 end
+M.ensure_dir = ensure_dir
+M.read_all = read_all
 
 --- Register a canonical checkout. Idempotent. Returns true or nil, error.
 function M.add(path)
