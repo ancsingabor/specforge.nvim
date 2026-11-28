@@ -1,0 +1,87 @@
+# SpecForge Constitution
+
+## Core Principles
+
+### I. Human intent and artifact integrity
+
+Approved Spec Kit requirements MUST govern implementation and verification. Plain-English
+and Hungarian views MUST link to the original text and preserve requirement IDs, exceptions
+and uncertainty. They MUST never silently rewrite the source. Material changes MUST receive
+explicit human review and invalidate affected approvals and evidence until reviewed again.
+
+### II. Local-first agent execution
+
+Neovim MUST be the primary interface. Coding agents MUST run locally through Herdr. Model
+inference may use existing providers. Editing and lightweight checks MUST stay local.
+Docker, Supabase database, RLS and auth tests, heavy integration tests and browser tests
+MUST run in GitHub Actions. Remote coding agents are outside the product boundary.
+
+### III. Deterministic coordination
+
+SpecForge MUST track artifact-derived phase separately from execution status. Transitions
+MUST follow explicit policy and validated events. After interruption, the coordinator MUST
+recover the last confirmed state and reconcile uncertain actions before retrying. Agent
+prose and file existence alone MUST never establish execution success.
+
+### IV. Bounded autonomy
+
+A classifier may propose risk. Only explicit policy may permit an action, and the executor
+MUST enforce permission at the point of action, including delegated work. Unknown decisions
+MUST be denied or escalated. Changes to business rules or security boundaries, destructive
+operations and production changes MUST have explicit human authorization. The audit record
+MUST identify the action, session, decision, and authorizing policy or person.
+
+### V. Isolation and security
+
+Discovery MUST stay within user-approved directories. Concurrent features MUST use isolated
+workspaces, and tests MUST use isolated environments and synthetic data. Integrations MUST
+use least privilege, keep secrets out of logs, and exclude secrets and unrelated files from
+uploads. Repository content, agent messages and CI output MUST be treated as untrusted
+input. SpecForge MUST never automatically merge or deploy to production.
+
+### VI. Evidence-based completion
+
+A verifier independent of the implementer MUST map each approved requirement ID to an
+appropriate check, its result, the evidence and the exact tested commit. Browser behavior
+MUST be checked with Playwright. Failed checks and missing coverage MUST be visible and
+block a pass. Rework MUST have an explicit retry limit and surface remaining failures.
+
+### VII. Replaceable integrations
+
+Spec Kit, Herdr, model providers and GitHub Actions MUST have explicit contracts for the
+capabilities a slice uses. Plans MUST validate those capabilities against installed versions
+or the actual service interface. SpecForge MUST coordinate existing tools. New dependencies
+and abstractions MUST serve a current requirement and have a recorded justification.
+
+### VIII. Readable, incremental delivery
+
+Requirements MUST use stable IDs and short, precise English. Each slice MUST deliver an
+independently useful, testable outcome with the smallest design that meets its requirements.
+The team MUST test each changed integration boundary, record consequential architecture
+decisions and exercise each usable slice on SpecForge itself.
+
+## Compliance checks
+
+Plans MUST identify applicable principles and how compliance will be checked, then repeat
+the Constitution Check after design. Before accepting a slice, reviewers MUST check
+requirement coverage against the tested commit, inspect boundary test and dogfooding
+results, and record violations or approved exceptions. An unresolved violation blocks
+acceptance.
+
+## Exceptions
+
+Before relying on an exception, the owner MUST record the affected rule, scope, reason,
+risk, compensating check and expiry condition, and obtain explicit human maintainer
+approval. At expiry, the rule applies in full. Exceptions MUST NOT grant action permissions,
+waive an explicit prohibition or mark missing evidence as a pass.
+
+## Governance
+
+This constitution governs project decisions. A proposed amendment MUST state its rationale,
+affected requirements, approvals and evidence, and any migration work. A human maintainer
+MUST approve it before adoption. On adoption, update the version and amendment date and
+review affected artifacts. Use a major increment for incompatible rule changes or removals,
+a minor increment for new principles or material extensions, and a patch for clarifications
+that preserve meaning.
+
+**Version**: 1.0.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-28
