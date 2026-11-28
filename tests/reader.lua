@@ -1422,7 +1422,7 @@ test('SC-001 guard: word-for-word summaries of every real Feature 001/002 sectio
   eq(problems, {}, 'no false alarms on real documents')
 end)
 
-test('Fifth/sixth review A1/A2/Y1: ungrouped IDs of one strength and modal words around references', function()
+test('Fifth to seventh review A1/A2/Y1/N3-N5: ungrouped IDs of one strength and modal words around references', function()
   local sec
   for _, x in ipairs(text.sections(vim.split('# Req\n\n- **FR-001** The service MUST encrypt every stored record with the configured key.\n- **FR-002** The service MAY compress stored records when compression is enabled.\n- **FR-003** The service MUST NOT delete a stored record unless the owner confirms.\n- **FR-004** The service MUST log every write to the audit log for the operators.\n', '\n', { plain = true }))) do
     if x.heading_path == 'Req' then
@@ -1452,6 +1452,18 @@ test('Fifth/sixth review A1/A2/Y1: ungrouped IDs of one strength and modal words
   eq(fidelity.check(sec, y1).status, 'problems', 'Y1 lowercase')
   eq(fidelity.check(sec, vim.list_extend({ 'FR-001: records MUST be encrypted.', 'FR-004: writes MUST be logged.' }, rest)).status,
     'faithful', 'one requirement per sentence still passes')
+  local four = vim.list_extend({ 'FR-001: records MUST be encrypted.', 'FR-004: writes MUST be logged.' }, rest)
+  for _, extra in ipairs({
+    'Records MUST be compressed per FR-002 and encrypted per FR-001.',
+    'Records MUST be encrypted and compressed (FR-001, FR-002).',
+    'Deletion MAY happen (FR-003) while encryption MUST happen (FR-001).',
+    'Records MUST be encrypted per FR-001 and MAY be logged per FR-004.',
+  }) do
+    local r = fidelity.check(sec, vim.list_extend(vim.deepcopy(four), { extra }))
+    eq(r.problems and r.problems[1].kind, 'modal_unverifiable', 'seventh review N3-N5: ' .. extra)
+  end
+  eq(fidelity.check(sec, vim.list_extend({ 'Writes MUST be encrypted and logged (FR-001, FR-004).' }, vim.deepcopy(rest))).status,
+    'faithful', 'a group of one strength stays faithful')
 end)
 
 ---------------------------------------------------------------------------

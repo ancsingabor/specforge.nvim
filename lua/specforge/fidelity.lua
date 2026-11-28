@@ -183,8 +183,17 @@ local function check_modals(body, sentences, source_ids, sum_ids, add)
           end
         end
       else
+        -- IDs of different strength, or not in one group, in a sentence
+        -- that does not open with an ID: nothing can be attributed, and a
+        -- modal word outside an ID's strength makes that ID unverifiable even
+        -- if another sentence states it correctly.
         for _, id in ipairs(ids) do
           unattributable[id] = true
+          for m in pairs(mods) do
+            if src[id] and not src[id][m] then
+              contradicted[id] = true
+            end
+          end
         end
       end
     end
