@@ -44,8 +44,27 @@ input. SpecForge MUST never automatically merge or deploy to production.
 
 A verifier independent of the implementer MUST map each approved requirement ID to an
 appropriate check, its result, the evidence and the exact tested commit. Browser behavior
-MUST be checked with Playwright. Failed checks and missing coverage MUST be visible and
-block a pass. Rework MUST have an explicit retry limit and surface remaining failures.
+MUST be checked with Playwright. Failed checks and missing coverage MUST be visible.
+
+Each slice gets at most two independent reviews:
+
+1. **Review 1 (full).** The verifier checks every requirement and success criterion and
+   may write new probes. Each finding MUST be classified as a **blocker** (a MUST
+   requirement violated on realistic input, data loss or corruption, or a security or
+   privacy breach), a **limitation** (an edge case, contrived input or heuristic gap) or a
+   **note**.
+2. **Review 2 (confirmation only).** The verifier checks that each Review 1 blocker is
+   fixed and has a regression test, and that all suites pass. It MUST NOT explore for new
+   findings; it reports a new problem only when a fix directly caused it.
+3. **Decision.** After Review 2, the maintainer accepts the slice, with any limitations
+   recorded, or rejects it. There is no third review. Further work becomes a new slice or
+   a follow-up task.
+
+Only blockers block a pass. Limitations and notes MUST be recorded in the slice's
+verification record and approved by the maintainer. A component that is inherently
+incomplete (fidelity checks, natural-language parsing, prompt behaviour) MUST be marked
+best-effort in the spec, with its expected limitations stated at specification time, and
+is reviewed only against that stated scope.
 
 ### VII. Replaceable integrations
 
@@ -85,4 +104,4 @@ review affected artifacts. Use a major increment for incompatible rule changes o
 a minor increment for new principles or material extensions, and a patch for clarifications
 that preserve meaning.
 
-**Version**: 1.0.1 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-28
+**Version**: 1.1.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-29
