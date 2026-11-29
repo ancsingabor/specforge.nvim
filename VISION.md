@@ -11,7 +11,7 @@ A developer managing several Git repositories and local coding agents, primarily
 2. Show projects and features, their Spec Kit phases, execution status, blockers and pending decisions in one Neovim workspace.
 3. Run and interact with local coding agents through Herdr. Support multiple projects and isolated feature workspaces. Keep agent execution local; model inference may use existing providers.
 4. Provide a shared inbox for clarification, approvals and other blocked agent requests. Route answers to the correct session.
-5. Present original specifications alongside concise plain-English and Hungarian views. Explain selected terms in context through hover or keyboard actions. Preserve requirement IDs, source references, exceptions and uncertainty. Never silently rewrite the source.
+5. Keep the original English specification as the text the developer reads. On request, show a concise plain-English summary of a section and explain a selected word or phrase in its context, in a configurable helper language (Hungarian by default). Collect looked-up words into a vocabulary list for learning. Preserve requirement IDs, source references, exceptions and uncertainty. Never silently rewrite the source.
 6. Enable structured agent-to-agent delegation and results. A classifier proposes risk categories; explicit policy determines whether an action may proceed. Escalate uncertain or consequential decisions to the user.
 7. Offload Docker, Supabase database/RLS/auth tests, heavy integration tests and browser tests to GitHub Actions. Keep agents, source editing and lightweight checks local. Return run status, logs and evidence to the relevant feature and agent.
 8. Independently verify implementation against approved requirements. Use Playwright for browser behavior and appropriate other tests for non-browser requirements. Link evidence to requirement IDs and tested commit. Report missing coverage and failures; support bounded rework.
@@ -23,7 +23,7 @@ Herdr is the local agent runtime, SpecForge coordinates workflows, and GitHub Ac
 
 ## Delivery sequence
 - 001: Project Discovery & Workflow Observer — read-only Neovim dashboard.
-- 002: Semantic Specification Reader — source-linked plain language, Hungarian translation and glossary.
+- 002: Semantic Specification Reader — source-linked section summaries, in-context word explanations and a vocabulary list.
 - 003: Local Agent Orchestration — Herdr integration, lifecycle and messaging.
 - 004: Human Inbox & Decision Engine — questions, policy, classifier and audit trail.
 - 005: Remote Test Execution — GitHub Actions and evidence retrieval.

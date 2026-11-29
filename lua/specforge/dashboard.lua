@@ -2,10 +2,11 @@
 -- lifecycle. Observations live in memory for the editor session.
 local observer = require('specforge.observer')
 local registry = require('specforge.registry')
+local reader = require('specforge.reader')
 
 local M = {}
 
-local HINTS = '[j/k] move  [Enter] expand/open  [a] add  [d] discover  [r] refresh  [x] remove  [q] close'
+local HINTS = '[j/k] move  [Enter] expand/open  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [q] close'
 local MAX_MESSAGES = 40
 
 local S = {
@@ -366,10 +367,10 @@ end
 -- Source opening (T012)
 ---------------------------------------------------------------------------
 
-local function target_window()
-  local dash = vim.fn.bufwinid(S.buf)
+local function target_window(keep)
+  local dash = S.buf and vim.fn.bufwinid(S.buf) or -1
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    if win ~= dash and vim.api.nvim_win_get_config(win).relative == '' then
+    if win ~= dash and win ~= keep and vim.api.nvim_win_get_config(win).relative == '' and not vim.w[win].specforge_aux then
       return win
     end
   end
@@ -377,8 +378,14 @@ local function target_window()
 end
 
 --- Show a literal path read-only without autocommands, modelines or swap.
---- An already loaded buffer (possibly modified) is shown untouched.
-function M._show_readonly(path)
+--- An already loaded buffer with unsaved edits is shown untouched; an
+--- unmodified one is brought up to date with the file first.
+--- opts: project (canonical) and rel attach the reader to a feature's spec
+--- or plan, but only in this read-only view (never over a buffer open for
+--- editing); line moves the cursor; from_win is a window to keep (for
+--- opening from another view).
+function M._show_readonly(path, opts)
+  opts = opts or {}
   -- Save and restore *global* values only. vim.o would read the current
   -- (dashboard) buffer's local modeline and write it back as the global.
   local G = { scope = 'global' }
@@ -397,16 +404,36 @@ function M._show_readonly(path)
       vim.fn.bufload(buf)
       vim.bo[buf].readonly = true
       vim.bo[buf].modifiable = false
+    else
+      reader.sync_buffer(buf, path)
     end
     vim.bo[buf].buflisted = true
-    local win = target_window()
+    local keep = opts.from_win
+    local win = target_window(keep)
     if win then
       vim.api.nvim_win_set_buf(win, buf)
     else
-      win = vim.api.nvim_open_win(buf, false, { split = 'right', win = vim.fn.bufwinid(S.buf) })
+      local anchor = keep or (S.buf and vim.fn.bufwinid(S.buf)) or -1
+      if anchor == -1 then
+        anchor = vim.api.nvim_get_current_win()
+      end
+      win = vim.api.nvim_open_win(buf, false, { split = 'right', win = anchor })
     end
     vim.api.nvim_set_current_win(win)
-    return { buf = buf, win = win }
+    local reader_skipped
+    if opts.project and reader.supported(opts.rel) then
+      if vim.bo[buf].modifiable then
+        reader_skipped = true
+        message('Reader keys not added: ' .. path .. ' is open for editing in another buffer.')
+      else
+        reader.attach(buf, opts.project, opts.rel)
+      end
+    end
+    if opts.line then
+      local last = vim.api.nvim_buf_line_count(buf)
+      vim.api.nvim_win_set_cursor(win, { math.max(1, math.min(opts.line, last)), 0 })
+    end
+    return { buf = buf, win = win, reader_skipped = reader_skipped }
   end)
   for opt, val in pairs(saved) do
     vim.api.nvim_set_option_value(opt, val, G)
@@ -435,7 +462,7 @@ local function open_artifact(row, on_done)
       end
       local shown, err
       if res.ok then
-        shown, err = M._show_readonly(res.path)
+        shown, err = M._show_readonly(res.path, { project = row.path, rel = art.rel })
       else
         err = res.error
       end
@@ -449,6 +476,44 @@ local function open_artifact(row, on_done)
       if on_done then
         on_done(shown ~= nil, shown, err)
       end
+    end)
+  end)
+end
+
+--- Revalidate and open project/rel read-only, keeping `from_win`. Used by
+--- the vocabulary list. on_done(shown | nil, err, path).
+function M.open_source(project, rel, opts, on_done)
+  opts = opts or {}
+  observer.validate_source(project, rel, function(res)
+    vim.schedule(function()
+      if not res.ok then
+        on_done(nil, res.error)
+        return
+      end
+      local line
+      if opts.locate then
+        local lok, lines = pcall(vim.fn.readfile, res.path)
+        if not lok then
+          on_done(nil, 'Cannot read ' .. res.path .. ': ' .. tostring(lines))
+          return
+        end
+        local why
+        line, why = opts.locate(lines)
+        if not line then
+          on_done(nil, why)
+          return
+        end
+      end
+      local shown, err = M._show_readonly(res.path, { project = project, rel = rel, line = line, from_win = opts.from_win })
+      if shown and opts.locate and vim.bo[shown.buf].modified then
+        -- A buffer with unsaved edits differs from the file: place the
+        -- cursor by the text actually shown when it is still there.
+        local bline = opts.locate(vim.api.nvim_buf_get_lines(shown.buf, 0, -1, false))
+        if bline then
+          vim.api.nvim_win_set_cursor(shown.win, { bline, 0 })
+        end
+      end
+      on_done(shown, err, res.path)
     end)
   end)
 end
@@ -682,6 +747,7 @@ local function create_buffer()
   map('d', M.prompt_discover, 'Discover projects')
   map('r', function() M.refresh() end, 'Refresh registered projects')
   map('x', M.remove_selected, 'Remove project from registry')
+  map('v', function() require('specforge.vocabulary').open() end, 'Open vocabulary list')
   map('q', M.close, 'Close dashboard')
   vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = buf,
