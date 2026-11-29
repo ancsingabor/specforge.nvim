@@ -5,11 +5,9 @@
 | Item | Value |
 | --- | --- |
 | Date | 2026-11-29 |
-| Base commit | `f0de11d` with the Feature 003 implementation **uncommitted** in the working tree (commit it, then re-run the three runners from a clean checkout and update this row) |
+| Tested commit | `03a3b62`, from a fresh clone with a clean working tree |
 | Environment | macOS, NVIM v0.12.2, Claude Code 2.1.332 |
-| `nvim --headless --clean -l tests/observer.lua` | 29 passed, 0 failed |
-| `nvim --headless --clean -l tests/reader.lua` | 45 passed, 0 failed (3 consecutive runs) |
-| `tests/offline.sh` | network-deny profile active; 29 passed and 45 passed |
+| `tests/offline.sh` (runs both `tests/observer.lua` and `tests/reader.lua` under a network-deny sandbox) | profile active; observer 29 passed, 0 failed; reader 45 passed, 0 failed |
 
 ### Deviations and decisions made during implementation
 
