@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-29
 
-**Status**: Clarified for planning
+**Status**: Accepted (2026-11-29)
 
 **Input**: User description: "Refine the summarization feature. We need a human-readable summary of the given file that takes 1–2 minutes to read. It should capture the main point in a readable form: what matters to the business, and the important technical and architectural decisions. We can try out examples during clarification. If we need more detail we will look in the file anyway, so the summary can contain references. Summarizing a few sentences under the cursor, as the current solution does, is not the best approach. Summarizing chapters (the content under Markdown headings) may be worth adding, but only if the main summary does not convey the meaning."
 

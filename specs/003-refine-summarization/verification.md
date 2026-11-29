@@ -187,4 +187,11 @@ The wording changes in `spec.md` (FR-013 best-effort) and `contracts/reader.md` 
 
 ## Maintainer decision (T024)
 
-Pending.
+**Accepted** by the maintainer on 2026-11-29, with these known limitations approved (constitution VI):
+
+- **L2:** the protected-text check matches substrings and covers only backticks and double quotes.
+- **L3:** only FR-, SC-, US and "User Story N" IDs are checked.
+- **L4:** failure classification is best-effort phrase matching; the provider's own text is always shown.
+- **N5:** a number that the source has only inside backticks or quotes is flagged when the brief repeats it (false alarm, safe direction).
+
+The chapter summary (User Story 3, FR-010) is not needed (T017).
