@@ -916,6 +916,7 @@ The sixth review lists these as the limitations the maintainer must record for T
    - "FR-001, FR-004: encryption MUST happen; logging is optional." (Y4)
    - Plain-words contradictions in sentences that do not open with an ID (Z14).
    - Rebinding a multi-modal requirement's modal words to other clauses while keeping their order (the case Z2's fix cannot see).
+   - Unusual phrasings that combine several requirements in one summary sentence may still escape the structural modal check. Thirteen review rounds each found a narrower phrasing of this kind. The check flags what it cannot attribute, but it cannot be complete for free prose. The primary controls are the prompt (one sentence per requirement, opening with its ID), the `derived` label and the SC-003 human review.
 4. **GiB versus GB.** These are flagged as different units, which is correct; recorded for clarity.
 5. **Outdated explanations.** An outdated explanation is shown with the sentence it was made for quoted, and the line "Meaning in this sentence:" stays under that label.
 6. **Entries saved before `e6d327e`.** They have no section snapshot, so the unchanged-sentence protection does not apply to them. This affects development data only.
@@ -1813,3 +1814,12 @@ offline: network-deny profile active (probe connection failed as expected)
 29 passed, 0 failed
 45 passed, 0 failed                      (exit 0)
 ```
+
+## Review loop stopped — 2026-11-29
+
+Maintainer decision. The independent review loop stops at `ea7c903`, which closes U1–U3. This applies the constitution's rework retry limit (principle VI), which had not been set explicitly before; the implementer should have proposed one earlier. The fourteenth review was interrupted by a usage limit and is not resumed. Evidence at `ea7c903`:
+
+- Clean-checkout runners: observer 29/0, reader 45/0, and both suites under `tests/offline.sh`.
+- The reviewer's differential probe p34 (8,000 generated summaries) shows 0 regressions against `ec84756` and `c0e6f36`.
+
+These were run by the implementer, not independently re-verified. The remaining class of free-prose modal-attribution gaps is added to known limitation 3. T023 acceptance now depends on the maintainer approving the known limitations above.
