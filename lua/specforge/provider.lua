@@ -285,7 +285,7 @@ end
 function M.parse(kind, stdout)
   local obj = decode(stdout)
   if not obj then
-    return nil, 'invalid result: provider output is not JSON'
+    return nil, M.failure(stdout, 'invalid result: provider output is not JSON')
   end
   if is_wrapper(obj) then
     if obj.is_error then
@@ -337,7 +337,7 @@ function M.brief_prompt(path, outline, lines)
     '- "what_it_is": one short paragraph saying what the file is for and who it serves.',
     string.format('- "decisions": at most %d key decisions, in order of importance. Each is business-facing (scope, user value, what is in or out) or an important technical or architectural choice (a boundary, integration, data location or constraint). They are not a list of requirements: do not restate requirements one by one.', M.MAX_DECISIONS),
     '- "open_items": name each open question, clarification marker ("NEEDS CLARIFICATION", "TBD", "unspecified", "open question") or stated uncertainty in the file. Never present it as settled. Leave the list empty only if the file has none.',
-    '- Every decision and open item has "refs": at least one requirement ID (for example FR-001, SC-002, US1) or section token (S0, S1, … from the outline) where it is stated.',
+    '- Every decision and open item has "refs": at least one requirement ID (for example FR-001, SC-002, US1) or section token (S1, S2, …, and S0 only if the outline lists it) where it is stated.',
     '- Mention only IDs, numbers and quoted or backticked text that appear in the file, and copy them exactly. Keep modal words (MUST, SHOULD, MAY) at their strength.',
     '- Add nothing that is not in the file.',
     '- If the file cannot be briefed, set "unbriefable" to a short reason; otherwise set it to null.',

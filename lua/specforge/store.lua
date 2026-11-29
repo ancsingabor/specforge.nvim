@@ -206,8 +206,34 @@ function Artifact:update(mutate)
   end)
 end
 
---- File brief: returns state ('saved'|'outdated'|'missing'), entry, error.
---- Outdated when the stored brief was derived from another file hash.
+local function items_ok(list)
+  if list == nil then
+    return true
+  end
+  if type(list) ~= 'table' then
+    return false
+  end
+  for _, it in ipairs(list) do
+    if type(it) ~= 'table' or type(it.text) ~= 'string' or (it.refs ~= nil and type(it.refs) ~= 'table') then
+      return false
+    end
+    for _, r in ipairs(it.refs or {}) do
+      if type(r) ~= 'table' then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+--- A stored brief has the shape the brief window renders.
+local function brief_ok(e)
+  return type(e.what_it_is) == 'string' and items_ok(e.decisions) and items_ok(e.open_items)
+end
+
+--- File brief: returns state ('saved'|'outdated'|'missing'), entry, error,
+--- note. Outdated when the stored brief was derived from another file hash.
+--- A malformed stored brief is ignored with a note, so gS can replace it.
 function Artifact:get_brief(file_hash)
   local rec, err = self:load()
   if not rec then
@@ -216,6 +242,9 @@ function Artifact:get_brief(file_hash)
   local e = rec.brief
   if type(e) ~= 'table' then
     return 'missing'
+  end
+  if not brief_ok(e) then
+    return 'missing', nil, nil, 'The saved brief was malformed and was ignored.'
   end
   return e.file_hash == file_hash and 'saved' or 'outdated', e
 end

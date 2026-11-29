@@ -1898,6 +1898,35 @@ test('FR-008: injected instructions travel only inside the data block; the label
   eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), SPEC_LINES, 'source buffer unchanged')
 end)
 
+test('Review 1 L1/L5/N3/N4: edit during generation, malformed saved brief, quoted non-JSON output, S0 only when listed', function()
+  local p = std_project()
+  local rel = 'specs/001-widgets/spec.md'
+  local buf, src = open_source(p, rel)
+  local view = view_of(buf)
+  fake('slow', brief_reply(), 'BRIEF')
+  vim.env.SPECFORGE_FAKE_SLEEP = '1'
+  vim.api.nvim_set_current_win(src)
+  press('gs')
+  write(p .. '/' .. rel, (SPEC:gsub('within 5 s', 'within 7 s')))
+  idle(view)
+  contains(brief_text(view), 'outdated: file changed', 'L1: a file edited during generation is not shown as current')
+  lacks(brief_text(view), ' · checked\n', 'L1: not checked as current')
+  local file = store.file(p, rel)
+  local rec = vim.json.decode(read(file))
+  rec.brief.decisions[1].text = nil
+  write(file, vim.json.encode(rec))
+  fake('reply', brief_reply({ decisions = { { text = 'Changes reach the catalog within 7 s.', refs = { 'FR-001' } } } }), 'BRIEF')
+  brief_at(buf)
+  contains(brief_text(view), 'The saved brief was malformed and was ignored.', 'L5: no Lua error, reason shown')
+  contains(brief_text(view), 'within 7 s. → FR-001', 'L5: a new brief replaces it')
+  eq(store.artifact(p, rel):get_brief(brief.file_hash(vim.api.nvim_buf_get_lines(buf, 0, -1, false))), 'saved', 'L5: replacement saved')
+  fake('garbage', nil, 'BRIEF')
+  brief_at(buf, 'gS')
+  contains(brief_text(view), 'Brief failed: invalid result: provider output is not JSON: this is not json', 'N3: output quoted')
+  local prompt = provider.brief_prompt(rel, brief.outline(SPEC_LINES), SPEC_LINES)
+  contains(prompt, 'S0 only if the outline lists it', 'N4: S0 offered only when listed')
+end)
+
 test('Removal: old section summaries stay in the store unchanged after a brief is saved; no key shows one', function()
   local p = std_project()
   local rel = 'specs/001-widgets/spec.md'

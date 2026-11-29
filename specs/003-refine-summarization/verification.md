@@ -132,7 +132,38 @@ Open items
 
 ## Independent Review 1 (T022)
 
-Not yet run.
+By a separate agent session with no access to the implementer's reasoning, on 2026-11-29.
+
+| Item | Value |
+| --- | --- |
+| Reviewed commit | `7c00d6f` (code from `03a3b62`), clean working tree |
+| Runs | `tests/reader.lua` once: 45 passed, 0 failed. Real provider never called; probes used the fake provider and pure functions. |
+| Probes | Seeded and borderline inputs to the check, resolution and classification; generation lifecycle (file edited, source window closed, source buffer wiped, malformed stored brief); the four recorded dogfood briefs re-checked at HEAD (all `checked`), and all 60 of their references followed (all land correctly). |
+
+**Requirements.**
+- Met: FR-001–FR-009, FR-011–FR-013 and SC-001–SC-003, SC-006, SC-008.
+- Met by the recorded maintainer dogfooding: SC-004, SC-005 and SC-007.
+- Not built, by maintainer decision (T017): FR-010.
+- FR-004, FR-005 and FR-012 are met within the stated best-effort scope.
+
+**Verdict: no blockers.**
+
+### Findings and what was done
+
+| ID | Class | Finding | Outcome |
+| --- | --- | --- | --- |
+| L1 | limitation | A brief whose file changed during generation was shown as current until the next `gs`. | **Fixed**: on a result the buffer is re-synced and compared; the brief shows `outdated`. Regression test "Review 1 L1/L5/N3/N4". |
+| L2 | limitation | The protected-text check matches substrings and covers only backticks and double quotes (e.g. `` `sync` `` passes when the file has `` `sync.txt` ``; single-quoted labels are not checked). | **For approval** as a known limitation of the best-effort check (SC-004 review covers paraphrase). |
+| L3 | limitation | IDs are only FR-, SC-, US and "User Story N"; other schemes (e.g. T999) are not checked, and a ref to an existing T005 is reported as `unknown_reference` (safe direction). | **For approval** as a known limitation. |
+| L4 | limitation | Failure classification is plain phrase matching and can misname a reason (e.g. "req_401abc" → not logged in). | **For approval**; the original text is always shown after the reason. FR-013 now says the classification is best-effort. |
+| L5 | limitation | A malformed stored brief (hand-edited or corrupted store) made `gs`/`gS` fail with a Lua error. | **Fixed**: the stored brief's shape is checked; a malformed one is ignored with "The saved brief was malformed and was ignored." and replaced by a new brief. Regression test. |
+| N1 | note | Wiping the source buffer cancels a running brief (nothing saved); closing only the source window does not stop the spinner. | **Recorded** in `contracts/reader.md` as the intended behaviour. |
+| N2 | note | Outdated footer says `checked against the earlier file`; the contract said `checked`. | **Contract updated** to the code's clearer wording. |
+| N3 | note | A non-JSON reply did not quote the provider's output. | **Fixed**: the first 200 sanitized characters follow the reason. Regression test. |
+| N4 | note | The prompt offered `S0` even when the outline has none (false alarm, safe direction). | **Fixed**: the prompt offers S0 only if the outline lists it. Regression test. |
+| N5 | note | Numbers inside backticks or quotes in the source are not counted as source numbers, so a brief repeating them is flagged (false alarm, safe direction). | **For approval** as a known limitation. |
+
+After the fixes: `tests/reader.lua` 46 passed, 0 failed.
 
 ## Independent Review 2 (T023)
 

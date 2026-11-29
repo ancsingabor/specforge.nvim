@@ -39,7 +39,7 @@ derived brief · 2026-11-29 14:02 · checked
 | Title line | `Brief · <artifact path>`. |
 | Parts | Labels `What it is`, `Key decisions` (numbered), `Open items` (bullets, only when present), in that order (FR-002). Long lines wrap in the window; they are not split in the buffer. |
 | References | Each item ends with `→` and its refs, comma-separated. An ID shows as written; a section shows its heading title (last part of the heading path). An unresolved ref shows as `?<raw>`. `S0` shows as *start of file* and jumps to line 1. |
-| Footer label | `derived brief · <time> · checked`, or `· problems:` followed by one line per problem (`<kind>: <detail>`). An outdated brief shows `outdated: file changed · gS to regenerate` above the parts. A save failure adds `Not saved: <reason>`. |
+| Footer label | `derived brief · <time> · checked` (`· checked against the earlier file` when outdated), or `· problems:` followed by one line per problem (`<kind>: <detail>`). An outdated brief shows `outdated: file changed · gS to regenerate` above the parts. A save failure adds `Not saved: <reason>`. |
 | Progress | While generating, the line under the title is `<spinner> Generating brief… <n> s`, updated every 250 ms. A previous brief, if any, stays visible below it, labelled outdated or with its time. |
 | Failure | The progress line is replaced by `Brief failed: <reason>` (see [provider contract](provider.md#failure-reasons)). The previous brief, if any, stays visible. |
 | Short file | `This file is already short (<n> words).` No request. |
@@ -52,7 +52,7 @@ derived brief · 2026-11-29 14:02 · checked
 | `<CR>` on a reference | Jump the source cursor to that ID or section heading and highlight it briefly. With the cursor elsewhere on an item line with exactly one ref, jump to it. A section that no longer exists reports “Section not found: <title>”; an ID that no longer exists reports “<ID> is not in the source.” |
 | `K`, `gK` | Explain a word or phrase in the brief (origin `brief`). Refused on the title, labels, footer and reference lists. |
 | `gS` | Regenerate. |
-| `q` | Close the window (a tooltip first, if open). Closing does not cancel a running request; its result is saved. |
+| `q` | Close the window (a tooltip first, if open). Closing does not cancel a running request; its result is saved. Wiping the source buffer does cancel it (nothing is saved); closing only the source window does not. |
 
 ## Configuration
 

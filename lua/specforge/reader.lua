@@ -863,8 +863,8 @@ function M.brief(view, opts)
   end
   local art = store.artifact(view.project, view.relpath)
   local hash = brief.file_hash(lines)
-  local state, entry, err = art:get_brief(hash)
-  view.br = { entry = entry, state = state }
+  local state, entry, err, note = art:get_brief(hash)
+  view.br = { entry = entry, state = state, notice = note }
   if err then
     view.br.error = err
     return render_brief(view)
@@ -893,7 +893,7 @@ function M.brief(view, opts)
     local function show(fields)
       if showing then
         stop_spinner(view)
-        view.br = vim.tbl_extend('force', { entry = entry, state = state }, fields)
+        view.br = vim.tbl_extend('force', { entry = entry, state = state, notice = note }, fields)
         if brief_win_valid(view) and vim.api.nvim_buf_is_valid(view.buf) then
           render_brief(view)
         end
@@ -918,7 +918,10 @@ function M.brief(view, opts)
     }
     new.check = brief.check(lines, new)
     local saved, serr = art:put_brief(new)
-    show({ entry = new, state = 'saved', save_error = not saved and serr or nil })
+    -- the file may have changed while the brief was generating (Review 1 L1)
+    M.sync_buffer(view.buf, view.path)
+    local now = vim.api.nvim_buf_is_valid(view.buf) and brief.file_hash(buf_lines(view.buf)) or hash
+    show({ entry = new, state = now == hash and 'saved' or 'outdated', save_error = not saved and serr or nil })
   end)
   handle.started = uv.hrtime()
   view.requests.brief = handle
