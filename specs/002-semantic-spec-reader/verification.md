@@ -1,6 +1,6 @@
 # Feature 002 verification
 
-T023 record from 2026-11-28. **The implementer ran this, not an independent reviewer.** Constitution VI requires a verifier who is independent of the implementer, so this record is input to that review and not a pass. T024 (dogfooding with the real provider, SC-003 and SC-006) and the independent review are still outstanding. Acceptance stays blocked until both are done.
+T023 record from 2026-11-28 (feature closed 2026-11-29; see the last section). **The implementer ran this, not an independent reviewer.** Constitution VI requires a verifier who is independent of the implementer, so this record is input to that review and not a pass. T024 (dogfooding with the real provider, SC-003 and SC-006) and the independent review are still outstanding. Acceptance stays blocked until both are done.
 
 ## Tested revision and runners
 
@@ -895,7 +895,7 @@ offline: network-deny profile active (probe connection failed as expected)
 41 passed, 0 failed                      (exit 0)
 ```
 
-## Known limitations — pending maintainer approval
+## Known limitations — approved by the maintainer
 
 The sixth review lists these as the limitations the maintainer must record for T023 to pass. None is accepted until the maintainer approves it here.
 
@@ -922,7 +922,7 @@ The sixth review lists these as the limitations the maintainer must record for T
 6. **Entries saved before `e6d327e`.** They have no section snapshot, so the unchanged-sentence protection does not apply to them. This affects development data only.
 7. **Store lock contention.** A save that waits for another session's lock can block the editor for up to about 1 s.
 
-Approved by: _pending_ · Date: _pending_
+Approved by: maintainer (Ancsin Gábor) · Date: 2026-11-29
 
 ## Seventh independent review of T023 — 2026-11-28
 
@@ -1823,3 +1823,11 @@ Maintainer decision. The independent review loop stops at `ea7c903`, which close
 - The reviewer's differential probe p34 (8,000 generated summaries) shows 0 regressions against `ec84756` and `c0e6f36`.
 
 These were run by the implementer, not independently re-verified. The remaining class of free-prose modal-attribution gaps is added to known limitation 3. T023 acceptance now depends on the maintainer approving the known limitations above.
+
+## Feature closed — 2026-11-29
+
+Maintainer decision. The maintainer approved known limitations 1–7 (see the "Approved by" line), which completes T023 under the review-loop stop above. The maintainer closed T024 on the dogfooding done so far: in their LazyVim setup `gs` shows section summaries and `K` explains words. A formal SC-003 review (every section summary of the Feature 001 spec and plan and of this spec, at least 20 word lookups) and SC-006 timings with agreed limits were **not** recorded. They move to the follow-up refinement feature together with these open questions:
+
+- a key that summarizes a whole chapter (a heading with its subsections), which the current spec excludes;
+- letting FR-003 allow one summary sentence per modal clause, so that multi-modal requirements such as FR-005 are checked without false `modal_changed` flags;
+- how often `modal_unverifiable` and modal-order flags fire on real summaries (limitation 2).

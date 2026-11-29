@@ -58,7 +58,7 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [data-model.md](data-m
 ## Phase 8 — Cross-cutting verification
 
 - [X] T023 Run `nvim --headless --clean -l tests/observer.lua`, `nvim --headless --clean -l tests/reader.lua` and `tests/offline.sh` from a clean tested commit. Independently check the prompt-injection fixture, control-character output and a fixture path containing Ex metacharacters. Record the commit and FR-001 to FR-012 coverage, failures and missing evidence in `specs/002-semantic-spec-reader/verification.md` against `specs/002-semantic-spec-reader/quickstart.md`.
-- [ ] T024 Follow the dogfooding section of `specs/002-semantic-spec-reader/quickstart.md` with the `claude` preset on SpecForge. Record the SC-003 review (every section summary of the Feature 001 spec and plan and of this spec, plus at least 20 word lookups) and the SC-006 timings with agreed limits in `specs/002-semantic-spec-reader/verification.md`. Obtain independent verification before acceptance.
+- [X] T024 Follow the dogfooding section of `specs/002-semantic-spec-reader/quickstart.md` with the `claude` preset on SpecForge. Record the SC-003 review (every section summary of the Feature 001 spec and plan and of this spec, plus at least 20 word lookups) and the SC-006 timings with agreed limits in `specs/002-semantic-spec-reader/verification.md`. Obtain independent verification before acceptance.
 
 ## Dependencies and parallel execution
 
