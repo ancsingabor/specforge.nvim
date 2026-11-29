@@ -22,8 +22,9 @@ evidence until reviewed again.
 
 Neovim MUST be the primary interface. Coding agents MUST run locally through Herdr. Model
 inference may use existing providers. Editing and lightweight checks MUST stay local.
-Docker, Supabase database, RLS and auth tests, heavy integration tests and browser tests
-MUST run in GitHub Actions. Remote coding agents are outside the product boundary.
+Heavier checks MAY run elsewhere, for example in CI, through evidence hooks; where a check
+runs is the hook's concern, not the core's. Remote coding agents are outside the product
+boundary.
 
 ### III. Deterministic coordination
 
@@ -51,8 +52,9 @@ input. SpecForge MUST never automatically merge or deploy to production.
 ### VI. Evidence-based completion
 
 A verifier independent of the implementer MUST map each approved requirement ID to an
-appropriate check, its result, the evidence and the exact tested commit. Browser behavior
-MUST be checked with Playwright. Failed checks and missing coverage MUST be visible.
+appropriate check, its result, the evidence and the exact tested commit. User-visible
+behaviour MUST be checked end to end with a tool suited to its interface (for example
+Playwright for a browser UI). Failed checks and missing coverage MUST be visible.
 
 Each slice gets at most two independent reviews:
 
@@ -74,12 +76,17 @@ incomplete (fidelity checks, natural-language parsing, prompt behaviour) MUST be
 best-effort in the spec, with its expected limitations stated at specification time, and
 is reviewed only against that stated scope.
 
-### VII. Replaceable integrations
+### VII. Replaceable integrations and a generic core
 
-Spec Kit, Herdr, model providers and GitHub Actions MUST have explicit contracts for the
+Spec Kit, Herdr, model providers and evidence hooks MUST have explicit contracts for the
 capabilities a slice uses. Plans MUST validate those capabilities against installed versions
-or the actual service interface. SpecForge MUST coordinate existing tools. New dependencies
-and abstractions MUST serve a current requirement and have a recorded justification.
+or the actual service interface. SpecForge MUST coordinate existing tools through their
+published interfaces (for example Herdr's socket API, CLI and plugin manifest) and MUST NOT
+depend on patching or forking them. The core MUST NOT require a specific CI system, test
+tool or model provider; a preset that is only a default is allowed. Tool-specific
+verification adapters MUST live outside the core repository and plug in through the hook
+contract. New dependencies and abstractions MUST serve a current requirement and have a
+recorded justification.
 
 ### VIII. Readable, incremental delivery
 
@@ -112,4 +119,4 @@ review affected artifacts. Use a major increment for incompatible rule changes o
 a minor increment for new principles or material extensions, and a patch for clarifications
 that preserve meaning.
 
-**Version**: 1.2.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-29
+**Version**: 2.0.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-29
