@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run the Feature 001 and Feature 002 acceptance suites with all network access denied
+# Run the Feature 001 and Features 002–003 acceptance suites with all network access denied
 # (macOS sandbox-exec). Child editor sessions and git inherit the denial.
 # Exit status: nonzero if either suite fails, or 2 if the deny profile is not
 # effective. The reader suite uses only the local fake provider command.

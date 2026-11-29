@@ -1,5 +1,5 @@
 -- Pure text analysis for the reader: sections, sentence units, word counts
--- and the pattern extractors shared by the fidelity check. No editor state.
+-- and the pattern extractors shared by the brief check. No editor state.
 local M = {}
 
 M.START = '(start)'
@@ -412,7 +412,7 @@ function M.unit_hashes(lines, sec)
   return map
 end
 
---- Split free text (a summary sentence) at sentence boundaries.
+--- Split free text (a brief line) at sentence boundaries.
 function M.split_sentences(text)
   local out = {}
   split_paragraph({ { row = 1, col = 0, text = text } }, out)
@@ -597,12 +597,13 @@ function M.numbers(text)
     if not a then
       break
     end
-    local value = s:sub(a, b):gsub('[.,:]+$', '')
+    local raw = s:sub(a, b)
+    local value = raw:gsub('[.,:]+$', '')
     local unit
     local attached = s:match('^(%a+)%f[%A]', b + 1) or s:match('^%%', b + 1)
     if attached and M.UNITS[attached:lower()] then
       unit = M.UNITS[attached:lower()]
-    else
+    elseif value == raw then -- a unit never follows sentence punctuation
       local word = s:match('^%s+(%a+)%f[%A]', b + 1)
       if word and M.UNITS[word:lower()] then
         unit = M.UNITS[word:lower()]

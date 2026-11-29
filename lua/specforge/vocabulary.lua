@@ -77,7 +77,7 @@ local function render()
       end
       add('    “' .. (e.sentence or '') .. '”', e)
       add(string.format('    %s · %s · %s%s', vim.fs.basename(e.project), e.path, (e.generated_at or ''):sub(1, 10),
-        e.origin == 'summary' and ' · from a summary' or ''), e)
+        e.origin == 'brief' and ' · from a brief' or e.origin == 'summary' and ' · from a summary' or ''), e)
       local err = S.item_errors[entry_id(e)]
       if err then
         add('    ! ' .. err, e)
@@ -125,6 +125,9 @@ local function locator(e)
   return function(lines)
     local secs = text.sections(lines)
     local sec = text.find_section(secs, e.heading_path, e.occurrence)
+    if e.origin == 'brief' then
+      return 1
+    end
     if e.origin == 'summary' then
       if sec then
         return sec.range[1]

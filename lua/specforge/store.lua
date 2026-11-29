@@ -1,6 +1,7 @@
--- Saved summaries and explanations: one JSON file per source artifact under
+-- Saved file briefs and explanations: one JSON file per source artifact under
 -- Neovim's state directory, never inside a repository (FR-010). Writes
 -- re-read the current file, merge by identity and replace it atomically.
+-- Feature 002 section summaries (`summaries`) are kept unchanged but unread.
 local registry = require('specforge.registry')
 local uv = vim.uv
 
@@ -54,6 +55,12 @@ local function parse(data)
   if not rec.summaries or not rec.explanations then
     return nil, 'summaries and explanations must be lists'
   end
+  if rec.brief == vim.NIL then
+    rec.brief = nil
+  end
+  if rec.brief ~= nil and type(rec.brief) ~= 'table' then
+    return nil, 'brief must be an object'
+  end
   return rec
 end
 
@@ -104,10 +111,6 @@ end
 ---------------------------------------------------------------------------
 -- Identities
 ---------------------------------------------------------------------------
-
-local function summary_key(e)
-  return e.heading_path .. '\0' .. tostring(e.occurrence)
-end
 
 local function explanation_group(e)
   return table.concat({ e.heading_path, tostring(e.occurrence), e.origin, e.selection, e.language }, '\0')
@@ -203,18 +206,57 @@ function Artifact:update(mutate)
   end)
 end
 
---- Returns state ('saved'|'outdated'|'missing'), entry, error.
-function Artifact:get_summary(heading_path, occurrence, text_hash)
+local function items_ok(list)
+  if list == nil then
+    return true
+  end
+  if type(list) ~= 'table' then
+    return false
+  end
+  for _, it in ipairs(list) do
+    if type(it) ~= 'table' or type(it.text) ~= 'string' or (it.refs ~= nil and type(it.refs) ~= 'table') then
+      return false
+    end
+    for _, r in ipairs(it.refs or {}) do
+      if type(r) ~= 'table' then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+--- A stored brief has the shape the brief window renders.
+local function brief_ok(e)
+  return type(e.what_it_is) == 'string' and items_ok(e.decisions) and items_ok(e.open_items)
+end
+
+--- File brief: returns state ('saved'|'outdated'|'missing'), entry, error,
+--- note. Outdated when the stored brief was derived from another file hash.
+--- A malformed stored brief is ignored with a note, so gS can replace it.
+function Artifact:get_brief(file_hash)
   local rec, err = self:load()
   if not rec then
     return 'missing', nil, err
   end
-  for _, e in ipairs(rec.summaries) do
-    if e.heading_path == heading_path and e.occurrence == occurrence then
-      return e.text_hash == text_hash and 'saved' or 'outdated', e
-    end
+  local e = rec.brief
+  if type(e) ~= 'table' then
+    return 'missing'
   end
-  return 'missing'
+  if not brief_ok(e) then
+    return 'missing', nil, nil, 'The saved brief was malformed and was ignored.'
+  end
+  return e.file_hash == file_hash and 'saved' or 'outdated', e
+end
+
+--- Save a brief, keeping the stored one only if it is newer.
+function Artifact:put_brief(entry)
+  return self:update(function(rec)
+    if type(rec.brief) == 'table' and (rec.brief.generated_at or '') > (entry.generated_at or '') then
+      return
+    end
+    rec.brief = entry
+  end)
 end
 
 --- Returns state ('saved'|'outdated'|'missing'), entry, error.
@@ -257,12 +299,6 @@ function Artifact:get_explanation(heading_path, occurrence, origin, selection, l
     return 'outdated', stale
   end
   return 'missing'
-end
-
-function Artifact:put_summary(entry)
-  return self:update(function(rec)
-    upsert(rec.summaries, entry, summary_key)
-  end)
 end
 
 --- Save an explanation. `replaces` is an optional sentence hash of an
