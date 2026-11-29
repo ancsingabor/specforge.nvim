@@ -6,9 +6,17 @@
 
 Approved Spec Kit requirements MUST govern implementation and verification. Summaries,
 explanations and any other text derived from an artifact, in any language, MUST link to the
-original text and preserve requirement IDs, exceptions and uncertainty. They MUST be labelled
-as derived and MUST never silently rewrite the source. Material changes MUST receive
-explicit human review and invalidate affected approvals and evidence until reviewed again.
+original text, MUST be labelled as derived and MUST never silently rewrite the source.
+
+- **Complete derived text** covers all of its source, such as a section summary. It MUST
+  preserve every requirement ID, exception and uncertainty in that source.
+- **Selective derived text** picks from its source, such as a file overview, and MAY omit
+  detail. Every requirement ID, exception, number and quoted term it mentions MUST match
+  the source. It MUST NOT contradict the source, and it MUST state the source's open
+  questions and uncertainty.
+
+Material changes MUST receive explicit human review and invalidate affected approvals and
+evidence until reviewed again.
 
 ### II. Local-first agent execution
 
@@ -104,4 +112,4 @@ review affected artifacts. Use a major increment for incompatible rule changes o
 a minor increment for new principles or material extensions, and a patch for clarifications
 that preserve meaning.
 
-**Version**: 1.1.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-29
+**Version**: 1.2.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-29
