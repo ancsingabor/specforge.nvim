@@ -1,7 +1,7 @@
 # SpecForge — Product Vision
 
 ## Purpose
-Help developers understand, coordinate and verify AI-assisted software development across multiple Spec Kit projects. Reduce context switching, unnecessary approvals and specification overload without sacrificing human control.
+Help developers understand, coordinate and verify AI-assisted software development across multiple Spec Kit projects. Reduce context switching, unnecessary approvals and specification overload without sacrificing human control. Stay generic enough to be open-sourced: the core depends on Spec Kit and Herdr, and everything else plugs in.
 
 ## Target user
 A developer managing several Git repositories and local coding agents, primarily through Neovim on macOS.
@@ -11,25 +11,25 @@ A developer managing several Git repositories and local coding agents, primarily
 2. Show projects and features, their Spec Kit phases, execution status, blockers and pending decisions in one Neovim workspace.
 3. Run and interact with local coding agents through Herdr. Support multiple projects and isolated feature workspaces. Keep agent execution local; model inference may use existing providers.
 4. Provide a shared inbox for clarification, approvals and other blocked agent requests. Route answers to the correct session.
-5. Keep the original English specification as the text the developer reads. On request, show a concise plain-English summary of a section and explain a selected word or phrase in its context, in a configurable helper language (Hungarian by default). Collect looked-up words into a vocabulary list for learning. Preserve requirement IDs, source references, exceptions and uncertainty. Never silently rewrite the source.
+5. Keep the original English specification as the text the developer reads. On request, show a 1–2 minute plain-English brief of a whole spec or plan (purpose, key decisions, open items, each with jump references to the source) and explain a selected word or phrase in its context, in a configurable helper language (Hungarian by default). Collect looked-up words into a vocabulary list for learning. Preserve requirement IDs, source references, exceptions and uncertainty. Never silently rewrite the source.
 6. Enable structured agent-to-agent delegation and results. A classifier proposes risk categories; explicit policy determines whether an action may proceed. Escalate uncertain or consequential decisions to the user.
-7. Offload Docker, Supabase database/RLS/auth tests, heavy integration tests and browser tests to GitHub Actions. Keep agents, source editing and lightweight checks local. Return run status, logs and evidence to the relevant feature and agent.
-8. Independently verify implementation against approved requirements. Use Playwright for browser behavior and appropriate other tests for non-browser requirements. Link evidence to requirement IDs and tested commit. Report missing coverage and failures; support bounded rework.
+7. Collect verification evidence through tool-neutral hooks. A hook is any command that receives the feature, the exact commit and the requirement IDs, and returns, per requirement, a status (pass, fail or not covered), an evidence link and the tested commit. Where checks run (locally, GitHub Actions or another CI) and what proves a requirement (Playwright, unit tests, a manual checklist, an AI reviewer) are the hook's concern, never the core's. Spec Kit's own extension hooks may trigger them; SpecForge observes the results and routes failures and gaps to the relevant feature, agent and inbox.
+8. Gate completion on that evidence, with a configurable gate per project: off, show only, or block until every in-scope requirement has passing evidence for the tested commit or a human explicitly accepts the gap. Report missing coverage and failures; support bounded rework.
 
 ## Operating model
 Spec Kit artifacts are the source of truth for requirements. Runtime state is separate from artifact-derived phase. Multiple features may be active in different projects or isolated workspaces. Changes to approved artifacts invalidate dependent approvals and evidence where relevant. Interrupted workflows must be recoverable.
 
-Herdr is the local agent runtime, SpecForge coordinates workflows, and GitHub Actions executes heavy tests. No remote coding agents, Codespaces, custom container orchestration, replacement Spec Kit, replacement Herdr or automatic production deployment. A web dashboard is optional and outside the initial scope.
+Herdr is the local agent runtime and SpecForge coordinates workflows: Spec Kit artifacts, agents and the human gate. Verification tools plug in through the hook contract and stay out of the core. The core names no CI system or test tool; reference adapters (for example GitHub Actions remote test execution and Playwright verification) live in a separate repository. A contract is extracted from one real adapter rather than designed ahead of it. No remote coding agents, Codespaces, custom container orchestration, replacement Spec Kit, replacement Herdr or automatic production deployment. A web dashboard is optional and outside the initial scope.
 
 ## Delivery sequence
-- 001: Project Discovery & Workflow Observer — read-only Neovim dashboard.
-- 002: Semantic Specification Reader — source-linked section summaries, in-context word explanations and a vocabulary list.
-- 003: Local Agent Orchestration — Herdr integration, lifecycle and messaging.
-- 004: Human Inbox & Decision Engine — questions, policy, classifier and audit trail.
-- 005: Remote Test Execution — GitHub Actions and evidence retrieval.
-- 006: Independent Verification — requirement coverage, Playwright and bounded rework.
+- 001: Project Discovery & Workflow Observer — read-only Neovim dashboard (done).
+- 002: Semantic Specification Reader — in-context word explanations and a vocabulary list (done).
+- 003: Refine Summarization — whole-file brief replacing the section summary (done).
+- 004: Local Agent Orchestration — Herdr integration, lifecycle and messaging.
+- 005: Human Inbox & Decision Engine — questions, policy, classifier and audit trail.
+- 006: Evidence Hooks & Completion Gate — the requirement-linked evidence contract, the configurable gate and bounded rework, built against a first reference adapter (GitHub Actions and Playwright) kept in a separate repository.
 
 These are delivery slices, not a commitment to a fixed implementation architecture. Dogfood each usable slice on SpecForge itself.
 
 ## Open design questions
-Validate installed Spec Kit conventions and Herdr interfaces before integration. Determine reliable structured agent events, workspace isolation, state persistence and recovery. Design secure GitHub Actions dispatch and exact-commit correlation, including uncommitted changes, branch cleanup and deployment suppression. Define policy boundaries and provider authentication. TypeScript, SQLite and Lua are candidates, not mandates.
+Validate installed Spec Kit conventions and Herdr interfaces before integration. Determine reliable structured agent events, workspace isolation, state persistence and recovery. Define the evidence hook contract (invocation, result format, timeouts, how a hook reports exact-commit correlation and uncommitted changes) and whether hooks are triggered by Spec Kit extension hooks, by SpecForge, or both. For the reference adapter, design secure GitHub Actions dispatch, branch cleanup and deployment suppression. Define policy boundaries and provider authentication. TypeScript, SQLite and Lua are candidates, not mandates.
