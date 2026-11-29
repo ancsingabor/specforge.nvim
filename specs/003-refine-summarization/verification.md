@@ -167,7 +167,23 @@ After the fixes: `tests/reader.lua` 46 passed, 0 failed.
 
 ## Independent Review 2 (T023)
 
-Not yet run.
+By a separate agent session with no access to the implementer's reasoning, on 2026-11-29. Confirmation only, scoped to `git diff 7c00d6f 25f5571`.
+
+| Item | Value |
+| --- | --- |
+| Reviewed commit | `25f5571`, clean working tree |
+| Run | `tests/offline.sh` once: network-deny profile active; `tests/observer.lua` 29 passed, 0 failed; `tests/reader.lua` 46 passed, 0 failed. Real provider never called. |
+
+| Finding | Fixed? | Regression test? | Verdict |
+| --- | --- | --- | --- |
+| L1: brief shown as current after the file changed during generation | Yes: result re-syncs and re-hashes the buffer, shows `outdated` on a mismatch | Yes ("Review 1 L1/L5/N3/N4") | Confirmed |
+| L5: malformed stored brief caused a Lua error | Yes: `get_brief` checks the shape and returns `missing` with a note, which the reader shows | Yes | Confirmed |
+| N3: non-JSON reply not quoted | Yes: the first 200 sanitized characters follow the reason | Yes | Confirmed |
+| N4: prompt offered S0 without one in the outline | Yes: "S0 only if the outline lists it" | Yes | Confirmed |
+
+The wording changes in `spec.md` (FR-013 best-effort) and `contracts/reader.md` (N1, N2) match the code. Problems caused by the fixes: none.
+
+**Verdict: confirmed, no blockers.**
 
 ## Maintainer decision (T024)
 
