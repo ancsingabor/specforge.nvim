@@ -1,24 +1,28 @@
 -- Semantic reader attached to the dashboard's read-only source view for a
--- feature's spec.md and plan.md: word tooltips (K, gK), section summaries
--- (gs, gS) and their request lifecycle. The source buffer is never changed
--- and opening never contacts the provider (FR-005, FR-008).
+-- feature's spec.md and plan.md: word tooltips (K, gK; Feature 002) and the
+-- whole-file brief window (gs, gS; Feature 003) with their request
+-- lifecycle. The source buffer is never changed and opening never contacts
+-- the provider.
 local text = require('specforge.text')
 local store = require('specforge.store')
 local languages = require('specforge.languages')
-local fidelity = require('specforge.fidelity')
+local brief = require('specforge.brief')
 local uv = vim.uv
 
 local M = {}
 
-M.KEY_HINT = '  SpecForge reader: K explain · gK explain again · gs summary · gS regenerate'
-M.SHORT_WORDS = 30
+M.KEY_HINT = '  SpecForge reader: K explain · gK explain again · gs brief · gS regenerate'
 M.FLASH_MS = 1500
+M.SPIN_MS = 250
+M.SPINNER = { '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏' }
+M.BRIEF_HEADING = '(brief)'
 M.TEXT = {
-  short = 'This section is already short.',
-  no_ids = 'No requirement IDs in this section.',
-  generating = 'Generating…',
+  short = 'This file is already short (%d words).',
+  too_large = 'This file is too large for a brief (%s words; limit %s).',
+  generating = 'Generating brief…',
   explaining = 'Explaining…',
-  outdated_summary = 'outdated: section changed · gS to regenerate',
+  outdated_brief = 'outdated: file changed · gS to regenerate',
+  brief_keys = '[Enter] jump  [K] explain  [gS] regenerate  [q] close',
   outdated_explanation = 'outdated: explained for the earlier sentence “%s” · gK to explain again',
 }
 M.UNDETERMINED = {
@@ -498,7 +502,7 @@ local function explain_key(view, visual, force)
 end
 
 ---------------------------------------------------------------------------
--- Summary window (US2, US4)
+-- File brief window (Feature 003: US1, US2)
 ---------------------------------------------------------------------------
 
 local function flash(view, first, last)
@@ -519,12 +523,6 @@ local function flash(view, first, last)
   end, M.FLASH_MS)
 end
 
-local function current_section(view)
-  local sum = view.sum
-  local secs = text.sections(buf_lines(view.buf))
-  return text.find_section(secs, sum.section.heading_path, sum.section.occurrence) or sum.section
-end
-
 local function move_source(view, row, col)
   local win = source_win(view)
   if not win then
@@ -538,24 +536,25 @@ local function move_source(view, row, col)
   return true
 end
 
---- Jump the source cursor to an ID: first in the summarized section, then
---- anywhere in the file.
+--- Jump the source cursor to an ID: where it is defined (bold or in a
+--- heading) first, else its first mention.
 function M.jump_id(view, id)
+  M.sync_buffer(view.buf, view.path)
   local lines = buf_lines(view.buf)
-  local sec = current_section(view)
-  local function search(first, last)
-    for row = first, last do
-      for _, pat in ipairs(text.id_search_patterns(id)) do
-        local s = lines[row]:find(pat)
-        if s then
+  local pats = text.id_search_patterns(id)
+  local function search(defining)
+    for row, line in ipairs(lines) do
+      for _, pat in ipairs(pats) do
+        local s, e = line:find(pat)
+        if s and (not defining or line:sub(s - 2, s - 1) == '**' and line:sub(e + 1, e + 2) == '**' or text.heading(line)) then
           return row, s - 1
         end
       end
     end
   end
-  local row, col = search(sec.range[1], sec.range[2])
+  local row, col = search(true)
   if not row then
-    row, col = search(1, #lines)
+    row, col = search(false)
   end
   if not row then
     vim.notify('SpecForge: ' .. id .. ' is not in the source.', vim.log.levels.WARN)
@@ -567,252 +566,370 @@ function M.jump_id(view, id)
   return row
 end
 
-function M.jump_section(view)
-  local sec = current_section(view)
-  if move_source(view, sec.range[1], 0) then
-    flash(view, sec.range[1], sec.range[2])
+--- Jump to a section by identity; S0 (start of file) is line 1.
+function M.jump_section(view, ref)
+  M.sync_buffer(view.buf, view.path)
+  local lines = buf_lines(view.buf)
+  local first, last
+  if ref.heading_path == text.START then
+    local sec = text.find_section(text.sections(lines), text.START, 1)
+    first, last = 1, sec and sec.range[2] or 1
+  else
+    local sec = text.find_section(text.sections(lines), ref.heading_path, ref.occurrence)
+    if not sec then
+      vim.notify('SpecForge: Section not found: ' .. tostring(ref.title), vim.log.levels.WARN)
+      return nil
+    end
+    first, last = sec.range[1], sec.range[2]
   end
-  return sec.range[1]
+  if move_source(view, first, 0) then
+    flash(view, first, last)
+  end
+  return first
 end
 
-local function summary_lines(view)
-  local sum = view.sum
-  local lines, kinds = {}, {}
-  local function add(l, kind)
-    lines[#lines + 1] = l
-    kinds[#lines] = kind
+function M.jump_ref(view, ref)
+  if ref.kind == 'id' then
+    return M.jump_id(view, ref.id)
+  elseif ref.kind == 'section' then
+    return M.jump_section(view, ref)
   end
-  add(sum.section.heading_path, { kind = 'heading' })
-  if sum.short then
-    add(M.TEXT.short)
-    return lines, kinds
-  end
-  local e = sum.entry
-  if e and sum.state == 'outdated' then
-    add(M.TEXT.outdated_summary)
-  end
-  if sum.nosource then
-    add('no source: ' .. sum.nosource)
-  end
-  if sum.pending then
-    add(M.TEXT.generating)
-  end
-  if sum.error then
-    add('Error: ' .. sum.error)
-  end
-  if sum.unsummarizable then
-    add('Cannot summarize this section: ' .. sum.unsummarizable)
-  end
-  if e and not sum.unsummarizable then
-    add('')
-    for i, s in ipairs(e.sentences) do
-      add(s, { kind = 'sentence', index = i })
-    end
-    if #text.ids(sum.section.text) == 0 then
-      add(M.TEXT.no_ids)
-    end
-    add('')
-    local fid = e.fidelity or {}
-    if fid.status == 'faithful' and sum.state ~= 'outdated' then
-      add(string.format('derived summary · %s · faithful', fmt_time(e.generated_at)))
-    elseif fid.status == 'faithful' then
-      add(string.format('derived summary · %s · faithful to the earlier section text', fmt_time(e.generated_at)))
+  vim.notify('SpecForge: unresolved reference ' .. tostring(ref.raw) .. ' cannot be followed.', vim.log.levels.WARN)
+end
+
+local function thousands(n)
+  local s = tostring(n)
+  local out = s:reverse():gsub('(%d%d%d)', '%1,'):reverse()
+  return (out:gsub('^,', ''))
+end
+
+local function spinner_line(view)
+  local br = view.br
+  local elapsed = math.floor((uv.hrtime() - br.pending) / 1e9)
+  local frame = M.SPINNER[math.floor((uv.hrtime() - br.pending) / (M.SPIN_MS * 1e6)) % #M.SPINNER + 1]
+  return string.format('%s %s %d s', frame, M.TEXT.generating, elapsed)
+end
+
+local function footer_lines(br)
+  local e = br.entry
+  local out = {}
+  if e then
+    local check = e.check or {}
+    local t = fmt_time(e.generated_at)
+    if check.status == 'checked' then
+      out[#out + 1] = string.format('derived brief · %s · %s', t,
+        br.state == 'outdated' and 'checked against the earlier file' or 'checked')
     else
-      add(string.format('derived summary · %s · fidelity problems:', fmt_time(e.generated_at)))
-      for _, p in ipairs(fid.problems or {}) do
-        add(string.format('  %s: %s', p.kind, p.detail))
+      out[#out + 1] = string.format('derived brief · %s · problems:', t)
+      for _, p in ipairs(check.problems or {}) do
+        out[#out + 1] = string.format('  %s: %s', p.kind, p.detail)
       end
     end
-    if sum.save_error then
-      add('Not saved: ' .. sum.save_error)
+    if br.save_error then
+      out[#out + 1] = 'Not saved: ' .. br.save_error
     end
-  elseif not e and not sum.pending and not sum.error and not sum.unsummarizable and sum.nosource then
-    add('No saved summary for this section.')
   end
-  add('')
-  add('[Enter] jump to ID or section  [K] explain  [gS] regenerate  [q] close')
-  return lines, kinds
+  out[#out + 1] = ''
+  out[#out + 1] = M.TEXT.brief_keys
+  return out
 end
-M._summary_lines = summary_lines
 
-local function summary_explain(view, visual, force)
-  local sum = view.sum
+--- Line model of the brief window for the view's brief state.
+local function brief_model(view)
+  local br = view.br
+  local notices = {}
+  local spinner
+  if br.pending then
+    spinner = spinner_line(view)
+    notices[#notices + 1] = spinner
+  end
+  if br.error then
+    notices[#notices + 1] = 'Brief failed: ' .. br.error
+  end
+  if br.notice then
+    notices[#notices + 1] = br.notice
+  end
+  if br.nosource then
+    notices[#notices + 1] = 'no source: ' .. br.nosource
+  end
+  if br.entry and br.state == 'outdated' then
+    notices[#notices + 1] = M.TEXT.outdated_brief
+  end
+  if not br.entry and br.nosource then
+    notices[#notices + 1] = 'No saved brief for this file.'
+  end
+  return brief.lines_model(br.entry, view.relpath, { notices = notices, spinner = spinner, footer = footer_lines(br) })
+end
+M._brief_model = brief_model
+
+local function stop_spinner(view)
+  local t = view.brief_timer
+  view.brief_timer = nil
+  if t then
+    t:stop()
+    if not t:is_closing() then
+      t:close()
+    end
+  end
+end
+
+local function brief_win_valid(view)
+  return view.brief_win and vim.api.nvim_win_is_valid(view.brief_win)
+    and view.brief_buf and vim.api.nvim_buf_is_valid(view.brief_buf)
+    and vim.api.nvim_win_get_buf(view.brief_win) == view.brief_buf
+end
+
+local function brief_explain(view, visual, force)
+  local br, model = view.br, view.brief_model
   local win = vim.api.nvim_get_current_win()
   local sel, why
   if visual then
-    sel, why = visual_selection(view.sum_buf)
+    sel, why = visual_selection(view.brief_buf)
   else
-    sel, why = word_selection(view.sum_buf, win)
+    sel, why = word_selection(view.brief_buf, win)
   end
   if not sel then
     return refuse(view, why)
   end
-  local kind = sum and sum.kinds[sel.start[1]]
-  if not kind or kind.kind ~= 'sentence' or not sum.entry then
-    return refuse(view, 'Select a word or phrase in a summary sentence.')
+  local info = model and model.kinds[sel.start[1]]
+  local content = { paragraph = true, decision = true, open_item = true }
+  if not (br and br.entry and info and content[info.kind]) then
+    return refuse(view, 'Select a word or phrase in the brief text (not a title, label, footer or reference list).')
   end
   if sel.finish[1] ~= sel.start[1] then
-    return refuse(view, 'The selection spans more than one sentence. Select a word or phrase within one sentence.')
+    return refuse(view, 'The selection spans more than one line. Select a word or phrase within one sentence.')
   end
+  local s, e = sel.start[2] + 1, sel.finish[2] + 1
+  if s < info.text_s or e > info.text_e then
+    return refuse(view, 'Select a word or phrase in the brief text, not in its reference list.')
+  end
+  local item_text = info.item.text
+  local off_s, off_e = s - info.text_s + 1, e - info.text_s + 1
+  local sentence = item_text
+  local pos = 1
+  for _, sen in ipairs(text.split_sentences(item_text)) do
+    local a, b = item_text:find(sen, pos, true)
+    if a then
+      if off_s >= a and off_s <= b then
+        if off_e > b then
+          return refuse(view, 'The selection spans more than one sentence. Select a word or phrase within one sentence.')
+        end
+        sentence = sen
+        break
+      end
+      pos = b + 1
+    end
+  end
+  local body = brief.brief_text(br.entry)
   local current = {}
-  for _, s in ipairs(sum.entry.sentences) do
-    current[text.sha256(s)] = s
+  for _, piece in ipairs(vim.split(body, '\n', { plain = true })) do
+    for _, sen in ipairs(text.split_sentences(piece)) do
+      current[text.sha256(sen)] = sen
+    end
   end
-  local sentence = sum.entry.sentences[kind.index]
   return M.explain_ctx(view, {
-    origin = 'summary', heading_path = sum.section.heading_path, occurrence = sum.section.occurrence,
-    section_text = sum.section.text, selection = sel.text, sentence = sentence, sentence_hash = text.sha256(sentence),
-    current = current,
+    origin = 'brief', heading_path = M.BRIEF_HEADING, occurrence = 1, section_text = body, selection = sel.text,
+    sentence = sentence, sentence_hash = text.sha256(sentence), current = current,
   }, { force = force })
 end
 
-local function summary_enter(view)
-  local sum = view.sum
-  if not sum then
+local function brief_enter(view)
+  local model = view.brief_model
+  if not model then
     return
   end
   local cur = vim.api.nvim_win_get_cursor(0)
-  local kind = sum.kinds[cur[1]]
-  if kind and kind.kind == 'heading' then
-    return M.jump_section(view)
-  end
-  if kind and kind.kind == 'sentence' then
-    local line = vim.api.nvim_buf_get_lines(view.sum_buf, cur[1] - 1, cur[1], false)[1] or ''
-    for _, f in ipairs(text.id_spans(line)) do
-      if cur[2] + 1 >= f.s and cur[2] + 1 <= f.e then
-        return M.jump_id(view, f.id)
+  local info = model.kinds[cur[1]]
+  if info and info.refs then
+    for _, r in ipairs(info.refs) do
+      if cur[2] + 1 >= r.s and cur[2] + 1 <= r.e then
+        return M.jump_ref(view, r.ref)
       end
     end
+    if #info.refs == 1 then
+      return M.jump_ref(view, info.refs[1].ref)
+    end
   end
-  vim.notify('SpecForge: no requirement ID under the cursor.', vim.log.levels.INFO)
+  vim.notify('SpecForge: no reference under the cursor.', vim.log.levels.INFO)
 end
 
-local function ensure_summary_window(view)
-  if not (view.sum_buf and vim.api.nvim_buf_is_valid(view.sum_buf)) then
-    view.sum_buf = scratch('specforge://summary/' .. view.buf, 'specforge-summary')
-    local b = view.sum_buf
+function M.close_brief(view)
+  stop_spinner(view)
+  if view.brief_win and vim.api.nvim_win_is_valid(view.brief_win) then
+    pcall(vim.api.nvim_win_close, view.brief_win, true)
+  end
+  view.brief_win = nil
+end
+
+local function ensure_brief_window(view)
+  if not (view.brief_buf and vim.api.nvim_buf_is_valid(view.brief_buf)) then
+    view.brief_buf = scratch('specforge://brief/' .. view.buf, 'specforge-brief')
+    local b = view.brief_buf
     local function map(modes, lhs, fn)
       vim.keymap.set(modes, lhs, fn, { buffer = b, nowait = true, silent = true })
     end
-    map('n', '<CR>', function() summary_enter(view) end)
-    map('n', 'K', function() summary_explain(view, false, false) end)
-    map('x', 'K', function() summary_explain(view, true, false) end)
-    map('n', 'gK', function() summary_explain(view, false, true) end)
-    map('x', 'gK', function() summary_explain(view, true, true) end)
-    map('n', 'gS', function() M.summarize(view, { force = true, section = view.sum and view.sum.section }) end)
+    map('n', '<CR>', function() brief_enter(view) end)
+    map('n', 'K', function() brief_explain(view, false, false) end)
+    map('x', 'K', function() brief_explain(view, true, false) end)
+    map('n', 'gK', function() brief_explain(view, false, true) end)
+    map('x', 'gK', function() brief_explain(view, true, true) end)
+    map('n', 'gS', function() M.brief(view, { force = true }) end)
     map('n', 'q', function()
       if view.tip then
         close_tip(view)
       else
-        M.close_summary(view)
+        M.close_brief(view)
       end
     end)
   end
-  local win = view.sum_win
-  if not (win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == view.sum_buf) then
+  local win = view.brief_win
+  if not brief_win_valid(view) then
     local src = source_win(view) or vim.api.nvim_get_current_win()
-    win = vim.api.nvim_open_win(view.sum_buf, false, {
+    win = vim.api.nvim_open_win(view.brief_buf, false, {
       split = 'right', win = src, width = math.max(30, math.floor(vim.api.nvim_win_get_width(src) * 0.45)),
     })
     aux_window(win)
-    view.sum_win = win
+    view.brief_win = win
+    vim.api.nvim_create_autocmd('WinClosed', {
+      pattern = tostring(win),
+      once = true,
+      callback = function()
+        if view.brief_win == win then
+          stop_spinner(view)
+          view.brief_win = nil
+        end
+      end,
+    })
   end
   return win
 end
 
-local function render_summary(view)
-  ensure_summary_window(view)
-  local lines, kinds = summary_lines(view)
-  view.sum.kinds = kinds
-  set_lines(view.sum_buf, lines)
+local function render_brief(view)
+  ensure_brief_window(view)
+  local model = brief_model(view)
+  view.brief_model = model
+  set_lines(view.brief_buf, model.lines)
 end
-M._render_summary = render_summary
+M._render_brief = render_brief
 
-function M.close_summary(view)
-  if view.sum_win and vim.api.nvim_win_is_valid(view.sum_win) then
-    pcall(vim.api.nvim_win_close, view.sum_win, true)
+--- Rewrite only the progress line while a brief is generating.
+local function tick(view)
+  if not (view.br and view.br.pending and brief_win_valid(view) and view.brief_model) then
+    return stop_spinner(view)
   end
-  view.sum_win = nil
+  for row, info in pairs(view.brief_model.kinds) do
+    if info.spinner then
+      local l = spinner_line(view)
+      view.brief_model.lines[row] = l
+      vim.bo[view.brief_buf].modifiable = true
+      vim.api.nvim_buf_set_lines(view.brief_buf, row - 1, row, false, { l })
+      vim.bo[view.brief_buf].modifiable = false
+      vim.bo[view.brief_buf].modified = false
+      return
+    end
+  end
 end
 
-local function key_of(sec)
-  return sec.heading_path .. '\0' .. sec.occurrence
+local function start_spinner(view)
+  stop_spinner(view)
+  local t = uv.new_timer()
+  view.brief_timer = t
+  t:start(M.SPIN_MS, M.SPIN_MS, vim.schedule_wrap(function()
+    if view.brief_timer == t then
+      tick(view)
+    end
+  end))
 end
 
---- Show (or with force regenerate) the summary of the section under the
---- source cursor, or of opts.section.
-function M.summarize(view, opts)
+--- Show the saved brief of the whole file, or generate one (opts.force
+--- regenerates even a current one). Never changes the source.
+function M.brief(view, opts)
   opts = opts or {}
   M.sync_buffer(view.buf, view.path)
   local lines = buf_lines(view.buf)
-  local secs = text.sections(lines)
-  local sec
-  if opts.section then
-    sec = text.find_section(secs, opts.section.heading_path, opts.section.occurrence)
-  else
-    local win = source_win(view) or vim.api.nvim_get_current_win()
-    sec = text.section_at(secs, vim.api.nvim_win_get_cursor(win)[1])
-  end
-  if not sec then
-    vim.notify('SpecForge: no section here to summarize.', vim.log.levels.INFO)
+  local running = view.requests.brief
+  if running and not opts.force then
+    view.br.pending = running.started
+    render_brief(view)
+    start_spinner(view)
     return
   end
-  local key = key_of(sec)
-  view.sum = { section = sec, key = key }
-  if text.word_count(sec.text) <= M.SHORT_WORDS then
-    view.sum.short = true
-    return render_summary(view)
+  local n, verdict = brief.size(lines)
+  if verdict ~= 'ok' then
+    view.br = { notice = verdict == 'short' and string.format(M.TEXT.short, n)
+      or string.format(M.TEXT.too_large, thousands(n), thousands(brief.MAX_WORDS)) }
+    stop_spinner(view)
+    return render_brief(view)
   end
   local art = store.artifact(view.project, view.relpath)
-  local state, entry, err = art:get_summary(sec.heading_path, sec.occurrence, sec.text_hash)
-  view.sum.entry, view.sum.state = entry, state
+  local hash = brief.file_hash(lines)
+  local state, entry, err = art:get_brief(hash)
+  view.br = { entry = entry, state = state }
   if err then
-    view.sum.error = err
-    return render_summary(view)
+    view.br.error = err
+    return render_brief(view)
   end
   local ok, why = source_ok(view)
   if not ok then
-    view.sum.nosource = why
-    return render_summary(view)
+    view.br.nosource = why
+    return render_brief(view)
   end
   if not opts.force and entry then
-    return render_summary(view)
+    return render_brief(view)
   end
-  view.sum.pending = true
-  render_summary(view)
-  if view.requests.summary then
-    view.requests.summary:cancel()
+  if running then
+    running:cancel()
+    view.requests.brief = nil
   end
+  local outline = brief.outline(lines)
   local P = provider()
-  local limits = fidelity.limits(sec)
-  local prompt = P.summary_prompt(sec.heading_path, sec.text, limits)
+  local prompt = P.brief_prompt(view.relpath, outline, lines)
   local handle
-  handle = P.run('summary', prompt, function(res, perr)
-    if view.requests.summary == handle then
-      view.requests.summary = nil
+  handle = P.run('brief', prompt, function(res, perr)
+    if view.requests.brief == handle then
+      view.requests.brief = nil
     end
-    local showing = view.sum and view.sum.key == key and view.sum.pending
+    local showing = view.br and view.br.pending == handle.started
     local function show(fields)
-      if showing and vim.api.nvim_buf_is_valid(view.buf) then
-        view.sum = vim.tbl_extend('force', { section = sec, key = key, entry = entry, state = state }, fields)
-        render_summary(view)
+      if showing then
+        stop_spinner(view)
+        view.br = vim.tbl_extend('force', { entry = entry, state = state }, fields)
+        if brief_win_valid(view) and vim.api.nvim_buf_is_valid(view.buf) then
+          render_brief(view)
+        end
       end
     end
     if not res then
       return show({ error = perr })
     end
-    if res.unsummarizable then
-      return show({ unsummarizable = res.unsummarizable })
+    if res.unbriefable then
+      return show({ notice = 'Cannot brief this file: ' .. res.unbriefable })
+    end
+    local function items(list)
+      local out = {}
+      for _, it in ipairs(list) do
+        out[#out + 1] = { text = it.text, refs = brief.resolve(it.refs, outline, lines) }
+      end
+      return out
     end
     local new = {
-      heading_path = sec.heading_path, occurrence = sec.occurrence, text_hash = sec.text_hash,
-      sentences = res.sentences, generated_at = store.now(), provider = handle.provider,
-      fidelity = fidelity.check(sec, res.sentences),
+      file_hash = hash, what_it_is = res.what_it_is, decisions = items(res.decisions),
+      open_items = items(res.open_items), generated_at = store.now(), provider = handle.provider,
     }
-    local saved, serr = art:put_summary(new)
+    new.check = brief.check(lines, new)
+    local saved, serr = art:put_brief(new)
     show({ entry = new, state = 'saved', save_error = not saved and serr or nil })
   end)
-  view.requests.summary = handle
+  handle.started = uv.hrtime()
+  view.requests.brief = handle
+  if not handle.done then
+    view.br.pending = handle.started
+    render_brief(view)
+    start_spinner(view)
+  else
+    view.br.pending = handle.started
+    render_brief(view)
+  end
 end
 
 ---------------------------------------------------------------------------
@@ -825,7 +942,7 @@ local function detach(view)
   end
   view.requests = {}
   close_tip(view)
-  M.close_summary(view)
+  M.close_brief(view)
   M.views[view.buf] = nil
 end
 
@@ -857,7 +974,7 @@ M._announce_keys = announce_keys
 function M.attach(buf, project, relpath)
   local view = M.views[buf]
   if not view then
-    view = { buf = buf, requests = {} }
+    view = { buf = buf, requests = {}, br = {} }
     M.views[buf] = view
     local function map(modes, lhs, fn, desc)
       vim.keymap.set(modes, lhs, fn, { buffer = buf, nowait = true, silent = true, desc = desc })
@@ -866,8 +983,8 @@ function M.attach(buf, project, relpath)
     map('x', 'K', function() explain_key(view, true, false) end, 'SpecForge: explain selection')
     map('n', 'gK', function() explain_key(view, false, true) end, 'SpecForge: explain again')
     map('x', 'gK', function() explain_key(view, true, true) end, 'SpecForge: explain selection again')
-    map('n', 'gs', function() M.summarize(view) end, 'SpecForge: section summary')
-    map('n', 'gS', function() M.summarize(view, { force = true }) end, 'SpecForge: regenerate section summary')
+    map('n', 'gs', function() M.brief(view) end, 'SpecForge: file brief')
+    map('n', 'gS', function() M.brief(view, { force = true }) end, 'SpecForge: regenerate file brief')
     vim.api.nvim_create_autocmd('BufWipeout', {
       buffer = buf,
       once = true,

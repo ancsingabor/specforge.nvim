@@ -1,4 +1,5 @@
--- Model provider boundary (contracts/provider.md). Builds prompts, runs the
+-- Model provider boundary (Feature 002 and 003 provider contracts). Any
+-- local command works; 'claude' is only a built-in preset. Builds prompts, runs the
 -- configured local command with the prompt on stdin in an empty temporary
 -- directory, and validates the JSON it prints. Artifact text never goes into
 -- the argument list. Returned text is sanitized and never executed.
@@ -6,17 +7,30 @@ local uv = vim.uv
 
 local M = {}
 
-M.DEFAULT_TIMEOUT_MS = 90000
+M.DEFAULT_TIMEOUT_MS = 120000
 M.STDERR_LIMIT = 200
+M.MAX_DECISIONS = 7
+
+local brief_item = {
+  type = 'object',
+  properties = {
+    text = { type = 'string' },
+    refs = { type = 'array', items = { type = 'string' } },
+  },
+  required = { 'text', 'refs' },
+  additionalProperties = false,
+}
 
 M.SCHEMAS = {
-  summary = {
+  brief = {
     type = 'object',
     properties = {
-      sentences = { type = 'array', items = { type = 'string' } },
-      unsummarizable = { type = { 'string', 'null' } },
+      what_it_is = { type = 'string' },
+      decisions = { type = 'array', items = brief_item, maxItems = M.MAX_DECISIONS },
+      open_items = { type = 'array', items = brief_item },
+      unbriefable = { type = { 'string', 'null' } },
     },
-    required = { 'sentences', 'unsummarizable' },
+    required = { 'what_it_is', 'decisions', 'open_items', 'unbriefable' },
     additionalProperties = false,
   },
   explanation = {
@@ -123,78 +137,166 @@ local function is_list_of_strings(v)
   return n == #v
 end
 
+local function clean(s)
+  return vim.trim(M.sanitize(s))
+end
+
+--- Brief items: a list of { text, refs[] }; empty items are dropped.
+local function brief_items(v, field)
+  if v == nil then
+    return {}
+  end
+  if type(v) ~= 'table' or (next(v) ~= nil and not vim.islist(v)) then
+    return nil, "invalid result: field '" .. field .. "' must be a list"
+  end
+  local out = {}
+  for i, it in ipairs(v) do
+    if type(it) ~= 'table' or type(it.text) ~= 'string' then
+      return nil, string.format("invalid result: field '%s[%d].text' must be a string", field, i)
+    end
+    local refs = it.refs == nil and {} or it.refs
+    if not is_list_of_strings(refs) then
+      return nil, string.format("invalid result: field '%s[%d].refs' must be a list of strings", field, i)
+    end
+    local t = clean(it.text)
+    if t ~= '' then
+      local r = {}
+      for _, x in ipairs(refs) do
+        x = clean(x)
+        if x ~= '' then
+          r[#r + 1] = x
+        end
+      end
+      out[#out + 1] = { text = t, refs = r }
+    end
+  end
+  return out
+end
+
+local function validate_brief(obj)
+  local reason = obj.unbriefable
+  if reason == vim.NIL then
+    reason = nil
+  end
+  if reason ~= nil and type(reason) ~= 'string' then
+    return nil, "invalid result: field 'unbriefable' must be a string or null"
+  end
+  if reason and clean(reason) ~= '' then
+    return { unbriefable = clean(reason) }
+  end
+  if obj.what_it_is ~= nil and type(obj.what_it_is) ~= 'string' then
+    return nil, "invalid result: field 'what_it_is' must be a string"
+  end
+  local decisions, derr = brief_items(obj.decisions, 'decisions')
+  if not decisions then
+    return nil, derr
+  end
+  local open_items, oerr = brief_items(obj.open_items, 'open_items')
+  if not open_items then
+    return nil, oerr
+  end
+  local what = clean(obj.what_it_is or '')
+  if what == '' then
+    return nil, "invalid result: field 'what_it_is' is empty"
+  end
+  if #decisions == 0 then
+    return nil, "invalid result: field 'decisions' is empty"
+  end
+  return { what_it_is = what, decisions = decisions, open_items = open_items }
+end
+
 --- Validate a decoded result. Returns result or nil, error naming the field.
 function M.validate(kind, obj)
   if type(obj) ~= 'table' or vim.islist(obj) and #obj > 0 then
-    return nil, 'schema: result is not a JSON object'
+    return nil, 'invalid result: result is not a JSON object'
   end
-  if kind == 'summary' then
-    local reason = obj.unsummarizable
-    if reason ~= nil and type(reason) ~= 'string' then
-      return nil, "schema: field 'unsummarizable' must be a string or null"
-    end
-    local sentences = obj.sentences
-    if sentences == nil then
-      sentences = {}
-    end
-    if not is_list_of_strings(sentences) then
-      return nil, "schema: field 'sentences' must be a list of strings"
-    end
-    if reason and vim.trim(reason) ~= '' then
-      return { unsummarizable = M.sanitize(reason) }
-    end
-    local out = {}
-    for _, s in ipairs(sentences) do
-      s = vim.trim(M.sanitize(s))
-      if s ~= '' then
-        out[#out + 1] = s
-      end
-    end
-    if #out == 0 then
-      return nil, "schema: field 'sentences' is empty"
-    end
-    return { sentences = out }
+  if kind == 'brief' then
+    return validate_brief(obj)
   elseif kind == 'explanation' then
     for _, f in ipairs({ 'meaning', 'equivalent' }) do
       if obj[f] ~= nil and type(obj[f]) ~= 'string' then
-        return nil, "schema: field '" .. f .. "' must be a string"
+        return nil, "invalid result: field '" .. f .. "' must be a string"
       end
     end
     if type(obj.undetermined) ~= 'boolean' then
-      return nil, "schema: field 'undetermined' must be true or false"
+      return nil, "invalid result: field 'undetermined' must be true or false"
     end
     if obj.undetermined then
       return { meaning = '', equivalent = '', undetermined = true }
     end
     local meaning, equivalent = vim.trim(M.sanitize(obj.meaning or '')), vim.trim(M.sanitize(obj.equivalent or ''))
     if meaning == '' then
-      return nil, "schema: field 'meaning' is empty"
+      return nil, "invalid result: field 'meaning' is empty"
     end
     if equivalent == '' then
-      return nil, "schema: field 'equivalent' is empty"
+      return nil, "invalid result: field 'equivalent' is empty"
     end
     return { meaning = meaning, equivalent = equivalent, undetermined = false }
   end
   return nil, 'unknown request kind ' .. tostring(kind)
 end
 
---- Parse provider stdout: the result object itself or the claude wrapper.
-function M.parse(kind, stdout)
-  local ok, obj = pcall(vim.json.decode, vim.trim(stdout or ''), { luanil = { object = true, array = true } })
-  if not ok or type(obj) ~= 'table' then
-    return nil, 'provider output is not JSON'
+---------------------------------------------------------------------------
+-- Failure classification (contracts/provider.md, best-effort)
+---------------------------------------------------------------------------
+
+M.FAILURES = {
+  { 'usage or rate limit reached, or the provider is busy',
+    { 'usage limit', 'rate limit', '429', 'quota', 'overloaded', '529' } },
+  { 'the file is too long for the model', { 'prompt is too long', 'context length', 'too many tokens', 'input is too long' } },
+  { 'not logged in to the provider', { 'not logged in', 'log in', 'login', 'authentication', '401', 'invalid api key' } },
+  { 'offline or cannot reach the provider',
+    { 'enotfound', 'econnrefused', 'etimedout', 'network', 'getaddrinfo', 'unable to connect' } },
+}
+
+--- The plain-word reason for a provider's error text.
+function M.classify(msg)
+  local low = (msg or ''):lower()
+  for _, f in ipairs(M.FAILURES) do
+    for _, phrase in ipairs(f[2]) do
+      if low:find(phrase, 1, true) then
+        return f[1]
+      end
+    end
   end
-  if obj.type == 'result' or obj.structured_output ~= nil or obj.is_error ~= nil then
+  return 'provider error'
+end
+
+--- "<reason>: <first 200 sanitized characters>" (reason alone without text).
+function M.failure(msg, reason)
+  local t = vim.trim(M.sanitize(msg or '')):sub(1, M.STDERR_LIMIT)
+  reason = reason or M.classify(msg)
+  return t ~= '' and (reason .. ': ' .. t) or reason
+end
+
+local function decode(s)
+  local ok, obj = pcall(vim.json.decode, vim.trim(s or ''), { luanil = { object = true, array = true } })
+  if ok and type(obj) == 'table' then
+    return obj
+  end
+end
+
+local function is_wrapper(obj)
+  return obj.type == 'result' or obj.structured_output ~= nil or obj.is_error ~= nil
+end
+
+--- Parse provider stdout: the result object itself or a wrapper such as
+--- Claude Code's { is_error, result, structured_output }.
+function M.parse(kind, stdout)
+  local obj = decode(stdout)
+  if not obj then
+    return nil, 'invalid result: provider output is not JSON'
+  end
+  if is_wrapper(obj) then
     if obj.is_error then
-      return nil, 'provider reported an error: ' .. M.sanitize(tostring(obj.result or obj.subtype or '?')):sub(1, M.STDERR_LIMIT)
+      return nil, M.failure(tostring(obj.result or obj.subtype or ''))
     end
     local inner = obj.structured_output
     if inner == nil and type(obj.result) == 'string' then
-      local iok, decoded = pcall(vim.json.decode, obj.result, { luanil = { object = true, array = true } })
-      inner = iok and decoded or nil
+      inner = decode(obj.result)
     end
     if inner == nil then
-      return nil, "schema: wrapper has no 'structured_output'"
+      return nil, "invalid result: wrapper has no 'structured_output'"
     end
     obj = inner
   end
@@ -219,28 +321,31 @@ local function data_rule(tag)
     tag, tag)
 end
 
---- Summary prompt: instructions, FR-003 limits, heading path, section text.
-function M.summary_prompt(heading_path, section_text, limits)
-  local tag = marker(heading_path, section_text)
+--- Brief prompt: instructions with the limits, then the artifact path, the
+--- numbered outline and the whole file inside the delimited data block.
+function M.brief_prompt(path, outline, lines)
+  local outline_text = require('specforge.brief').outline_text(outline)
+  local file = table.concat(lines, '\n')
+  local tag = marker(path, outline_text, file)
   return table.concat({
-    'You write a short plain-English summary of one section of a software specification.',
+    'You write a brief of one software specification file for a developer who has not read it.',
     data_rule(tag),
     '',
     'Rules:',
-    string.format('- Write one plain sentence per requirement, scenario or paragraph: at most %d sentences.',
-      limits.max_sentences),
-    string.format('- Use at most %d words in total (aim for about %d). Requirement IDs and protected text do not count.',
-      limits.max_words, math.floor(limits.max_words * 0.8)),
-    '- Keep every requirement, success criterion and user story ID (for example FR-001, SC-001, US1, "User Story 1") exactly as written.',
-    '- Keep each requirement\'s modal word (MUST, MUST NOT, SHOULD, MAY) with the same strength, written in uppercase, in the sentence that names its ID. Do not add modal words a requirement does not have. Never combine requirements of different strength in one sentence.',
-    '- Keep every number and unit, every exception ("unless", "except") and every stated uncertainty ("NEEDS CLARIFICATION", "unspecified", "TBD", "open question"). Do not present an open point as settled.',
-    '- Copy file paths, commands, code identifiers, text in backticks and quoted labels unchanged.',
-    '- Keep answers to different questions separate. Do not add information that is not in the section.',
-    '- If the section cannot be summarized, set "unsummarizable" to a short reason and "sentences" to [].',
-    'Reply with only a JSON object: {"sentences": ["..."], "unsummarizable": null}',
+    '- Plain English. Aim for about 240 words in total, never more than 300. Requirement IDs and the refs do not count.',
+    '- Budget: "what_it_is" at most 45 words; each decision and each open item one sentence of at most 22 words. Prefer fewer, shorter items over going past 300 words.',
+    '- "what_it_is": one short paragraph saying what the file is for and who it serves.',
+    string.format('- "decisions": at most %d key decisions, in order of importance. Each is business-facing (scope, user value, what is in or out) or an important technical or architectural choice (a boundary, integration, data location or constraint). They are not a list of requirements: do not restate requirements one by one.', M.MAX_DECISIONS),
+    '- "open_items": name each open question, clarification marker ("NEEDS CLARIFICATION", "TBD", "unspecified", "open question") or stated uncertainty in the file. Never present it as settled. Leave the list empty only if the file has none.',
+    '- Every decision and open item has "refs": at least one requirement ID (for example FR-001, SC-002, US1) or section token (S0, S1, … from the outline) where it is stated.',
+    '- Mention only IDs, numbers and quoted or backticked text that appear in the file, and copy them exactly. Keep modal words (MUST, SHOULD, MAY) at their strength.',
+    '- Add nothing that is not in the file.',
+    '- If the file cannot be briefed, set "unbriefable" to a short reason; otherwise set it to null.',
+    'Reply with only a JSON object: {"what_it_is": "...", "decisions": [{"text": "...", "refs": ["FR-001"]}], "open_items": [{"text": "...", "refs": ["S3"]}], "unbriefable": null}',
     '',
-    block(tag, 'heading path', heading_path),
-    block(tag, 'section', section_text),
+    block(tag, 'path', path),
+    block(tag, 'outline', outline_text),
+    block(tag, 'file', file),
   }, '\n')
 end
 
@@ -278,18 +383,22 @@ local function cleanup_dir(dir)
   end
 end
 
+--- Classified failure for a non-zero exit: the wrapper's result text (some
+--- providers print their error there) and stderr are matched.
 local function describe_exit(r)
-  local parts = {}
-  if r.signal and r.signal ~= 0 then
-    parts[#parts + 1] = 'killed by signal ' .. r.signal
-  else
-    parts[#parts + 1] = 'exit status ' .. tostring(r.code)
+  local texts = {}
+  local obj = decode(r.stdout)
+  if obj and is_wrapper(obj) and type(obj.result) == 'string' then
+    texts[#texts + 1] = obj.result
   end
-  local err = M.sanitize(r.stderr or ''):gsub('^%s+', ''):sub(1, M.STDERR_LIMIT)
-  if err ~= '' then
-    parts[#parts + 1] = err
+  if vim.trim(r.stderr or '') ~= '' then
+    texts[#texts + 1] = r.stderr
   end
-  return table.concat(parts, ': ')
+  local msg = table.concat(texts, ' ')
+  if vim.trim(msg) == '' then
+    msg = (r.signal and r.signal ~= 0) and ('killed by signal ' .. r.signal) or ('exit status ' .. tostring(r.code))
+  end
+  return M.failure(msg)
 end
 
 --- Run one request. cb(result | nil, error) is called once on the main loop,
@@ -345,14 +454,14 @@ function M.run(kind, prompt, cb)
       return
     end
     if r.code ~= 0 or (r.signal and r.signal ~= 0) then
-      finish(nil, 'Provider failed (' .. describe_exit(r) .. ')')
+      finish(nil, describe_exit(r))
       return
     end
     local res, perr = M.parse(kind, r.stdout)
-    finish(res, perr and ('Provider result rejected: ' .. perr) or nil)
+    finish(res, perr)
   end)
   if not ok then
-    finish(nil, 'Provider unavailable: cannot start ' .. argv[1] .. ' (' .. M.sanitize(tostring(proc)):sub(1, M.STDERR_LIMIT) .. ')')
+    finish(nil, 'provider not found: ' .. M.sanitize(argv[1]))
     return handle
   end
   handle.proc = proc
@@ -362,7 +471,7 @@ function M.run(kind, prompt, cb)
   handle.timer:start(timeout, 0, function()
     handle.timed_out = true
     pcall(proc.kill, proc, 'sigkill')
-    finish(nil, string.format('Provider timed out after %d ms', timeout))
+    finish(nil, string.format('timed out after %g s', timeout / 1000))
   end)
   return handle
 end
