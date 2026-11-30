@@ -46,7 +46,28 @@
 
 ## Dogfooding (T021)
 
-Pending: maintainer.
+**Result:** every SC-007 check passed: two projects, three features, a worktree, a label, blocked within about 2 s, `f`, and close and reopen. Findings F1 (UI readability, for a later slice) and F2 (a note) do not block.
+
+**Maintainer, 2026-11-30, Herdr 0.9.5, commit `133dc1e`.** SpecForge was loaded from the working copy by lazy.nvim (LazyVim), and `:SpecForge` was run in a Herdr pane in `~/Munka/specforge` on branch `004-herdr-agent-observer`. Eight registered projects.
+
+| Check | Result |
+| --- | --- |
+| Connect | `Herdr 0.9.5 · live · 0 agents` with no agent running. Correct. |
+| Agent appears | Claude Code started in tab 2 (`~/Munka/specforge`). The line changed to `live · 1 agent` without a key press. |
+| Placement and source | `004-herdr-agent-observer … · agents: 1 idle`, every other feature `agents: none`. Row `Agent claude (pane w3:p2)  idle  [branch]`. |
+| Blocked within about 2 s | A Claude question dialog (multiple choice) showed as `agents: 1 blocked` without a key press. A permission prompt could not be used as the trigger, because the command was already allowed. |
+| `f` | Jumped to tab 2, to the waiting agent. After the answer, the row went back to `idle`. |
+
+| Close and reopen | `q`, then `:SpecForge`: the line showed `Herdr: connecting…`, then live again. The expanded rows were kept (Feature 001 remembers them for the editor session). |
+| Label | `! herdr pane report-metadata "$HERDR_PANE_ID" --source manual --token specforge_feature=003`, run in the agent's pane, then a reopen: `003 … · agents: 1 idle`, `004 … · agents: none`. The label beat the branch, as designed. |
+| Clearing a label | `--clear-token specforge_feature`, then a reopen: the agent went back to `004` as `idle  [branch]`. |
+| Second project | Claude Code in `~/Munka/specguard`, opened as tab 3 of the `specforge` workspace: `live · 2 agents`, and the agent was placed under `specguard › 002-speckit-verification` as `idle  [current]` (from `.specify/feature.json`). Herdr's own sidebar grouped it under the `specforge` workspace, because Herdr groups by workspace and SpecForge by the agent's folder. |
+| Linked worktree | `git worktree add ../specforge-003 003-refine-summarization`, Claude Code started there, and the folder registered with `a`: the maintainer confirmed that the agent appears under `specforge-003 › 003-refine-summarization` as `[branch]`, with three agents in total. |
+
+**Findings**
+- **F1 (UI, for a later slice):** the change was hard to notice. All text is the same colour, and the agent summary sits at the end of a long feature line. Ideas: colour the agent states (blocked stands out, idle muted), highlight a feature's line when it has agents, and dim the artifact rows. This is not a 004 requirement. The maintainer wants a small UI design pass later.
+- **F2 (note):** Herdr's sidebar groups agents by workspace, SpecForge by the agent's folder. With several projects in one workspace the two views differ, and SpecForge's is the correct one for features. One workspace per project or feature (the north star) makes them agree.
+
 
 ## Independent Review 1 (T022)
 
@@ -109,4 +130,9 @@ Pending: maintainer.
 
 ## Maintainer decision (T024)
 
-Pending.
+**Accepted** by the maintainer on 2026-11-30, after dogfooding. The listed limitations are approved:
+- the three expected limitations in the quickstart (R3, R5)
+- Review 1 L2 (agents stay visible as UNCERTAIN while Herdr is down) and N4 (an agent ending within about 30 ms may vanish)
+- dogfooding F1 (UI readability, deferred to a later UI slice) and F2 (a note).
+
+No third review. The branch is merged into `main`.

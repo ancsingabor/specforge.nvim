@@ -174,7 +174,7 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [research.md](research
   - `tests/herdr_live.sh`
 
   Record the commit and the results in a new `specs/004-herdr-agent-observer/verification.md`, under "Implementer record".
-- [ ] T021 The maintainer dogfoods, following the quickstart's Dogfooding section (SC-007), on SpecForge itself and at least one other project:
+- [X] T021 The maintainer dogfoods, following the quickstart's Dogfooding section (SC-007), on SpecForge itself and at least one other project:
   - agents on at least two features, one in a worktree and one labelled with the CLI command
   - the source in brackets for each agent
   - a blocked state seen within about 2 s
@@ -194,7 +194,7 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [research.md](research
   - Do not explore. Report only problems that a fix directly caused.
 
   Record the review in `specs/004-herdr-agent-observer/verification.md`.
-- [ ] T024 Maintainer decision: accept, with the listed limitations approved, or reject. Record it in `specs/004-herdr-agent-observer/verification.md`. There is no third review.
+- [X] T024 Maintainer decision: accept, with the listed limitations approved, or reject. Record it in `specs/004-herdr-agent-observer/verification.md`. There is no third review.
 
 ## Dependencies
 
