@@ -2,7 +2,7 @@
 
 ## Implementer record (T020)
 
-**Tested state:** base commit `10cc851` plus the uncommitted implementation of T001–T019 (2026-11-30). Replace this line with the implementation commit once it is committed.
+**Tested state:** the implementation of T001–T019 as committed in `133dc1e` (2026-11-30). The runs below were made on that working tree just before the commit; the Review 1 fixes are also in `133dc1e`.
 
 **Environment:** macOS (Darwin 27.2), Neovim 0.12.2, Herdr 0.9.5 (protocol 22).
 
