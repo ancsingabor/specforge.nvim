@@ -12,6 +12,10 @@ local ROOT = uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(vim.f
 local TMP = uv.fs_realpath(vim.fn.tempname():match('^(.*)/[^/]*$')) .. '/specforge-reader-test-' .. uv.os_getpid()
 vim.fn.mkdir(TMP, 'p')
 TMP = uv.fs_realpath(TMP)
+-- Never reach a real Herdr session (constitution V): Herdr sets these in
+-- every pane. The socket path below does not exist.
+vim.env.HERDR_SOCKET_PATH = TMP .. '/no-herdr.sock'
+vim.env.HERDR_PANE_ID = nil
 local STATE = TMP .. '/state'
 local LOG = TMP .. '/fake.log'
 local FAKE = ROOT .. '/tests/fixtures/fake_provider.sh'
