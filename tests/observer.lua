@@ -1,5 +1,7 @@
 -- Headless acceptance runner for Feature 001.
 --   nvim --headless --clean -l tests/observer.lua
+-- Herdr is pointed at a socket that does not exist, so the dashboard's agent
+-- rows (Feature 004) read "Herdr unavailable"; tests/agents.lua covers them.
 -- Uses isolated editor state and disposable fixtures; exits nonzero on any
 -- failed assertion.
 local uv = vim.uv
@@ -9,6 +11,10 @@ local ROOT = uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(vim.f
 local TMP = uv.fs_realpath(vim.fn.tempname():match('^(.*)/[^/]*$')) .. '/specforge-test-' .. uv.os_getpid()
 vim.fn.mkdir(TMP, 'p')
 TMP = uv.fs_realpath(TMP)
+-- Never reach a real Herdr session (constitution V): Herdr sets these in
+-- every pane. The socket path below does not exist.
+vim.env.HERDR_SOCKET_PATH = TMP .. '/no-herdr.sock'
+vim.env.HERDR_PANE_ID = nil
 local STATE = TMP .. '/state'
 vim.env.XDG_STATE_HOME = STATE
 vim.opt.runtimepath:prepend(ROOT)
@@ -615,7 +621,7 @@ test('US2: every feature folder is observed with inventory, phase and reason', f
   unlock_all()
 end)
 
-test('US2: dashboard expands with Enter, shows unavailable execution status, opens conflicting files', function()
+test('US2: dashboard expands with Enter, shows unavailable agent status, opens conflicting files', function()
   local p, base = seeded_project()
   registry.add(p)
   open_dashboard()
@@ -640,8 +646,9 @@ test('US2: dashboard expands with Enter, shows unavailable execution status, ope
   press('<CR>')
   local t = text()
   check(t:find('004-conflict  Phase unknown — Plan is missing', 1, true), 'conflict reason shown\n' .. t)
-  check(t:find('execution: unavailable', 1, true), 'execution status separate and unavailable')
-  check(not t:lower():find('running') and not t:lower():find('finished') and not t:lower():find('blocked'),
+  check(t:find('agents: Herdr unavailable', 1, true), 'execution status separate and unavailable\n' .. t)
+  local claims = t:lower():gsub('herdr: unavailable — herdr is not running', '')
+  check(not claims:find('running') and not claims:find('finished') and not claims:find('blocked'),
     'no execution claims')
   -- full keyboard path: Enter on the artifact row opens the original
   goto_row('a:' .. p .. SEP .. 'specs/004-conflict/spec.md')
@@ -926,7 +933,10 @@ for _, g in ipairs({
 }) do
   local orig = g[1][g[2]]
   g[1][g[2]] = function(...)
-    __calls[#__calls + 1] = g[2]
+    -- Feature 004: the Herdr boundary's local Unix socket is the one exemption.
+    if not (g[2] == 'new_pipe' and debug.getinfo(2, 'S').source:find('/lua/specforge/herdr.lua', 1, true)) then
+      __calls[#__calls + 1] = g[2]
+    end
     return orig(...)
   end
 end
@@ -1076,7 +1086,11 @@ test('SC-004: each observer operation preserves inventory and bytes; no network 
   for i, g in ipairs(guarded) do
     saved[i] = g[1][g[2]]
     g[1][g[2]] = function(...)
-      calls[#calls + 1] = g[2]
+      -- Feature 004: pipes opened by the Herdr boundary (a local Unix socket,
+      -- here one that does not exist) are the one exemption.
+      if not (g[2] == 'new_pipe' and debug.getinfo(2, 'S').source:find('/lua/specforge/herdr.lua', 1, true)) then
+        calls[#calls + 1] = g[2]
+      end
       return saved[i](...)
     end
   end

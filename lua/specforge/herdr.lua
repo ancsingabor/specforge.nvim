@@ -1,0 +1,647 @@
+-- Herdr integration boundary (Feature 004). The only module that opens
+-- Herdr's socket. It sends only the methods on ALLOWED, validates every
+-- response it uses, and keeps one connection state per open observer.
+-- Agent state comes only from session.snapshot; events only schedule a
+-- re-read (see specs/004-herdr-agent-observer/contracts/herdr.md).
+local uv = vim.uv
+
+local M = {}
+
+M.MIN_VERSION = '0.9.5'
+M.ALLOWED = { ping = true, ['session.snapshot'] = true, ['events.subscribe'] = true, ['pane.focus'] = true }
+M.CONNECT_TIMEOUT_MS = 2000
+M.REPLY_TIMEOUT_MS = 3000
+M.READ_DELAY_MS = 100
+M.BACKOFF_MS = { 500, 1000, 2000, 5000, 10000 }
+M.SESSION_EVENTS = {
+  'pane.created', 'pane.closed', 'pane.exited', 'pane.agent_detected', 'pane.moved',
+  'workspace.metadata_updated', 'workspace.closed',
+}
+
+---------------------------------------------------------------------------
+-- Transport
+---------------------------------------------------------------------------
+
+--- $HERDR_SOCKET_PATH, else vim.g.specforge.herdr_socket, else the default.
+function M.socket_path()
+  local env = vim.env.HERDR_SOCKET_PATH
+  if type(env) == 'string' and env ~= '' then
+    return env
+  end
+  local cfg = type(vim.g.specforge) == 'table' and vim.g.specforge.herdr_socket or nil
+  if type(cfg) == 'string' and cfg ~= '' then
+    return vim.fs.normalize(cfg)
+  end
+  return (uv.os_homedir() or '') .. '/.config/herdr/herdr.sock'
+end
+
+local function display(path)
+  local home = uv.os_homedir()
+  if home and home ~= '' and path:sub(1, #home + 1) == home .. '/' then
+    return '~' .. path:sub(#home + 1)
+  end
+  return path
+end
+
+local function connect_error(err, path)
+  if tostring(err):match('ENOENT') then
+    return 'Herdr is not running (no socket at ' .. display(path) .. ')'
+  end
+  return 'Herdr is not reachable'
+end
+
+local function decode(line)
+  local ok, obj = pcall(vim.json.decode, line, { luanil = { object = true, array = true } })
+  if ok and type(obj) == 'table' then
+    return obj
+  end
+  return nil
+end
+
+local inflight = {} -- cancel functions of requests still waiting for a reply
+
+local next_id = 0
+local function new_id()
+  next_id = next_id + 1
+  return 'specforge-' .. uv.os_getpid() .. '-' .. next_id
+end
+
+local function close_handle(h)
+  if h and not h:is_closing() then
+    h:close()
+  end
+end
+
+--- Send one request on its own connection. cb(err, result, kind) on the
+--- main loop; kind is 'transport' (not reachable) or 'server' (error reply).
+function M.request(method, params, cb)
+  if not M.ALLOWED[method] then
+    error('specforge.herdr: method not allowed: ' .. tostring(method), 2)
+  end
+  local path = M.socket_path()
+  local pipe = uv.new_pipe(false)
+  local timer = uv.new_timer()
+  local done = false
+  local cancel
+  local function deliver(err, raw, kind)
+    if kind ~= 'raw' then
+      return cb(err, nil, kind)
+    end
+    local obj = decode(raw)
+    if not obj then
+      return cb('incompatible Herdr interface: reply is not JSON', nil, 'invalid')
+    end
+    if type(obj.error) == 'table' then
+      return cb(tostring(obj.error.code) .. ': ' .. tostring(obj.error.message), nil, 'server')
+    end
+    return cb(nil, obj.result)
+  end
+  local function finish(err, raw, kind)
+    if done then
+      return
+    end
+    done = true
+    inflight[cancel] = nil
+    timer:stop()
+    close_handle(timer)
+    close_handle(pipe)
+    vim.schedule(function()
+      deliver(err, raw, kind)
+    end)
+  end
+  --- Close the connection without calling back (M.stop).
+  cancel = function()
+    if not done then
+      done = true
+      inflight[cancel] = nil
+      timer:stop()
+      close_handle(timer)
+      close_handle(pipe)
+    end
+  end
+  inflight[cancel] = true
+  timer:start(M.CONNECT_TIMEOUT_MS, 0, function()
+    finish('Herdr is not reachable', nil, 'transport')
+  end)
+  local line = vim.json.encode({ id = new_id(), method = method, params = params or vim.empty_dict() }) .. '\n'
+  pipe:connect(path, function(cerr)
+    if done then
+      return
+    end
+    if cerr then
+      finish(connect_error(cerr, path), nil, 'transport')
+      return
+    end
+    timer:stop()
+    timer:start(M.REPLY_TIMEOUT_MS, 0, function()
+      finish('Herdr is not reachable', nil, 'transport')
+    end)
+    pipe:write(line)
+    local buf = ''
+    pipe:read_start(function(rerr, chunk)
+      if rerr then
+        finish('Herdr is not reachable', nil, 'transport')
+      elseif not chunk then
+        finish('Herdr closed the connection without a reply', nil, 'transport')
+      else
+        buf = buf .. chunk
+        local first = buf:match('^(.-)\n')
+        if first then
+          finish(nil, first, 'raw')
+        end
+      end
+    end)
+  end)
+end
+
+--- Open an event stream. on_start() after subscription_started, on_line(obj)
+--- for each later {event, data} line, on_end(reason, kind) once on EOF, an
+--- error line, a socket error or an invalid line. All on the main loop.
+--- Returns a handle with close(); after close no callback runs.
+function M.subscribe(subs, on_line, on_end, on_start)
+  local path = M.socket_path()
+  local pipe = uv.new_pipe(false)
+  local timer = uv.new_timer()
+  local h = { closed = false }
+  local started, ended = false, false
+  local function stop_timer()
+    if not timer:is_closing() then
+      timer:stop()
+      timer:close()
+    end
+  end
+  function h.close()
+    h.closed = true
+    stop_timer()
+    close_handle(pipe)
+  end
+  local function finish(reason, kind)
+    if ended then
+      return
+    end
+    ended = true
+    stop_timer()
+    close_handle(pipe)
+    vim.schedule(function()
+      if not h.closed then
+        h.closed = true
+        on_end(reason, kind)
+      end
+    end)
+  end
+  local function handle_line(line)
+    vim.schedule(function()
+      if h.closed then
+        return
+      end
+      local obj = decode(line)
+      if not obj then
+        return finish('incompatible Herdr interface: event line is not JSON', 'invalid')
+      end
+      if type(obj.error) == 'table' then
+        if obj.error.code == 'events_lost' then
+          return finish('events lost', 'lost')
+        end
+        return finish(tostring(obj.error.code) .. ': ' .. tostring(obj.error.message), 'server')
+      end
+      if not started then
+        if type(obj.result) == 'table' and obj.result.type == 'subscription_started' then
+          started = true
+          if on_start then
+            on_start()
+          end
+        else
+          finish('incompatible Herdr interface: subscription not started', 'invalid')
+        end
+        return
+      end
+      if type(obj.event) ~= 'string' then
+        return finish('incompatible Herdr interface: event line has no event', 'invalid')
+      end
+      on_line(obj)
+    end)
+  end
+  timer:start(M.CONNECT_TIMEOUT_MS, 0, function()
+    finish('Herdr is not reachable', 'transport')
+  end)
+  local req = vim.json.encode({ id = new_id(), method = 'events.subscribe', params = { subscriptions = subs } }) .. '\n'
+  pipe:connect(path, function(cerr)
+    if ended or h.closed then
+      return
+    end
+    if cerr then
+      return finish(connect_error(cerr, path), 'transport')
+    end
+    timer:stop()
+    timer:start(M.REPLY_TIMEOUT_MS, 0, function()
+      if not started then
+        finish('Herdr is not reachable', 'transport')
+      end
+    end)
+    pipe:write(req)
+    local buf = ''
+    pipe:read_start(function(rerr, chunk)
+      if rerr then
+        return finish('event stream failed', 'transport')
+      end
+      if not chunk then
+        -- Deliver lines already received before reporting the end.
+        vim.schedule(function()
+          finish('Herdr closed the event stream', 'eof')
+        end)
+        return
+      end
+      buf = buf .. chunk
+      while true do
+        local line, rest = buf:match('^(.-)\n(.*)$')
+        if not line then
+          break
+        end
+        buf = rest
+        if line ~= '' then
+          handle_line(line)
+        end
+      end
+    end)
+  end)
+  return h
+end
+
+---------------------------------------------------------------------------
+-- Validation (data model: Validation of Herdr responses)
+---------------------------------------------------------------------------
+
+local function parse_version(v)
+  local a, b, c = tostring(v):match('^v?(%d+)%.(%d+)%.(%d+)')
+  if not a then
+    return nil
+  end
+  return { tonumber(a), tonumber(b), tonumber(c) }
+end
+
+function M.version_ok(v)
+  local have, need = parse_version(v), parse_version(M.MIN_VERSION)
+  if not have then
+    return false
+  end
+  for i = 1, 3 do
+    if have[i] ~= need[i] then
+      return have[i] > need[i]
+    end
+  end
+  return true
+end
+
+local function is_int(x)
+  return type(x) == 'number' and x == math.floor(x)
+end
+
+--- Returns nil when ok, else a reason.
+function M.validate_ping(r)
+  if type(r) ~= 'table' or r.type ~= 'pong' then
+    return 'incompatible Herdr interface: ping.type is not "pong"'
+  end
+  if type(r.version) ~= 'string' then
+    return 'incompatible Herdr interface: ping.version missing'
+  end
+  if not is_int(r.protocol) then
+    return 'incompatible Herdr interface: ping.protocol missing'
+  end
+  if not M.version_ok(r.version) then
+    return 'Herdr ' .. r.version .. ' found; SpecForge needs ' .. M.MIN_VERSION .. ' or later'
+  end
+  return nil
+end
+
+local function is_array(x)
+  return type(x) == 'table' and (next(x) == nil or vim.islist(x))
+end
+
+--- Returns nil when ok, else the path of the first failing field.
+function M.validate_snapshot(r)
+  if type(r) ~= 'table' or type(r.snapshot) ~= 'table' then
+    return 'snapshot'
+  end
+  local s = r.snapshot
+  if s.version == nil then
+    return 'snapshot.version'
+  end
+  for _, k in ipairs({ 'panes', 'workspaces', 'agents' }) do
+    if not is_array(s[k]) then
+      return 'snapshot.' .. k
+    end
+  end
+  local opt_str = { 'cwd', 'foreground_cwd', 'agent', 'display_agent' }
+  for i, p in ipairs(s.panes) do
+    local at = 'snapshot.panes[' .. i .. ']'
+    if type(p) ~= 'table' then
+      return at
+    end
+    for _, k in ipairs({ 'pane_id', 'workspace_id', 'agent_status' }) do
+      if type(p[k]) ~= 'string' then
+        return at .. '.' .. k
+      end
+    end
+    for _, k in ipairs(opt_str) do
+      if p[k] ~= nil and type(p[k]) ~= 'string' then
+        return at .. '.' .. k
+      end
+    end
+    for _, k in ipairs({ 'tokens', 'state_labels' }) do
+      if p[k] ~= nil and type(p[k]) ~= 'table' then
+        return at .. '.' .. k
+      end
+    end
+  end
+  for i, w in ipairs(s.workspaces) do
+    local at = 'snapshot.workspaces[' .. i .. ']'
+    if type(w) ~= 'table' or type(w.workspace_id) ~= 'string' then
+      return at .. '.workspace_id'
+    end
+    if w.tokens ~= nil and type(w.tokens) ~= 'table' then
+      return at .. '.tokens'
+    end
+  end
+  for i, a in ipairs(s.agents) do
+    if type(a) ~= 'table' or type(a.pane_id) ~= 'string' then
+      return 'snapshot.agents[' .. i .. '].pane_id'
+    end
+  end
+  return nil
+end
+
+---------------------------------------------------------------------------
+-- Connection state machine (data model diagram)
+---------------------------------------------------------------------------
+
+local C = nil -- current connection, nil when stopped
+local generation = 0
+
+local function alive(c)
+  return C == c and c ~= nil
+end
+
+local function notify(c, fresh)
+  if not alive(c) then
+    return
+  end
+  c.on_change({
+    status = c.status, reason = c.reason, version = c.version, protocol = c.protocol,
+    snapshot = c.snapshot, confirmed_at = c.confirmed_at, fresh = fresh or false,
+  })
+end
+
+local function close_subs(c)
+  if c.sub then
+    c.sub.close()
+    c.sub = nil
+  end
+  if c.pending then
+    c.pending.close()
+    c.pending = nil
+  end
+end
+
+local function stop_timer(c, key)
+  local t = c[key]
+  c[key] = nil
+  if t and not t:is_closing() then
+    t:stop()
+    t:close()
+  end
+end
+
+local connect -- forward
+
+local function schedule_retry(c)
+  c.retry = math.min(c.retry + 1, #M.BACKOFF_MS)
+  stop_timer(c, 'retry_timer')
+  c.retry_timer = uv.new_timer()
+  c.retry_timer:start(M.BACKOFF_MS[c.retry], 0, function()
+    vim.schedule(function()
+      if alive(c) then
+        stop_timer(c, 'retry_timer')
+        connect(c)
+      end
+    end)
+  end)
+end
+
+--- Events may have been missed, or Herdr went away: mark uncertain (or
+--- unavailable when nothing was confirmed yet) and reconnect with back-off.
+local function lost(c, reason)
+  if not alive(c) then
+    return
+  end
+  c.epoch = c.epoch + 1
+  close_subs(c)
+  stop_timer(c, 'read_timer')
+  c.reading, c.again = false, false
+  if c.snapshot then
+    c.status, c.reason = 'uncertain', reason .. '; re-reading'
+  else
+    c.status, c.reason = 'unavailable', reason
+  end
+  notify(c)
+  schedule_retry(c)
+end
+
+local function incompatible(c, reason)
+  if not alive(c) then
+    return
+  end
+  c.epoch = c.epoch + 1
+  close_subs(c)
+  stop_timer(c, 'read_timer')
+  stop_timer(c, 'retry_timer')
+  c.status, c.reason, c.snapshot = 'incompatible', reason, nil
+  notify(c)
+end
+
+local function subscriptions(ids)
+  local subs = {}
+  for _, t in ipairs(M.SESSION_EVENTS) do
+    subs[#subs + 1] = { type = t }
+  end
+  for _, id in ipairs(ids) do
+    subs[#subs + 1] = { type = 'pane.agent_status_changed', pane_id = id }
+  end
+  return subs
+end
+
+local function pane_ids(snapshot)
+  local ids = {}
+  for _, p in ipairs(snapshot.panes) do
+    ids[#ids + 1] = p.pane_id
+  end
+  table.sort(ids)
+  return ids
+end
+
+local read, schedule_read -- forward
+
+--- Open a stream for `ids`; once it has started it replaces the current one
+--- (new first, then the old one is closed), then after() runs.
+local function open_sub(c, ids, after)
+  local epoch = c.epoch
+  if c.pending then
+    c.pending.close()
+  end
+  local h
+  h = M.subscribe(subscriptions(ids), function()
+    if alive(c) and c.sub == h then
+      schedule_read(c)
+    end
+  end, function(reason, kind)
+    if not alive(c) or c.epoch ~= epoch or (c.sub ~= h and c.pending ~= h) then
+      return
+    end
+    if kind == 'invalid' then
+      incompatible(c, reason)
+    else
+      lost(c, reason)
+    end
+  end, function()
+    if not alive(c) or c.epoch ~= epoch or c.pending ~= h then
+      return
+    end
+    local old = c.sub
+    c.sub, c.pending, c.ids = h, nil, ids
+    if old then
+      old.close()
+    end
+    after()
+  end)
+  c.pending = h
+end
+
+read = function(c)
+  if not alive(c) then
+    return
+  end
+  if c.reading then
+    c.again = true
+    return
+  end
+  c.reading, c.again = true, false
+  local epoch = c.epoch
+  M.request('session.snapshot', {}, function(err, res, kind)
+    if not alive(c) or c.epoch ~= epoch then
+      return
+    end
+    c.reading = false
+    if err then
+      if kind == 'invalid' then
+        return incompatible(c, err)
+      end
+      return lost(c, err)
+    end
+    local bad = M.validate_snapshot(res)
+    if bad then
+      return incompatible(c, 'incompatible Herdr interface: ' .. bad .. ' missing or invalid')
+    end
+    c.snapshot = res.snapshot
+    c.status, c.reason, c.retry = 'live', nil, 0
+    c.confirmed_at = os.time()
+    notify(c, true)
+    local ids = pane_ids(res.snapshot)
+    if not vim.deep_equal(ids, c.ids) then
+      open_sub(c, ids, function()
+        read(c)
+      end)
+    elseif c.again then
+      read(c)
+    end
+  end)
+end
+
+schedule_read = function(c)
+  if not alive(c) or c.read_timer then
+    return
+  end
+  c.read_timer = uv.new_timer()
+  c.read_timer:start(M.READ_DELAY_MS, 0, function()
+    vim.schedule(function()
+      if alive(c) then
+        stop_timer(c, 'read_timer')
+        read(c)
+      end
+    end)
+  end)
+end
+
+connect = function(c)
+  c.epoch = c.epoch + 1
+  local epoch = c.epoch
+  if not c.snapshot and c.status ~= 'connecting' and c.status ~= 'unavailable' then
+    c.status, c.reason = 'connecting', nil
+    notify(c)
+  end
+  M.request('ping', {}, function(err, res, kind)
+    if not alive(c) or c.epoch ~= epoch then
+      return
+    end
+    if err then
+      if kind == 'invalid' then
+        return incompatible(c, err)
+      end
+      if c.snapshot then
+        return lost(c, err)
+      end
+      c.status, c.reason = 'unavailable', err
+      notify(c)
+      return schedule_retry(c)
+    end
+    local bad = M.validate_ping(res)
+    if bad then
+      return incompatible(c, bad)
+    end
+    c.version, c.protocol = res.version, res.protocol
+    c.ids = nil -- force a fresh subscription
+    open_sub(c, c.snapshot and pane_ids(c.snapshot) or {}, function()
+      read(c)
+    end)
+  end)
+end
+
+--- Start observing. on_change(state) runs after every change of status and
+--- every successful snapshot read. Replaces any earlier connection.
+function M.start(on_change)
+  M.stop()
+  generation = generation + 1
+  C = { gen = generation, on_change = on_change, status = 'connecting', retry = 0, epoch = 0 }
+  notify(C)
+  connect(C)
+end
+
+--- Close every connection and timer; no callback runs afterwards.
+function M.stop()
+  local c = C
+  C = nil
+  for cancel in pairs(inflight) do
+    cancel()
+  end
+  if c then
+    close_subs(c)
+    stop_timer(c, 'read_timer')
+    stop_timer(c, 'retry_timer')
+  end
+end
+
+--- Re-read the snapshot as an event would.
+function M.resync()
+  if C and C.status == 'live' then
+    schedule_read(C)
+  end
+end
+
+--- Ask Herdr to focus a pane (the only request that changes anything).
+function M.focus(pane_id, cb)
+  M.request('pane.focus', { pane_id = pane_id }, cb)
+end
+
+function M.status()
+  return C and C.status or nil
+end
+
+return M

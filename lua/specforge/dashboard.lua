@@ -1,12 +1,17 @@
 -- Read-only scratch dashboard: rendering, keyboard actions and refresh
--- lifecycle. Observations live in memory for the editor session.
+-- lifecycle. Observations live in memory for the editor session. While it
+-- is open it also observes Herdr (Feature 004): a Herdr status line, agent
+-- rows under each feature, a "Feature unknown" group, and the f key that
+-- focuses an agent's pane. Agent state lives only while the buffer exists.
 local observer = require('specforge.observer')
 local registry = require('specforge.registry')
 local reader = require('specforge.reader')
+local herdr = require('specforge.herdr')
+local agents = require('specforge.agents')
 
 local M = {}
 
-local HINTS = '[j/k] move  [Enter] expand/open  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [q] close'
+local HINTS = '[j/k] move  [Enter] expand/open  [f] focus agent  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [q] close'
 local MAX_MESSAGES = 40
 
 local S = {
@@ -21,6 +26,11 @@ local S = {
   messages = {},
   rows = {}, -- line number -> row
   refreshes = 0, -- completed refresh requests (diagnostics/tests)
+  herdr = nil, -- last herdr on_change state
+  agents = nil, -- last agents.build result
+  seen = {}, -- pane_id -> last agent view (ended tracking)
+  build_token = 0,
+  stale = true, -- agent rows not yet rebuilt from a snapshot confirmed while live
 }
 M._state = S
 
@@ -139,6 +149,95 @@ local function project_status(p)
   return table.concat(parts, ' · ')
 end
 
+local function herdr_line()
+  local h = S.herdr
+  if not h or h.status == 'connecting' then
+    return 'Herdr: connecting…'
+  end
+  local v = agents.sanitize(h.version or '?')
+  if h.status == 'live' then
+    local a = S.agents
+    local line = string.format('Herdr %s · live · %d agent%s', v, a and a.total or 0, (a and a.total == 1) and '' or 's')
+    if a and a.outside > 0 then
+      line = line .. string.format(' · %d outside registered projects', a.outside)
+    end
+    return line
+  elseif h.status == 'uncertain' then
+    return string.format('Herdr %s · UNCERTAIN — %s', v, agents.sanitize(h.reason))
+  end
+  return string.format('Herdr: %s — %s', h.status, agents.sanitize(h.reason))
+end
+
+--- Agents placed under one feature, or nil when Herdr is not observed.
+local function feature_agents(path, fid)
+  local a = S.agents
+  local t = a and a.by_feature[path]
+  return t and t[fid] or {}
+end
+
+--- True while agent rows may show state Herdr has not confirmed: the
+--- connection was not live, or is live again but the views are still
+--- built from a snapshot read before that (FR-005).
+local function rows_uncertain()
+  local h = S.herdr
+  return h and (h.status == 'uncertain' or (h.status == 'live' and S.stale))
+end
+
+local function uncertain_reason()
+  if S.herdr.status == 'uncertain' then
+    return agents.sanitize(S.herdr.reason)
+  end
+  return 're-reading after reconnecting'
+end
+
+local function agent_summary(path, fid)
+  local h = S.herdr
+  if not h or h.status == 'connecting' then
+    return 'connecting…'
+  elseif h.status == 'unavailable' then
+    return 'Herdr unavailable'
+  elseif h.status == 'incompatible' then
+    return 'Herdr incompatible'
+  elseif rows_uncertain() then
+    return 'uncertain'
+  end
+  local list = feature_agents(path, fid)
+  if #list == 0 then
+    return 'none'
+  end
+  local counts = {}
+  for _, v in ipairs(list) do
+    counts[v.state] = (counts[v.state] or 0) + 1
+  end
+  local parts = {}
+  for _, st in ipairs(agents.STATES) do
+    if counts[st] then
+      parts[#parts + 1] = counts[st] .. ' ' .. st
+    end
+  end
+  return table.concat(parts, ', ')
+end
+
+local function agent_text(v, tail)
+  local text = string.format('Agent %s (pane %s)  %s', agents.sanitize(v.name), agents.sanitize(v.pane_id), v.state)
+  if v.status_text then
+    text = text .. '  "' .. agents.sanitize(v.status_text) .. '" (agent-reported)'
+  end
+  if rows_uncertain() then
+    text = text .. '  UNCERTAIN — ' .. uncertain_reason()
+  end
+  return text .. tail
+end
+
+local function agent_row(v)
+  return { kind = 'agent', id = 'g:' .. v.pane_id, pane_id = v.pane_id }
+end
+
+local function herdr_observed()
+  local h = S.herdr
+  return h and (h.status == 'live' or h.status == 'uncertain')
+end
+
 local function build()
   local lines, rows = {}, {}
   local function add(text, row)
@@ -149,6 +248,7 @@ local function build()
   end
   add('SpecForge — Spec Kit projects (read-only)')
   add(HINTS)
+  add(herdr_line())
   add('')
   if #S.order == 0 then
     add('No projects registered. Press a to add a checkout, or d to discover projects under a folder you approve.')
@@ -192,7 +292,7 @@ local function build()
           if f.outdated then
             status = status .. ' · OUTDATED — ' .. f.outdated
           end
-          add(head .. status .. ' · execution: unavailable', { kind = 'feature', id = fid, path = path })
+          add(head .. status .. ' · agents: ' .. agent_summary(path, f.id), { kind = 'feature', id = fid, path = path })
           if fopen then
             if #f.artifacts == 0 then
               add('        No artifacts could be listed.')
@@ -203,8 +303,25 @@ local function build()
                 state_text(art), S.item_errors[aid] and ('  ERROR: ' .. S.item_errors[aid]) or ''),
                 { kind = 'artifact', id = aid, path = path, art = art })
             end
-            add('        Execution status: unavailable (no live agent observation)')
+            if not herdr_observed() then
+              add('        Agents: not observed (' .. herdr_line() .. ')')
+            else
+              local list = feature_agents(path, f.id)
+              if #list == 0 then
+                add('        No agent is working on this feature.')
+              end
+              for _, v in ipairs(list) do
+                add('        ' .. agent_text(v, '  [' .. v.source .. ']'), agent_row(v))
+              end
+            end
           end
+        end
+      end
+      local unknown = herdr_observed() and S.agents and S.agents.unknown[path]
+      if unknown and #unknown > 0 then
+        add('    Feature unknown')
+        for _, v in ipairs(unknown) do
+          add('        ' .. agent_text(v, '  — ' .. agents.sanitize(v.reason)), agent_row(v))
         end
       end
     end
@@ -263,13 +380,72 @@ local function render()
           first = lnum
         end
       end
-      local cur = vim.api.nvim_win_get_cursor(win)[1]
-      target = (rows[cur] and cur) or first or math.min(cur, #lines)
+      local cur = math.min(vim.api.nvim_win_get_cursor(win)[1], #lines)
+      for lnum = cur, 1, -1 do
+        if rows[lnum] then
+          target = lnum
+          break
+        end
+      end
+      target = target or first or cur
     end
     vim.api.nvim_win_set_cursor(win, { target, 0 })
   end
 end
 M._render = render
+
+---------------------------------------------------------------------------
+-- Herdr observation (Feature 004)
+---------------------------------------------------------------------------
+
+--- Place the agents of the last confirmed snapshot. No Herdr request.
+local function rebuild_agents()
+  local h = S.herdr
+  if not is_open() or not h or not h.snapshot then
+    return
+  end
+  S.build_token = S.build_token + 1
+  local token, session = S.build_token, S.session
+  local observations = {}
+  for _, path in ipairs(S.order) do
+    observations[path] = S.projects[path] and S.projects[path].obs or nil
+  end
+  agents.build(h.snapshot, vim.list_slice(S.order), observations, vim.env.HERDR_PANE_ID, S.seen, function(result)
+    if S.session ~= session or S.build_token ~= token or not is_open() then
+      return
+    end
+    S.agents, S.seen = result, result.seen
+    if S.herdr and S.herdr.status == 'live' and S.herdr.snapshot == h.snapshot then
+      S.stale = false
+    end
+    render()
+  end)
+end
+M._rebuild_agents = rebuild_agents
+
+local function on_herdr_change(session)
+  return function(state)
+    if S.session ~= session or not is_open() then
+      return
+    end
+    S.herdr = state
+    if state.status ~= 'live' then
+      S.stale = true
+    end
+    if state.snapshot then
+      rebuild_agents()
+    else
+      S.agents = nil
+    end
+    render()
+  end
+end
+
+local function stop_herdr()
+  herdr.stop()
+  S.herdr, S.agents, S.seen, S.stale = nil, nil, {}, true
+  S.build_token = S.build_token + 1
+end
 
 ---------------------------------------------------------------------------
 -- Refresh lifecycle (T015)
@@ -322,6 +498,7 @@ local function refresh_one(path, on_done)
           p.error = result.error
         end
         render()
+        rebuild_agents()
       end
       S.refreshes = S.refreshes + 1
       if on_done then
@@ -695,6 +872,36 @@ function M.remove_selected()
   render()
 end
 
+--- Focus the agent pane under the cursor in Herdr (FR-010).
+function M.focus_selected(on_done)
+  local row = current_row()
+  if not row or row.kind ~= 'agent' then
+    message('Put the cursor on an agent to focus it')
+    render()
+    if on_done then
+      on_done(false)
+    end
+    return
+  end
+  local session = S.session
+  herdr.focus(row.pane_id, function(err, _, kind)
+    if S.session ~= session then
+      return
+    end
+    if err and kind == 'transport' then
+      message('Cannot focus agent pane ' .. agents.sanitize(row.pane_id) .. ': ' .. agents.sanitize(err))
+      render()
+    elseif err then
+      message('Agent pane ' .. agents.sanitize(row.pane_id) .. ' is gone')
+      herdr.resync()
+      render()
+    end
+    if on_done then
+      on_done(err == nil)
+    end
+  end)
+end
+
 local function move(delta)
   local win = vim.fn.bufwinid(S.buf)
   if win == -1 then
@@ -743,6 +950,7 @@ local function create_buffer()
   map('j', function() move(1) end, 'Next row')
   map('k', function() move(-1) end, 'Previous row')
   map('<CR>', function() M.activate() end, 'Expand or open')
+  map('f', function() M.focus_selected() end, 'Focus agent pane in Herdr')
   map('a', M.prompt_register, 'Register checkout')
   map('d', M.prompt_discover, 'Discover projects')
   map('r', function() M.refresh() end, 'Refresh registered projects')
@@ -754,6 +962,7 @@ local function create_buffer()
     once = true,
     callback = function()
       S.session = S.session + 1 -- invalidate in-flight work
+      stop_herdr()
       S.buf = nil
       S.rows = {}
       for _, p in pairs(S.projects) do
@@ -792,6 +1001,8 @@ function M.open(on_done)
   S.buf = create_buffer()
   show_in_current_window()
   reload_membership()
+  S.herdr, S.agents, S.seen, S.stale = nil, nil, {}, true
+  herdr.start(on_herdr_change(S.session))
   M.refresh(function()
     if on_done then
       on_done(true)
@@ -803,6 +1014,7 @@ end
 --- Reset module state (tests only).
 function M._reset()
   M.close()
+  stop_herdr()
   S.session = S.session + 1
   S.members, S.order, S.registry_errors = {}, {}, {}
   S.projects, S.expanded, S.item_errors, S.messages, S.rows = {}, {}, {}, {}, {}

@@ -21,6 +21,8 @@ Herdr: unavailable — Herdr is not running (no socket at ~/.config/herdr/herdr.
 Herdr: incompatible — Herdr 0.9.3 found; SpecForge needs 0.9.5 or later
 ```
 
+Until Herdr has answered for the first time after opening, the line reads `Herdr: connecting…` and the feature summaries read `agents: connecting…`.
+
 On each feature line, ` · execution: unavailable` is replaced by a summary of the agents' states:
 
 ```text
@@ -39,7 +41,7 @@ Under an expanded feature, `Execution status: unavailable …` is replaced by on
         Agent claude (pane w1:p4)  working  UNCERTAIN — events lost; re-reading      [label]
 ```
 
-With no agents, the feature shows `No agent is working on this feature.`
+With no agents, the feature shows `No agent is working on this feature.` When Herdr is not observed (connecting, unavailable or incompatible), it shows `Agents: not observed (<Herdr line>)` instead, so the absence of agents is never claimed without a confirmed snapshot.
 
 Under an expanded project, after its features, comes a group for agents the rule could not place:
 

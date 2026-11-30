@@ -10,14 +10,14 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [research.md](research
 
 ## Phase 1 — Setup
 
-- [ ] T001 [P] Create `tests/agents.lua` with the same runner as `tests/observer.lua`: an isolated `XDG_STATE_HOME`, `test(name, fn)` and `check`, a nonzero exit on failure, and the temporary directory removed at the end.
+- [X] T001 [P] Create `tests/agents.lua` with the same runner as `tests/observer.lua`: an isolated `XDG_STATE_HOME`, `test(name, fn)` and `check`, a nonzero exit on failure, and the temporary directory removed at the end.
   - **Fake server:** add `fake_herdr(opts)`, a `vim.uv.new_pipe()` server on `<TMP>/herdr.sock`.
     - It answers each line-delimited JSON request from a script: `ping` → `{type="pong", version=opts.version or "0.9.5", protocol=22}`; `session.snapshot` → `{type="snapshot", snapshot=<current table>}`; `pane.focus` → `{type="ok"}`, or an `error` when the pane is unknown.
     - It closes each connection after the reply. The only exception is `events.subscribe`: that connection replies `{"result":{"type":"subscription_started"}}` and stays open as a stream.
   - **Controls:** `set_snapshot(t)`, `emit(event, data)` (writes `{"event","data"}` to every open stream), `lose_events()` (writes `{"id":…,"error":{"code":"events_lost",…}}`, then closes the streams), `drop_streams()` (EOF), `stop()` and `start()` (the same path, for a restart), `refuse()` (the socket file exists but nothing listens) and `requests` (a log of `{method, params}`).
   - **Helpers:** add `wait_until(pred, ms)`, built on `vim.wait`.
   - **Isolation (constitution V):** at the top of the file, before any `require('specforge.…')`, set `vim.env.HERDR_SOCKET_PATH = TMP .. '/herdr.sock'` (the fake server's path) and `vim.env.HERDR_PANE_ID = nil`, so no case can reach the Herdr session the tests run in. Only A1 sets `HERDR_PANE_ID`, on purpose, and clears it afterwards.
-- [ ] T002 [P] In `tests/agents.lua`, add fixture helpers.
+- [X] T002 [P] In `tests/agents.lua`, add fixture helpers.
   - `make_checkout(name, opts)` creates a temporary git repository with the SpecForge layout (`.specify/memory/constitution.md`, plus `specs/003-a/spec.md`, `specs/004-b/spec.md` and `specs/005-c/spec.md`), an initial commit, an optional branch `opts.branch` and an optional `.specify/feature.json` holding `{"feature_directory":"specs/<id>"}`.
   - `make_worktree(main, rel, branch)` creates a linked worktree **inside** the main checkout, for example `<main>/.claude/worktrees/w5` (R8).
   - `register(path)` registers through `require('specforge.registry')`, as `tests/observer.lua` does.
@@ -26,7 +26,7 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [research.md](research
 
 ## Phase 2 — Foundations (block every user story)
 
-- [ ] T003 Create `lua/specforge/agents.lua` with pure functions (no I/O):
+- [X] T003 Create `lua/specforge/agents.lua` with pure functions (no I/O):
   - **`sanitize(s)`:** for a non-string, return `''`. Remove C0 and C1 control characters and ESC sequences. Replace newlines and tabs with spaces. Collapse runs of spaces. Cut to 80 characters, ending in `…` (R10).
   - **`checkout_for(place, checkouts)`:** of the canonical checkout paths that contain `place`, return the one with the **longest** path, or nil (R8).
   - **`place(agent, ctx)`:** apply the FR-002 rule from the data model, where `ctx = { features = {ids}, pane_token, workspace_token, branch, current }`.
@@ -42,12 +42,12 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [research.md](research
 
     Panes in `seen` that are still in `snapshot.panes` but are no longer agents become views with `state='ended'`. The function returns the views and the updated `seen` (R5).
   - **`sort(views)`:** order by state (blocked, working, idle, done, unknown, ended), then by `pane_id`.
-- [ ] T004 In `tests/agents.lua`, add pure tests for T003:
+- [X] T004 In `tests/agents.lua`, add pure tests for T003:
   - **Placement:** label by full ID, by prefix, and an ambiguous prefix. A workspace token used only when the pane has none. An invalid label that does not fall through to a valid branch. Branch `005-x` and branch `005`. A branch with no matching feature that falls back to the current feature. A detached HEAD. The longest checkout path for a worktree nested in the main checkout (A2).
   - **Sanitizing:** for A10, ESC `\27[31m`, NUL, `\n` and 5,000 characters all come out cleaned and cut to 80 characters with `…`.
   - **Views:** a plain shell, and the pane matching the given own pane ID, are not views. An unknown `agent_status` becomes `unknown`. Ended is tracked across two snapshots, and the view is dropped when the pane is gone.
   - **Order:** the sort order is correct.
-- [ ] T005 Create `lua/specforge/herdr.lua`, the transport part:
+- [X] T005 Create `lua/specforge/herdr.lua`, the transport part:
   - **`socket_path()`:** `$HERDR_SOCKET_PATH`, else `(vim.g.specforge or {}).herdr_socket`, else `~/.config/herdr/herdr.sock` (R9).
   - **`ALLOWED = {ping=true, ['session.snapshot']=true, ['events.subscribe']=true, ['pane.focus']=true}`**
   - **`request(method, params, cb)`:**
@@ -60,7 +60,7 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [research.md](research
   - **Validation:**
     - `validate_ping(r)` checks the required `ping` fields from the data model, and returns `version too old` when the version is below `0.9.5` (numeric semver comparison).
     - `validate_snapshot(r)` checks the required snapshot fields and the types of the optional ones, returning the path of the first failing field, for example `snapshot.panes[2].pane_id`.
-- [ ] T006 In `lua/specforge/herdr.lua`, add the connection state machine `M.start(on_change)` and `M.stop()`, following the data model diagram:
+- [X] T006 In `lua/specforge/herdr.lua`, add the connection state machine `M.start(on_change)` and `M.stop()`, following the data model diagram:
   - **On connect:** `connecting` → `ping` → subscribe (session-wide types from the [contract](contracts/herdr.md), plus one `pane.agent_status_changed` with `pane_id` for every pane in the last snapshot) → `session.snapshot` → `live`. Subscribing comes **before** reading.
   - **On any event line:** a single 100 ms timer re-reads the snapshot. If the pane IDs changed, it opens a new subscription first, then closes the old one, then reads.
   - **On `on_end`, or a failed read while `live`:** go to `uncertain` with the reason, then reconnect after 0.5, 1, 2, 5 and then 10 seconds (no longer than 10 s).
@@ -69,14 +69,14 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [research.md](research
   - **`on_change(state)`:** called with `{status, reason, version, snapshot, confirmed_at}` after every change of status and every successful read.
   - **`M.stop()`:** closes every handle and timer, and invalidates callbacks still in flight through a session counter.
   - Also add `M.focus(pane_id, cb)`, which calls `request('pane.focus', {pane_id=…})`.
-- [ ] T007 In `tests/agents.lua`, add Herdr-layer tests against the fake server, with no dashboard:
+- [X] T007 In `tests/agents.lua`, add Herdr-layer tests against the fake server, with no dashboard:
   - **A5:** after `lose_events()`, the status is `uncertain` with `events lost` until the next snapshot is read, then `live`. The same holds after `drop_streams()`, and after `stop()` and `start()` with a changed snapshot. No `on_change` with `live` carries a snapshot from before reconnecting.
   - **A6:** an `emit` between the subscription and the snapshot still ends in the server's final state.
   - **A7, Herdr part:** no socket gives `unavailable` with "not running". A refused connection gives "not reachable". Version `0.9.3` gives `incompatible` with "Herdr 0.9.3 found; SpecForge needs 0.9.5 or later". A snapshot without `panes` gives `incompatible`, naming `snapshot.panes`.
   - **A9:** `request('agent.prompt', {})` raises an error. After all cases, every method in the fake server's `requests` log is in `ALLOWED`.
   - **A11:** after `M.stop()` the fake server sees every stream closed, and no further `on_change` fires.
   - **Re-subscribing:** a new pane in the snapshot followed by an `emit` leads to a new subscription that includes that pane's `pane.agent_status_changed`.
-- [ ] T008 In `lua/specforge/agents.lua`, add `read_context(checkout, cb)`:
+- [X] T008 In `lua/specforge/agents.lua`, add `read_context(checkout, cb)`:
   - Run `git -C <checkout> symbolic-ref --short -q HEAD` through `vim.system`. A nonzero exit means a detached HEAD.
   - Read `<checkout>/.specify/feature.json` with `uv.fs_open` inside the checkout. Use `observer._resolve_within`, so a symlink leading out of the checkout is refused, and take its `feature_directory` when it is a string. Ignore a missing or invalid file.
   - Call `cb({branch, current})`.
@@ -92,23 +92,23 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [research.md](research
 - The shell and SpecForge's own pane are not listed.
 - The fixture inventory and bytes are unchanged.
 
-- [ ] T009 [P] [US1] In `tests/agents.lua`, add the dashboard cases:
+- [X] T009 [P] [US1] In `tests/agents.lua`, add the dashboard cases:
   - **A1, in full:** placement, sources, the "Feature unknown" group with its reasons, the outside count, an empty `M._read_log` for the outside directory, no shell row, and no own-pane row with `vim.env.HERDR_PANE_ID` set.
   - **A12:** run `git checkout -b 003-z` in a checkout with an unlabelled agent, then `emit` an event. The agent moves to `003-a` with `[branch]`.
   - **A7, dashboard part:** with no socket, the Herdr line reads `Herdr: unavailable — Herdr is not running (no socket at …)`, every feature line ends in `· agents: Herdr unavailable`, and opening an artifact from the dashboard still works.
   - **After every case:** the fixture inventory and bytes are unchanged.
-- [ ] T010 [US1] In `lua/specforge/dashboard.lua`, render the agent data of the [dashboard changes](contracts/observer.md) from a new `S.herdr` (the last `on_change` state) and `S.agents` (the result of `agents.build`):
+- [X] T010 [US1] In `lua/specforge/dashboard.lua`, render the agent data of the [dashboard changes](contracts/observer.md) from a new `S.herdr` (the last `on_change` state) and `S.agents` (the result of `agents.build`):
   - **Herdr line:** after `HINTS`, exactly in one of the four forms of the contract.
   - **Feature lines:** replace `' · execution: unavailable'` with `' · agents: '` followed by either `none`, counts by state in the sort order (`1 blocked, 1 working`), `Herdr unavailable`, `Herdr incompatible` or `uncertain`.
   - **Expanded feature:** replace `Execution status: unavailable (no live agent observation)` with one row per agent, `Agent <name> (pane <id>)  <state>  "<status_text>" (agent-reported)  [<source>]`, or with `No agent is working on this feature.` when there are none.
   - **"Feature unknown":** after a project's features, add a `Feature unknown` group listing each agent with `— <reason>`.
   - **Rows and text:** agent rows have `{kind='agent', id='g:'..pane_id, pane_id=…}`, and all text goes through `agents.sanitize`. While the status is `uncertain`, each agent row adds `UNCERTAIN — <reason>`.
-- [ ] T011 [US1] In `lua/specforge/dashboard.lua`, tie the Herdr connection to the dashboard's lifetime:
+- [X] T011 [US1] In `lua/specforge/dashboard.lua`, tie the Herdr connection to the dashboard's lifetime:
   - **Start:** `M.open` calls `herdr.start(on_change)` alongside the existing `M.refresh`, and neither waits for the other.
   - **On change:** `on_change` stores the state. When it carries a snapshot, it calls `agents.build` with the registered checkouts (`S.order`), their observations (`S.projects[path].obs`), `vim.env.HERDR_PANE_ID` and `S.seen`, then calls `render()`.
   - **After an artifact refresh:** a completed Feature 001 refresh rebuilds the agent placement from the last snapshot, with no new Herdr request.
   - **Stop:** the `BufWipeout` autocmd and `M.close` call `herdr.stop()` and clear `S.herdr`, `S.agents` and `S.seen`. `M._reset` clears them too.
-- [ ] T012 [US1] Keep the older suites away from any real Herdr, because both open the dashboard and Herdr sets `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` in every pane (constitution V).
+- [X] T012 [US1] Keep the older suites away from any real Herdr, because both open the dashboard and Herdr sets `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` in every pane (constitution V).
   - **Both suites:** at the top of `tests/observer.lua` and of `tests/reader.lua`, before any `require('specforge.…')`, set `vim.env.HERDR_SOCKET_PATH = TMP .. '/no-herdr.sock'` (a path that does not exist) and `vim.env.HERDR_PANE_ID = nil`.
   - **`tests/observer.lua`:** replace the assertion `t:find('execution: unavailable', 1, true)` (test `US2: dashboard expands with Enter…`) with a check for `agents: Herdr unavailable`. Keep the `no execution claims` check, adjusting its pattern if it now matches the new words.
   - Run both suites from inside a Herdr pane to check that they never connect to the session. Then run T009.
@@ -120,24 +120,24 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [research.md](research
 - Releasing the agent shows `ended`, and closing the pane removes the row.
 - `lose_events()` shows `UNCERTAIN` on every agent row until the next snapshot.
 
-- [ ] T013 [P] [US2] In `tests/agents.lua`, add the dashboard cases:
+- [X] T013 [P] [US2] In `tests/agents.lua`, add the dashboard cases:
   - **A3:** each state change with `set_snapshot` + `emit('pane.agent_status_changed', …)` is visible in the buffer within 2,000 ms, measured with `uv.hrtime`. The blocked row shows `"Keep old summaries?" (agent-reported)`.
   - **A4:** a snapshot in which the pane remains but is no longer an agent shows `ended`. A snapshot without the pane removes the row. Both happen within 2,000 ms.
   - **A5, dashboard part:** after `lose_events()`, every agent row and the Herdr line say `UNCERTAIN`, and both clear after reconnecting.
   - **A11, dashboard part:** close with `q`, change the snapshot, then reopen. Until the first snapshot, no agent row is shown, and the earlier `ended` agent is gone.
   - **Cursor:** stays on the same agent row (same `id`) across a re-render that reorders agents.
-- [ ] T014 [US2] In `lua/specforge/dashboard.lua`, make re-rendering after a Herdr change keep the cursor on the row with the same `id`. If that row disappeared, use the nearest row at the same position or above. This reuses the logic `render()` already has for refresh, made to work with `agent` rows. Make sure `on_change` while the dashboard buffer is gone does nothing. Run T013.
+- [X] T014 [US2] In `lua/specforge/dashboard.lua`, make re-rendering after a Herdr change keep the cursor on the row with the same `id`. If that row disappeared, use the nearest row at the same position or above. This reuses the logic `render()` already has for refresh, made to work with `agent` rows. Make sure `on_change` while the dashboard buffer is gone does nothing. Run T013.
 
 ## Phase 5 — US3: Jump to a blocked agent (P2)
 
 **Independent check:** `f` on an agent row sends exactly one `pane.focus` with that `pane_id` to the fake server.
 
-- [ ] T015 [P] [US3] In `tests/agents.lua`, add **A8**:
+- [X] T015 [P] [US3] In `tests/agents.lua`, add **A8**:
   - `f` on an agent row logs exactly one `pane.focus` with the right `pane_id`.
   - `f` on a row whose pane the fake server reports as unknown shows the message `Agent pane <id> is gone` and triggers one more `session.snapshot`.
   - `f` on a feature row shows `Put the cursor on an agent to focus it` and sends no request.
   - **A9 again:** the full request log of all dashboard cases contains only allowed methods.
-- [ ] T016 [US3] In `lua/specforge/dashboard.lua`, map `f` (description `Focus agent pane in Herdr`) to a function that:
+- [X] T016 [US3] In `lua/specforge/dashboard.lua`, map `f` (description `Focus agent pane in Herdr`) to a function that:
   - on an `agent` row, calls `herdr.focus(row.pane_id, …)`. On an error it calls `message('Agent pane <id> is gone')` and asks `herdr` for an immediate re-read (add `M.resync()` to `lua/specforge/herdr.lua`, which starts the same re-read an event starts).
   - on any other row, calls `message('Put the cursor on an agent to focus it')`.
 
@@ -145,11 +145,11 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [research.md](research
 
 ## Phase 6 — Polish and cross-cutting
 
-- [ ] T017 [P] Update `tests/offline.sh`:
+- [X] T017 [P] Update `tests/offline.sh`:
   - Change the profile to `(version 1)(allow default)(deny network*)(allow network* (remote unix-socket))`. Keep the probe that requires `https://example.com` to fail.
   - Add `sandbox-exec -p "$profile" nvim --headless --clean -l tests/agents.lua || status=$?`.
   - Update the header comment to name the three suites and the Unix-socket exception (R11).
-- [ ] T018 [P] Create `tests/herdr_live.sh` (POSIX `sh`, `set -eu`), the Q-live check of the [quickstart](quickstart.md):
+- [X] T018 [P] Create `tests/herdr_live.sh` (POSIX `sh`, `set -eu`), the Q-live check of the [quickstart](quickstart.md):
   1. Exit 0 with `herdr_live: herdr not installed; skipped` when `command -v herdr` fails.
   2. Create a `mktemp -d` folder. Run `HOME=<tmp>/home herdr server` in the background, and wait up to 5 s for `<tmp>/home/.config/herdr/herdr.sock`. Add `trap` cleanup that runs `HOME=… herdr server stop`, kills the process and removes the temporary folder, also on failure.
   3. With `HERDR_SOCKET_PATH` pointed at that socket, run `nvim --headless --clean -l tests/herdr_live.lua` (new file). It uses `lua/specforge/herdr.lua` and `vim.system({'herdr', …})` to check the following, each with a clear failure message:
@@ -161,12 +161,12 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [research.md](research
      - a stream that does not read for 3,000 `workspace.report_metadata` calls ends with `events lost`
      - `M.focus` on the existing pane succeeds, and on `w99:p99` fails.
   4. Print `herdr_live: ok (<version>)`.
-- [ ] T019 [P] Update `docs/research/2026-11-29-herdr.md`:
+- [X] T019 [P] Update `docs/research/2026-11-29-herdr.md`:
   - Tick the open item "verify the event payloads and how event loss is signalled", with a link to `specs/004-herdr-agent-observer/research.md` R3–R5.
   - Tick "Decide whether SpecForge's coordinator lives in Neovim…", with a link to R1.
   - Under "Checked against …", add that `AgentStatus` also has `done`.
   - Update the header comments of `lua/specforge/dashboard.lua` and `tests/observer.lua` to mention agent rows.
-- [ ] T020 From a clean checkout, run:
+- [X] T020 From a clean checkout, run:
   - `nvim --headless --clean -l tests/observer.lua`
   - `nvim --headless --clean -l tests/reader.lua`
   - `nvim --headless --clean -l tests/agents.lua`
@@ -182,13 +182,13 @@ Implement against [spec.md](spec.md), [plan.md](plan.md), [research.md](research
   - closing and reopening the observer.
 
   Record the findings, the Herdr version and the tested commit in `specs/004-herdr-agent-observer/verification.md`.
-- [ ] T022 Independent Review 1 (full), by a separate agent session with no access to the implementer's reasoning:
+- [X] T022 Independent Review 1 (full), by a separate agent session with no access to the implementer's reasoning:
   - Check every FR and SC against the tested commit. The reviewer may write new probes.
   - Classify each finding as a blocker, a limitation or a note (constitution VI).
   - Judge the expected limitations in the quickstart only against their stated scope.
 
   Record the review in `specs/004-herdr-agent-observer/verification.md`.
-- [ ] T023 Independent Review 2 (confirmation only):
+- [X] T023 Independent Review 2 (confirmation only):
   - Check that each Review 1 blocker is fixed and has a regression test.
   - Check that all five runners in T020 pass.
   - Do not explore. Report only problems that a fix directly caused.
