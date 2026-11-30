@@ -25,11 +25,12 @@ Herdr is the local agent runtime and SpecForge coordinates workflows: Spec Kit a
 - 001: Project Discovery & Workflow Observer — read-only Neovim dashboard (done).
 - 002: Semantic Specification Reader — in-context word explanations and a vocabulary list (done).
 - 003: Refine Summarization — whole-file brief replacing the section summary (done).
-- 004: Local Agent Orchestration — Herdr integration, lifecycle and messaging.
-- 005: Human Inbox & Decision Engine — questions, policy, classifier and audit trail.
+- 004: Herdr Agent Observer — read-only Herdr integration: the agents working on each feature, their live state (including blocked), and focusing an agent's pane (done).
+- 004b: Feature Workspaces — the rest of local agent orchestration: start a feature as one worktree, one Herdr workspace and one label, optionally with an agent, and the agent lifecycle around it.
+- 005: Human Inbox & Decision Engine — questions, policy, classifier and audit trail, including messaging: routing answers back to the right agent.
 - 006: Evidence Hooks & Completion Gate — the requirement-linked evidence contract, the configurable gate and bounded rework, built against a first reference adapter (GitHub Actions and Playwright) kept in a separate repository.
 
 These are delivery slices, not a commitment to a fixed implementation architecture. Dogfood each usable slice on SpecForge itself.
 
 ## Open design questions
-Validate installed Spec Kit conventions and Herdr interfaces before integration. Determine reliable structured agent events, workspace isolation, state persistence and recovery. Define the evidence hook contract (invocation, result format, timeouts, how a hook reports exact-commit correlation and uncommitted changes) and whether hooks are triggered by Spec Kit extension hooks, by SpecForge, or both. For the reference adapter, design secure GitHub Actions dispatch, branch cleanup and deployment suppression. Define policy boundaries and provider authentication. TypeScript, SQLite and Lua are candidates, not mandates.
+Validate installed Spec Kit conventions before integration. Herdr's interface (0.9.5), reliable agent events and recovery are settled by 004: SpecForge re-reads Herdr's snapshot and keeps no agent state of its own. Workspace isolation remains open, for 004b. Define the evidence hook contract (invocation, result format, timeouts, how a hook reports exact-commit correlation and uncommitted changes) and whether hooks are triggered by Spec Kit extension hooks, by SpecForge, or both. For the reference adapter, design secure GitHub Actions dispatch, branch cleanup and deployment suppression. Define policy boundaries and provider authentication. TypeScript, SQLite and Lua are candidates, not mandates.
