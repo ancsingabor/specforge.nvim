@@ -29,6 +29,7 @@ The allow-list is split. **Read** methods (004) may be called at any time. **Act
 | `dirty_worktree_requires_force` | Herdr's own dirty check | Refuse the close and list the changes (as for SpecForge's own check) |
 | `not_linked_worktree` | Main checkout, or a worktree Herdr did not open | Refuse: "Open this feature in a workspace once, then close it" |
 | `unsupported_agent_kind` | `kind` is not a Herdr agent manifest | Step fails: "Herdr has no agent kind '<kind>'; see `herdr` agent manifests". The worktree and workspace are kept. |
+| `agent_pane_busy` | The pane is not at a shell prompt yet, for example a new workspace whose shell is still loading its configuration. Nothing was started. | Wait 0.3 s and send `agent.start` again, for at most 15 s. Then the step fails: "the new pane did not reach a shell prompt". This is the only retried error, because it is a definite refusal (found in dogfooding). |
 | Timeout or connection loss during an action | Unknown outcome | Re-read Git and the snapshot before reporting. Never retry automatically (constitution III). |
 
 ## Known side effect

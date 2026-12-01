@@ -64,7 +64,45 @@
 
 ## Dogfooding (T029)
 
-*To be done by the maintainer: the quickstart's dogfooding steps 1–4 in SpecForge itself.*
+**Run:** 2026-12-01, by the maintainer (with Claude reading along), in SpecForge itself, on `dda9b53`, in the maintainer's own Herdr 0.9.5 session. Neovim with LazyVim (its own `vim.ui.select` and `vim.ui.input`), zsh with a user configuration, `vim.g.specforge = { agent = { kind = 'claude' } }` set in the lazy.nvim spec's `init`.
+
+| Step | What was done | Result |
+| --- | --- | --- |
+| 1 | `n` on SpecForge, name `trial`, "Start with agent" | `partial`: branch `006-trial` from `main`, worktree, registration, label and `feature.json` done; agent failed (finding 3). The workspace was nested under the `specforge` workspace. `A` then started `claude` in a new tab. |
+| 2 | `/speckit-specify SPECIFY_FEATURE_DIRECTORY=specs/006-trial …` in the agent | Spec written on branch `006-trial`, no extra branch. Agent shown as `working`, then `idle`, with `[label]`; `f` focused it. After `r`, one `006-trial` row with `Spec present`; the reserved row was gone. |
+| 3 | `w` on `004-herdr-agent-observer` (branch, no worktree) | `ok`: worktree for the existing branch, no new branch, workspace labelled and focused. |
+| 4 | `X` on `006-trial`, then on `004-herdr-agent-observer` | First refused with the two untracked spec files named. After they were deleted, closed with the typed name: workspace closed, worktree removed, registry entry removed, branch kept. `004` closed the same way (after one mistyped name, which was refused). Main checkout unchanged throughout. |
+
+**Findings (to fix before review):**
+1. **Agent hint.** The dashboard's "No agent configured" message suggests `vim.g.specforge.agent = { … }`. That line has no effect, since `vim.g` returns a copy of the table, or it errors if `vim.g.specforge` is unset. It should suggest `vim.g.specforge = { agent = { kind = '…' } }`.
+2. **`n` confirmation unreadable.** In LazyVim's picker the multi-line confirmation is squeezed into a one-line title and cut from the left. The number, branch and base are hidden (FR-001). The tests script `vim.ui.select`, so they never saw a real picker.
+3. **Agent started too early at `n`.** `agent.start` is sent right after `worktree.create`, before the new pane's shell is at its prompt. Herdr refuses it with `agent_pane_busy: agent target pane w4:p1 is not an available shell`. The fake server and the live test, with its empty `HOME` and fast shell, never wait. `A` works because the shell is ready by then.
+4. **No next step after a partial start.** The `/speckit-specify …` line is copied only when every step succeeded, even when only the agent failed and the workspace is ready.
+5. **`x` next to `X`.** Lowercase `x` (001: remove project from the registry) was pressed instead of `X`. It acted at once, without asking. Nothing was lost, and `a` restored the project, but the two keys are one Shift apart.
+6. **Message wording for `w`.** On an existing branch the message reads "done branch, worktree, …", although no branch was created.
+7. **`X` prompt cut off.** For a long name, `Type 004-herdr-agent-observer to remove its worktree (branch is kept)` is cut from the left in LazyVim's input, which hides the name to type.
+
+**Observations (not 005 defects, for later):**
+- Each worktree is its own project row (001 FR-002), so the features on `main` are listed again under every worktree.
+- Spec Kit files are re-read only on `r`. The phase stayed `not specified yet` after the spec was written, although the agent's `working` → `idle` event had arrived.
+- Herdr sessions persist. A dashboard started before an update keeps running the old code until Neovim is restarted.
+- `X` leaves the empty `specforge.worktrees/` folder, which is harmless.
+
+**SC-006:** met for start, spec, open and close. The agent start at `n` failed (finding 3) and was recovered with `A`.
+
+**Fixes after dogfooding (2026-12-01):**
+
+| Finding | Fix | Check |
+| --- | --- | --- |
+| 1 | The hint now reads `set vim.g.specforge = { agent = { kind = '<Herdr agent kind>' } } in your config`. | W6 |
+| 2, 7 | Every confirmation's prompt is one short line that ends with what matters: `Start <name> from <base>?`, `Open <name>?`, `Remove worktree, type: <name>`. The full details (number, branch, base, folder, agent, or what `X` removes) are shown at the top of the dashboard while the prompt is open. | W1 (short title; details shown), W5, W6, W7 (name at the end) |
+| 3 | `agent.start` that Herdr refuses with `agent_pane_busy` is sent again every 0.3 s for at most 15 s. This is the only retried error, because nothing was started; a timeout is still never retried. The contract's error table says so. While it waits, the dashboard says "the agent starts when the new shell is ready…". | W6 (two busy answers, then started), W11 (never ready: named failure) |
+| 4 | The `/speckit-specify …` line is copied whenever the worktree and workspace exist, also after a partial start, and the message says so. | W11 |
+| 5 | `x` asks "Remove project <name> from SpecForge (files untouched)?" before removing. Feature 001's tests answer it. | W11, `tests/observer.lua` US4 |
+| 6 | The message says "done worktree" when the branch already existed, and "done branch, worktree" only when Herdr created it (`new_branch` in the action record). | W5 |
+| — | While a confirmed action runs, `n`, `w`, `A` and `X` refuse with "Another action is still running". Two actions at once would otherwise share Herdr's single action token. The lock is ignored after two minutes, so a lost callback cannot block the keys. | — |
+
+Runs after the fixes: `tests/offline.sh` 29 + 46 + 18 + 13 passed. `tests/workspaces.lua` 13/13 in each of 5 more runs, with no `sfw-` folder left in `/tmp`. `tests/herdr_live.sh` `Q-live-005 ok`, `ok (0.9.5)`. A short repeat by the maintainer (`n` with agent → `X`) is still to confirm findings 2, 3 and 7 in LazyVim.
 
 ## Independent Review 1
 

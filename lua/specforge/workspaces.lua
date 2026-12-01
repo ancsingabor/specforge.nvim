@@ -21,6 +21,11 @@ M.MAX_SHORT = 40
 M.TOKEN = 'specforge_feature'
 M.SOURCE = 'specforge'
 M.AGENT_TIMEOUT_MS = 10000
+-- A new pane's shell may still be loading its configuration. Herdr then
+-- refuses agent.start with agent_pane_busy (nothing started), so SpecForge
+-- waits and tries again, for at most AGENT_READY_MS.
+M.AGENT_READY_MS = 15000
+M.AGENT_RETRY_MS = 300
 M.PARTS = { 'branch', 'worktree', 'workspace', 'label', 'registered' }
 
 ---------------------------------------------------------------------------
@@ -581,7 +586,7 @@ end
 ---------------------------------------------------------------------------
 
 local STEP_TEXT = {
-  worktree = 'branch, worktree', branch = 'branch', workspace = 'workspace', register = 'registered',
+  worktree = 'worktree', branch = 'branch', workspace = 'workspace', register = 'registered',
   label = 'label', ['feature.json'] = 'Spec Kit current feature', agent = 'agent', focus = 'focus',
   tab = 'tab', remove = 'worktree removed', unregister = 'unregistered', close = 'workspace closed',
 }
@@ -613,7 +618,8 @@ local function run_co(plan)
   local ok_pcall, perr = pcall(function()
     for _, s in ipairs(plan.steps) do
       local ok, err, skipped = s.run(ctx)
-      done[#done + 1] = { step = s.step, ok = ok and true or false, error = err, skipped = skipped }
+      done[#done + 1] = { step = s.step, ok = ok and true or false, error = err, skipped = skipped,
+        new_branch = s.new_branch }
       if not ok then
         failed = true
         break
@@ -665,7 +671,7 @@ function M.describe(out)
     if s.ok and s.skipped then
       notes[#notes + 1] = (STEP_TEXT[s.step] or s.step) .. ' skipped (' .. agents.sanitize(s.skipped) .. ')'
     elseif s.ok then
-      okp[#okp + 1] = STEP_TEXT[s.step] or s.step
+      okp[#okp + 1] = s.new_branch and 'branch, worktree' or (STEP_TEXT[s.step] or s.step)
     else
       fail = 'FAILED ' .. (STEP_TEXT[s.step] or s.step) .. ': ' .. herdr._one_line(s.error or '?')
     end
@@ -739,6 +745,7 @@ end
 local function step_create(repo, name, folder, base)
   return {
     step = 'worktree',
+    new_branch = base ~= nil or nil, -- with a base, Herdr creates the branch
     run = function(ctx)
       local params = { cwd = repo.main_checkout, branch = name, path = folder, label = name, focus = false }
       if base then
@@ -802,10 +809,25 @@ local function step_agent(name, cfg)
       if type(pane) ~= 'string' then
         return false, 'no pane to start the agent in'
       end
-      local err = act(ctx.token, 'agent.start', {
+      local params = {
         name = cfg.kind .. '-' .. (number_of(name) or name), kind = cfg.kind, args = cfg.args,
         pane_id = pane, timeout_ms = M.AGENT_TIMEOUT_MS,
-      })
+      }
+      local err = act(ctx.token, 'agent.start', params)
+      -- Only a definite refusal is retried: agent_pane_busy means nothing
+      -- was started. A timeout is never retried (constitution III).
+      local waited = 0
+      while err and err.code == 'agent_pane_busy' and waited < M.AGENT_READY_MS do
+        await(function(k)
+          vim.defer_fn(k, M.AGENT_RETRY_MS)
+        end)
+        waited = waited + M.AGENT_RETRY_MS
+        err = act(ctx.token, 'agent.start', params)
+      end
+      if err and err.code == 'agent_pane_busy' then
+        return false, string.format('the new pane did not reach a shell prompt within %d s (agent_pane_busy)',
+          math.floor(M.AGENT_READY_MS / 1000))
+      end
       if err then
         return false, error_text(err, cfg.kind)
       end

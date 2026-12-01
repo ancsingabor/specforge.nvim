@@ -39,6 +39,8 @@ local S = {
   repos = {}, -- checkout path -> workspaces.read_repo result (read while Herdr is live)
   focus_id = nil, -- row to put the cursor on at the next render that shows it
   agent_warned = {}, -- invalid agent configurations already reported
+  pending = nil, -- lines of the confirmation now open, shown at the top
+  acting = false, -- a confirmed action is running
 }
 M._state = S
 
@@ -317,6 +319,12 @@ local function build()
   add(HINTS)
   add(herdr_line())
   add('')
+  if S.pending then
+    for _, l in ipairs(S.pending) do
+      add(l)
+    end
+    add('')
+  end
   if #S.order == 0 then
     add('No projects registered. Press a to add a checkout, or d to discover projects under a folder you approve.')
   end
@@ -1014,15 +1022,26 @@ function M.remove_selected()
     return
   end
   local path = row.path
-  local ok, err = registry.remove(path)
-  if not ok then
-    message('Remove failed for ' .. path .. ': ' .. err)
+  -- x sits next to X (close a feature workspace), and on a feature row it
+  -- acts on the project, so it asks first.
+  vim.ui.select({ 'Remove', 'Cancel' }, {
+    prompt = 'Remove project ' .. name_of(path) .. ' from SpecForge (files untouched)?',
+  }, function(choice)
+    if choice ~= 'Remove' then
+      message('Kept ' .. path .. ' in the registry.')
+      render()
+      return
+    end
+    local ok, err = registry.remove(path)
+    if not ok then
+      message('Remove failed for ' .. path .. ': ' .. err)
+      render()
+      return
+    end
+    drop_member(path)
+    message('Removed from registry (files untouched): ' .. path)
     render()
-    return
-  end
-  drop_member(path)
-  message('Removed from registry (files untouched): ' .. path)
-  render()
+  end)
 end
 
 --- Focus the agent pane under the cursor in Herdr (FR-010).
@@ -1070,6 +1089,46 @@ local function say(text)
   render()
 end
 
+--- Prompt pickers (LazyVim's among them) show only one line of the prompt
+--- and cut it from the left. So the prompt is one short line that ends
+--- with what matters, and the full details are shown at the top of the
+--- dashboard while it is open (FR-001).
+local function with_details(lines, ask)
+  S.pending = lines
+  render()
+  ask(function(...)
+    S.pending = nil
+    render()
+  end)
+end
+
+local function confirm_select(lines, prompt, items, k)
+  with_details(lines, function(clear)
+    vim.ui.select(items, { prompt = prompt }, function(choice)
+      clear()
+      k(choice)
+    end)
+  end)
+end
+
+local function confirm_input(lines, prompt, k)
+  with_details(lines, function(clear)
+    vim.ui.input({ prompt = prompt }, function(text)
+      clear()
+      k(text)
+    end)
+  end)
+end
+
+--- Run a confirmed action; others are refused until it reports back.
+local function acting(call, k)
+  S.acting = vim.uv.now()
+  call(function(out)
+    S.acting = false
+    k(out)
+  end)
+end
+
 --- The checkout and feature of the row under the cursor (feature or
 --- Workspace row), or nil.
 local function feature_row()
@@ -1082,6 +1141,12 @@ end
 
 --- True when the actions may run; otherwise says why (FR-013).
 local function gate(path)
+  -- An action reports back within its timeouts; one older than two
+  -- minutes is taken as lost, so the keys never stay blocked.
+  if S.acting and vim.uv.now() - S.acting < 120000 then
+    say('Another action is still running; wait for its message.')
+    return false
+  end
   if not herdr_live() then
     say('Feature workspaces need Herdr: ' .. herdr_line())
     return false
@@ -1136,9 +1201,10 @@ end
 
 local function confirm_start(path, prep, on_done)
   local repo = prep.repo
+  local base = agents.sanitize(prep.base or '?')
   local lines = {
     string.format('Start feature %s in %s?', prep.name, project_name(repo, path)),
-    string.format('  Branch    %s (new, from %s)', prep.name, agents.sanitize(prep.base or '?')),
+    string.format('  Branch    %s (new, from %s)', prep.name, base),
     '  Worktree  ' .. prep.folder,
     '  Workspace one new Herdr workspace, labelled ' .. prep.name,
   }
@@ -1149,7 +1215,8 @@ local function confirm_start(path, prep, on_done)
   end
   items[#items + 1] = 'Change base…'
   items[#items + 1] = 'Cancel'
-  vim.ui.select(items, { prompt = table.concat(lines, '\n') }, function(choice)
+  local prompt = string.format('Start %s from %s?', prep.name, base)
+  confirm_select(lines, prompt, items, function(choice)
     if choice == nil or choice == 'Cancel' then
       local out = workspaces.refuse('start', repo.main_checkout, prep.name, 'cancelled at the confirmation', 'cancelled')
       say('New feature cancelled; nothing was created.')
@@ -1166,20 +1233,34 @@ local function confirm_start(path, prep, on_done)
       end)
     end
     local agent = choice == 'Start with agent' and prep.agent or nil
-    workspaces.start(path, { name = prep.name, folder = prep.folder, base = prep.base, agent = agent }, function(out)
-      if out.result == 'ok' then
-        local next_step = '/speckit-specify SPECIFY_FEATURE_DIRECTORY=specs/' .. prep.name .. ' '
+    say(agent and ('Starting ' .. prep.name .. '; the agent starts when the new shell is ready…')
+      or ('Starting ' .. prep.name .. '…'))
+    acting(function(k)
+      workspaces.start(path, { name = prep.name, folder = prep.folder, base = prep.base, agent = agent }, k)
+    end, function(out)
+      local st = out.status
+      local ready = st and st.worktree and st.workspace
+      local next_step = '/speckit-specify SPECIFY_FEATURE_DIRECTORY=specs/' .. prep.name .. ' '
+      if ready then
+        -- The workspace is usable even when a later step (the agent)
+        -- failed, so the next step is copied either way (finding 4).
         vim.fn.setreg('"', next_step)
+      end
+      if out.result == 'ok' then
         local focus = prep.folder
         S.expanded['p:' .. focus] = true
         return after_action(out, 'f:' .. focus .. '\0' .. prep.name, 'Started ' .. prep.name
           .. '. Next step copied: ' .. next_step .. '<describe the feature>', on_done)
       end
-      local focus = out.status and out.status.registered and out.status.worktree
+      local focus = st and st.registered and st.worktree
       if focus then
         S.expanded['p:' .. focus] = true
       end
-      after_action(out, focus and ('f:' .. focus .. '\0' .. prep.name) or nil, nil, on_done)
+      local text = workspaces.describe(out)
+      if ready then
+        text = text .. '. Next step copied: ' .. next_step .. '<describe the feature>'
+      end
+      after_action(out, focus and ('f:' .. focus .. '\0' .. prep.name) or nil, text, on_done)
     end)
   end)
 end
@@ -1223,7 +1304,9 @@ function M.new_feature(on_done)
 end
 
 local function run_open(path, fid, opts, on_done)
-  workspaces.open(path, fid, opts, function(out)
+  acting(function(k)
+    workspaces.open(path, fid, opts, k)
+  end, function(out)
     if out.result == 'ok' and #out.steps == 1 then
       return after_action(out, nil, 'Focused the workspace of ' .. fid .. '.', on_done)
     end
@@ -1272,7 +1355,7 @@ function M.open_workspace(on_done)
         items[#items + 1] = 'Change base…'
       end
       items[#items + 1] = 'Cancel'
-      vim.ui.select(items, { prompt = table.concat(lines, '\n') }, function(choice)
+      confirm_select(lines, string.format('Open %s?', fid), items, function(choice)
         if choice == nil or choice == 'Cancel' then
           local out = workspaces.refuse('open', repo.main_checkout, fid, 'cancelled at the confirmation', 'cancelled')
           say('Open in workspace cancelled; nothing was changed.')
@@ -1310,7 +1393,7 @@ function M.start_agent(on_done)
   local cfg, why = workspaces.agent_config(main)
   if not cfg then
     say(why and ('Agent configuration is invalid: ' .. why)
-      or "No agent configured: set vim.g.specforge.agent = { kind = '<Herdr agent kind>' }")
+      or "No agent configured: set vim.g.specforge = { agent = { kind = '<Herdr agent kind>' } } in your config")
     return done_with(on_done)
   end
   local fid = row.fid
@@ -1322,7 +1405,10 @@ function M.start_agent(on_done)
       say('Start agent cancelled.')
       return done_with(on_done, out)
     end
-    workspaces.start_agent(row.path, fid, function(out)
+    say('Starting agent ' .. cfg.kind .. ' for ' .. fid .. '…')
+    acting(function(k)
+      workspaces.start_agent(row.path, fid, k)
+    end, function(out)
       after_action(out, nil, out.result == 'ok' and ('Started agent ' .. cfg.kind .. ' for ' .. fid .. '.') or nil, on_done)
     end)
   end)
@@ -1340,11 +1426,16 @@ function M.close_workspace(on_done)
   end
   local fid = row.fid
   local function confirm(name, k, main_only)
-    local prompt = main_only and ('Type ' .. name .. ' to close its workspace (nothing is removed): ')
-      or ('Type ' .. name .. ' to remove its worktree (branch is kept): ')
-    vim.ui.input({ prompt = prompt }, k)
+    local lines = main_only
+      and { 'Close the workspace of ' .. name .. '? Nothing is removed.', '  Type the feature name to confirm: ' .. name }
+      or { 'Close ' .. name .. '? Its workspace is closed and its worktree removed; the branch is kept.',
+        '  Type the feature name to confirm: ' .. name }
+    -- The name to type is at the end, so a prompt cut from the left keeps it.
+    confirm_input(lines, (main_only and 'Close workspace, type: ' or 'Remove worktree, type: ') .. name .. ' ', k)
   end
-  workspaces.close(row.path, fid, confirm, function(out)
+  acting(function(k)
+    workspaces.close(row.path, fid, confirm, k)
+  end, function(out)
     if out.result == 'ok' then
       local text = out.worktree and not out.main_only
         and ('Closed ' .. fid .. ': workspace closed, worktree removed, branch kept.')
@@ -1476,6 +1567,7 @@ function M._reset()
   S.members, S.order, S.registry_errors = {}, {}, {}
   S.projects, S.expanded, S.item_errors, S.messages, S.rows = {}, {}, {}, {}, {}
   S.repos, S.focus_id, S.agent_warned = {}, nil, {}
+  S.pending, S.acting = nil, false
   S.refreshes = 0
 end
 

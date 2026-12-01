@@ -27,6 +27,7 @@ local herdr = require('specforge.herdr')
 local registry = require('specforge.registry')
 local dashboard = require('specforge.dashboard')
 local workspaces = require('specforge.workspaces')
+workspaces.AGENT_RETRY_MS = 20 -- the busy-shell retries of findings 3 run fast here
 local S, SEP, ALL_REQUESTS = T.S, T.SEP, T.ALL_REQUESTS
 local check, eq, wait_until, test = T.check, T.eq, T.wait_until, T.test
 local fake_herdr, write, git, make_checkout, register = T.fake_herdr, T.write, T.git, T.make_checkout, T.register
@@ -60,7 +61,12 @@ local function answer(...)
 end
 
 local function next_answer(kind, opts, items)
-  UI.prompts[#UI.prompts + 1] = { kind = kind, prompt = opts.prompt, default = opts.default, items = items }
+  -- prompt: everything the developer sees (details at the top of the
+  -- dashboard, then the prompt line); title: the prompt line alone.
+  local pending = dashboard._state.pending
+  local shown = pending and (table.concat(pending, '\n') .. '\n' .. tostring(opts.prompt)) or opts.prompt
+  UI.prompts[#UI.prompts + 1] = { kind = kind, prompt = shown, title = opts.prompt, default = opts.default,
+    items = items }
   local a = table.remove(UI.queue, 1)
   if a == nil then
     UI.unexpected = (UI.unexpected or '') .. kind .. ': ' .. tostring(opts.prompt) .. '\n'
@@ -331,6 +337,7 @@ test('W1: n, a short name and Start give one branch, worktree, workspace and lab
   local sel = last_prompt('select')
   check(sel.prompt:find('Start feature ' .. name, 1, true) and sel.prompt:find('(new, from main)', 1, true)
     and sel.prompt:find(W, 1, true), 'confirmation shows name, base and folder:\n' .. sel.prompt)
+  eq(sel.title, 'Start ' .. name .. ' from main?', 'one short prompt line (finding 2)')
   eq(sel.items, { 'Start', 'Change base…', 'Cancel' }, 'no agent option without configuration')
   eq(actions_since(m), { 'worktree.create', 'workspace.report_metadata', 'workspace.focus' }, 'actions in order')
   eq(action_params(m, 'worktree.create'),
@@ -480,9 +487,11 @@ test('W5: w on a branch without worktree, and on a feature without branch', func
   eq(branches(R), before, 'no branch created')
   eq(actions_since(m), { 'worktree.create', 'workspace.report_metadata', 'workspace.focus' }, 'steps')
   check(registry.has(W3), 'registered')
+  check(has('003-reports: done worktree, registered'), 'no branch claimed (finding 6)\n' .. text())
   m = mark()
   answer('Open')
   key('open_workspace', frow(R, '002-b'))
+  check(has('002-b: done branch, worktree, registered'), 'new branch named\n' .. text())
   local sel = last_prompt('select')
   check(sel.prompt:find('Branch    002-b (new, from main)', 1, true), sel.prompt)
   eq(sel.items, { 'Open', 'Change base…', 'Cancel' }, 'base can be changed')
@@ -510,6 +519,7 @@ test('W6: agent at start, A later, unsupported kind, none configured', function(
   answer('export-csv')
   answer('Start with agent')
   goto_row('p:' .. R)
+  F.busy_starts = 2 -- the new shell is not at its prompt yet (finding 3)
   key('new_feature')
   local sel = last_prompt('select')
   eq(sel.items, { 'Start', 'Start with agent', 'Change base…', 'Cancel' }, 'agent offered')
@@ -517,7 +527,8 @@ test('W6: agent at start, A later, unsupported kind, none configured', function(
   local ws = ws_of(W)
   eq(action_params(m, 'agent.start'), { name = 'testagent-007', kind = 'testagent', args = { '--x' },
     pane_id = ws.workspace_id .. ':p1', timeout_ms = 10000 }, 'agent in the root pane')
-  eq(actions_since(m), { 'worktree.create', 'workspace.report_metadata', 'agent.start', 'workspace.focus' }, 'order')
+  eq(actions_since(m), { 'worktree.create', 'workspace.report_metadata', 'agent.start', 'agent.start', 'agent.start',
+    'workspace.focus' }, 'order: agent.start retried while the pane is busy')
   m = mark()
   answer('Start agent')
   key('start_agent', frow(W, name))
@@ -537,7 +548,8 @@ test('W6: agent at start, A later, unsupported kind, none configured', function(
   vim.g.specforge = { worktree_dir = T.TMP .. '/wt' }
   m = mark()
   key('start_agent', frow(W, name), false)
-  check(has('No agent configured: set vim.g.specforge.agent'), 'how to configure\n' .. text())
+  check(has("No agent configured: set vim.g.specforge = { agent = { kind = '<Herdr agent kind>' } }"),
+    'how to configure (finding 1)\n' .. text())
   eq(actions_since(m), {}, 'nothing sent')
   guard()
   collect()
@@ -571,7 +583,8 @@ test('W7: X refuses changes and busy agents, removes a clean worktree, keeps the
   answer(name)
   out = key('close_workspace', frow(W, name))
   eq(out.result, 'ok', 'closed\n' .. text())
-  eq(last_prompt('input').prompt, 'Type ' .. name .. ' to remove its worktree (branch is kept): ', 'prompt')
+  eq(last_prompt('input').title, 'Remove worktree, type: ' .. name .. ' ', 'name to type at the end (finding 7)')
+  check(last_prompt('input').prompt:find('the branch is kept', 1, true), 'details shown')
   eq(actions_since(m), { 'worktree.remove' }, 'one remove')
   eq(action_params(m, 'worktree.remove'), { workspace_id = ws.workspace_id }, 'no force key')
   check(not uv.fs_stat(W), 'worktree gone')
@@ -589,6 +602,41 @@ test('W7: X refuses changes and busy agents, removes a clean worktree, keeps the
   eq(out.result, 'ok', 'main checkout workspace closed\n' .. text())
   eq(actions_since(m), { 'workspace.close' }, 'only workspace.close')
   check(uv.fs_stat(R .. '/specs/004-d/spec.md'), 'main checkout files untouched')
+  guard()
+  collect()
+end)
+
+---------------------------------------------------------------------------
+-- Dogfooding findings 3, 4 and 5 (W11)
+---------------------------------------------------------------------------
+
+test('W11: a shell that never gets ready; next step copied anyway; x asks first', function()
+  local R, guard = setup()
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt', agent = { kind = 'testagent' } }
+  local name, W = '007-export-csv', folder_of(R, '007-export-csv')
+  local ready_ms = workspaces.AGENT_READY_MS
+  workspaces.AGENT_READY_MS = 100
+  F.busy_starts = 1000
+  vim.fn.setreg('"', '')
+  local out = start(R, 'export-csv', 'Start with agent')
+  workspaces.AGENT_READY_MS = ready_ms
+  F.busy_starts = 0
+  eq(out.result, 'partial', 'agent step failed after the workspace was made')
+  check(has('did not reach a shell prompt within 0 s (agent_pane_busy)'), 'reason named\n' .. text())
+  local next_step = '/speckit-specify SPECIFY_FEATURE_DIRECTORY=specs/' .. name .. ' '
+  eq(vim.fn.getreg('"'), next_step, 'next step copied after a partial start (finding 4)')
+  check(has('Next step copied: ' .. next_step), 'next step shown\n' .. text())
+  eq(count_ws(W), 1, 'workspace kept')
+  -- x on a feature row acts on its project: it asks, and Cancel keeps it (finding 5).
+  goto_row(frow(R, '004-d'))
+  answer('Cancel')
+  dashboard.remove_selected()
+  wait_until(function()
+    return has('Kept ' .. R .. ' in the registry.')
+  end, 3000, 'x cancelled\n' .. text())
+  check(registry.has(R), 'still registered')
+  check(last_prompt('select').title:find('Remove project ' .. vim.fs.basename(R), 1, true), 'x asks')
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt' }
   guard()
   collect()
 end)

@@ -268,6 +268,7 @@ local function fake_herdr(opts)
 
   fs.fail_next = {}
   fs.unsupported_kinds = opts.unsupported_kinds or {}
+  fs.busy_starts = 0 -- agent.start answers agent_pane_busy this many times (shell still loading)
 
   --- The next call of `method` fails with error `code`.
   function fs.fail_once(method, code)
@@ -447,6 +448,11 @@ local function fake_herdr(opts)
       local p = find_pane(params.pane_id)
       if not p then
         return nil, { code = 'pane_not_found', message = 'pane not found' }
+      end
+      if fs.busy_starts > 0 then
+        fs.busy_starts = fs.busy_starts - 1
+        return nil, { code = 'agent_pane_busy',
+          message = 'agent target pane ' .. p.pane_id .. ' is not an available shell' }
       end
       p.agent, p.agent_status = params.kind, 'unknown'
       table.insert(snap().agents, { pane_id = p.pane_id, agent = params.kind, agent_status = 'unknown',

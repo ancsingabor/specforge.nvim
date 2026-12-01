@@ -984,6 +984,7 @@ test('US4: registration survives restart, removal survives a second restart, rep
     for lnum, row in pairs(S.rows) do
       if row.id == 'p:' .. S.order[1] then vim.api.nvim_win_set_cursor(0, { lnum, 0 }) end
     end
+    vim.ui.select = function(items, _, cb) cb('Remove', 1) end -- x asks first (005 dogfooding, finding 5)
     vim.api.nvim_feedkeys('x', 'x', false)
     io.write(#S.order, '\n')
   ]==])
@@ -1002,6 +1003,7 @@ test('US4: removal of a missing checkout, idempotent remove, corrupt records do 
   open_dashboard()
   check(S.projects[a].error:find('missing', 1, true), 'missing checkout reported')
   goto_row('p:' .. a)
+  answer(nil, { 'Remove' }) -- x asks first (005 dogfooding, finding 5)
   press('x')
   eq(S.order, { b }, 'missing checkout removed by stored identity')
   check(registry.remove(a), 'repeated removal is idempotent')
@@ -1032,6 +1034,7 @@ test('US4: concurrent sessions keep unrelated registrations', function()
   open_dashboard()
   session_wait(string.format('assert(require("specforge.registry").remove(%q))', paths[1]))
   goto_row('p:' .. paths[2])
+  answer(nil, { 'Remove' }) -- x asks first (005 dogfooding, finding 5)
   press('x')
   entries = registry.list()
   eq(#entries, 4, 'each removal unlinked only its own record')
@@ -1043,6 +1046,7 @@ test('US4: removal during refresh is not restored by in-flight results', functio
   local fired = S.refreshes
   dashboard.refresh()
   goto_row('p:' .. a)
+  answer(nil, { 'Remove' }) -- x asks first (005 dogfooding, finding 5)
   press('x')
   wait(function()
     return S.refreshes == fired + 2
@@ -1153,6 +1157,7 @@ test('SC-004: each observer operation preserves inventory and bytes; no network 
     op('reopen (US3)', open_dashboard)
     op('remove with x (US4)', function()
       goto_row('p:' .. b)
+      answer(nil, { 'Remove' }) -- x asks first (005 dogfooding, finding 5)
       press('x')
     end)
   end)
