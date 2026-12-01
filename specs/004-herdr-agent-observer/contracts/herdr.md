@@ -49,7 +49,7 @@ The module refuses every other method name with a Lua error, so a slip is caught
 
 ## Not used in this slice
 
-`agent.*`, `pane.send_*`, `pane.read`, `pane.report_*`, `workspace.*` (except reading them in the snapshot), `worktree.*`, `plugin.*`, `events.wait`. Later slices that use any of these extend this contract.
+`agent.*`, `pane.send_*`, `pane.read`, `pane.report_*`, `workspace.*` (except reading them in the snapshot), `worktree.*`, `plugin.*`, `events.wait`. Later slices that use any of these extend this contract. Slice 005 adds `worktree.create`, `worktree.open`, `worktree.remove`, `workspace.report_metadata`, `workspace.focus`, `workspace.close`, `tab.create` and `agent.start`: see [its contract](../../005-feature-workspaces/contracts/herdr.md).
 
 ## Re-verification
 

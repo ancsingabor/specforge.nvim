@@ -1,7 +1,8 @@
 -- Q-live boundary check, run by tests/herdr_live.sh against an isolated
 -- headless Herdr server (HOME and HERDR_SOCKET_PATH point at a temporary
 -- folder). Re-verifies the contract: ping, snapshot shape, cwd, tokens,
--- agent events, events_lost and pane.focus. Exits nonzero on failure.
+-- agent events, events_lost and pane.focus (004), and the action methods of
+-- Feature 005 (Q-live-005). Exits nonzero on failure.
 local uv = vim.uv
 local script = debug.getinfo(1, 'S').source:sub(2)
 local ROOT = uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(vim.fn.fnamemodify(script, ':p')))))
@@ -203,6 +204,127 @@ end, 5000, 'pane.focus unknown')
 if not ferr then
   die('pane.focus on an unknown pane did not fail')
 end
+
+-- Q-live-005 (Feature 005): the action methods, through herdr.act, on a
+-- scratch repository under LIVE_TMP.
+local function act(method, params)
+  local token = herdr.begin_action('q-live-005')
+  local done, e, r
+  herdr.act(method, params, token, function(err, res)
+    done, e, r = true, err, res
+  end)
+  wait(function()
+    return done
+  end, 20000, method)
+  herdr.end_action(token)
+  return e, r
+end
+
+local function find_ws(pred)
+  for _, w in ipairs(snapshot().workspaces) do
+    if pred(w) then
+      return w
+    end
+  end
+end
+
+local repo5 = LIVE_TMP .. '/repo5'
+vim.fn.mkdir(repo5, 'p')
+repo5 = uv.fs_realpath(repo5)
+sh({ 'git', '-C', repo5, 'init', '-q', '-b', 'main' })
+sh({ 'git', '-C', repo5, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false',
+  'commit', '-q', '--allow-empty', '-m', 'init' })
+local wt = LIVE_TMP .. '/repo5.worktrees/007-live'
+
+-- 1. worktree.create with an explicit path
+local cerr, created = act('worktree.create', { cwd = repo5, branch = '007-live', base = 'main', path = wt,
+  label = '007-live', focus = false })
+if cerr then
+  die('worktree.create: ' .. cerr.code .. ': ' .. cerr.message)
+end
+wt = uv.fs_realpath(wt) or die('worktree folder missing after worktree.create')
+local ws_id = created.workspace and created.workspace.workspace_id
+if type(ws_id) ~= 'string' or type(created.root_pane) ~= 'table' or type(created.root_pane.pane_id) ~= 'string' then
+  die('worktree_created without workspace.workspace_id or root_pane.pane_id')
+end
+if sh({ 'git', '-C', repo5, 'rev-parse', '--verify', '-q', 'refs/heads/007-live' }) == '' then
+  die('branch 007-live not created')
+end
+wait(function()
+  return find_ws(function(w)
+    return w.workspace_id == ws_id and type(w.worktree) == 'table'
+      and (uv.fs_realpath(w.worktree.checkout_path) or w.worktree.checkout_path) == wt
+  end)
+end, 3000, 'worktree.checkout_path in the snapshot')
+
+-- 2. workspace.report_metadata
+local merr = act('workspace.report_metadata', { workspace_id = ws_id, source = 'specforge',
+  tokens = { specforge_feature = '007-live' } })
+if merr then
+  die('workspace.report_metadata: ' .. merr.code)
+end
+wait(function()
+  return find_ws(function(w)
+    return w.workspace_id == ws_id and type(w.tokens) == 'table' and w.tokens.specforge_feature == '007-live'
+  end)
+end, 3000, 'specforge_feature on the workspace')
+
+-- 3. worktree.open on the same path returns the same workspace
+local oerr, opened = act('worktree.open', { cwd = repo5, path = wt, label = '007-live', focus = false })
+if oerr then
+  die('worktree.open: ' .. oerr.code)
+end
+if opened.workspace.workspace_id ~= ws_id then
+  die('worktree.open returned another workspace: ' .. tostring(opened.workspace.workspace_id))
+end
+
+-- 4. tab.create, then agent.start with an unsupported kind
+local terr, tab = act('tab.create', { workspace_id = ws_id, cwd = wt, focus = false })
+if terr or type(tab.root_pane) ~= 'table' then
+  die('tab.create: ' .. tostring(terr and terr.code))
+end
+local aerr = act('agent.start', { name = 'nope-007', kind = 'specforge-no-such-kind', args = {},
+  pane_id = tab.root_pane.pane_id, timeout_ms = 10000 })
+if not aerr or aerr.code ~= 'unsupported_agent_kind' then
+  die('agent.start with an unsupported kind: expected unsupported_agent_kind, got ' .. tostring(aerr and aerr.code))
+end
+local ferr = act('workspace.focus', { workspace_id = ws_id })
+if ferr then
+  die('workspace.focus: ' .. ferr.code)
+end
+
+-- 5. worktree.remove: dirty refused, main checkout refused, clean removed
+local f = assert(io.open(wt .. '/untracked.txt', 'w'))
+f:write('x\n')
+f:close()
+local derr = act('worktree.remove', { workspace_id = ws_id })
+if not derr or derr.code ~= 'dirty_worktree_requires_force' then
+  die('dirty worktree: expected dirty_worktree_requires_force, got ' .. tostring(derr and derr.code))
+end
+os.remove(wt .. '/untracked.txt')
+local main_ws = find_ws(function(w)
+  return w.workspace_id ~= ws_id and type(w.worktree) == 'table'
+    and (uv.fs_realpath(w.worktree.checkout_path) or w.worktree.checkout_path) == repo5
+end)
+if main_ws then
+  local nerr = act('worktree.remove', { workspace_id = main_ws.workspace_id })
+  if not nerr or nerr.code ~= 'not_linked_worktree' then
+    die('main checkout: expected not_linked_worktree, got ' .. tostring(nerr and nerr.code))
+  end
+else
+  io.stdout:write('herdr_live: note: no repo-parent workspace for the main checkout; main refusal not probed\n')
+end
+local rerr, removed = act('worktree.remove', { workspace_id = ws_id })
+if rerr then
+  die('worktree.remove (clean): ' .. rerr.code .. ': ' .. rerr.message)
+end
+if removed.type ~= 'worktree_removed' or uv.fs_stat(wt) then
+  die('worktree not removed')
+end
+if sh({ 'git', '-C', repo5, 'rev-parse', '--verify', '-q', 'refs/heads/007-live' }) == '' then
+  die('branch 007-live was deleted')
+end
+io.stdout:write('herdr_live: Q-live-005 ok\n')
 
 io.stdout:write('herdr_live: ok (' .. version .. ')\n')
 os.exit(0)

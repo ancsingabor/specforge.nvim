@@ -1,16 +1,34 @@
--- Herdr integration boundary (Feature 004). The only module that opens
--- Herdr's socket. It sends only the methods on ALLOWED, validates every
--- response it uses, and keeps one connection state per open observer.
--- Agent state comes only from session.snapshot; events only schedule a
--- re-read (see specs/004-herdr-agent-observer/contracts/herdr.md).
+-- Herdr integration boundary (Features 004 and 005). The only module that
+-- opens Herdr's socket. Read methods (ALLOWED) go through request();
+-- action methods (ACTIONS, Feature 005) go only through act(), which needs
+-- the token of the action the developer started and confirmed. Every
+-- response used is validated, and one connection state is kept per open
+-- observer. Agent state comes only from session.snapshot; events only
+-- schedule a re-read (see specs/004-herdr-agent-observer/contracts/herdr.md
+-- and specs/005-feature-workspaces/contracts/herdr.md).
 local uv = vim.uv
 
 local M = {}
 
 M.MIN_VERSION = '0.9.5'
 M.ALLOWED = { ping = true, ['session.snapshot'] = true, ['events.subscribe'] = true, ['pane.focus'] = true }
+-- Feature 005: methods that change Herdr. Only act() sends them.
+M.ACTIONS = {
+  ['worktree.create'] = true, ['worktree.open'] = true, ['worktree.remove'] = true,
+  ['workspace.report_metadata'] = true, ['workspace.focus'] = true, ['workspace.close'] = true,
+  ['tab.create'] = true, ['agent.start'] = true,
+}
+-- Expected result.type per action method (contract table); nil = any result.
+M.ACTION_RESULTS = {
+  ['worktree.create'] = 'worktree_created', ['worktree.open'] = 'worktree_opened',
+  ['worktree.remove'] = 'worktree_removed', ['agent.start'] = 'agent_started',
+  ['workspace.report_metadata'] = 'ok', ['tab.create'] = 'tab_created',
+}
 M.CONNECT_TIMEOUT_MS = 2000
 M.REPLY_TIMEOUT_MS = 3000
+-- Actions run git (worktree.*) or wait for a program to launch (agent.start
+-- with timeout_ms 10000), so their replies may take longer than a read.
+M.ACTION_REPLY_TIMEOUT_MS = { ['agent.start'] = 13000, default = 10000 }
 M.READ_DELAY_MS = 100
 M.BACKOFF_MS = { 500, 1000, 2000, 5000, 10000 }
 M.SESSION_EVENTS = {
@@ -72,12 +90,11 @@ local function close_handle(h)
   end
 end
 
---- Send one request on its own connection. cb(err, result, kind) on the
---- main loop; kind is 'transport' (not reachable) or 'server' (error reply).
-function M.request(method, params, cb)
-  if not M.ALLOWED[method] then
-    error('specforge.herdr: method not allowed: ' .. tostring(method), 2)
-  end
+--- Send one request on its own connection. cb(err, result, kind, code) on
+--- the main loop; kind is 'transport' (not reachable), 'server' (error
+--- reply; code is its error code) or 'invalid'. Not exported: request()
+--- and act() check the method first.
+local function send(method, params, cb, reply_ms)
   local path = M.socket_path()
   local pipe = uv.new_pipe(false)
   local timer = uv.new_timer()
@@ -92,7 +109,8 @@ function M.request(method, params, cb)
       return cb('incompatible Herdr interface: reply is not JSON', nil, 'invalid')
     end
     if type(obj.error) == 'table' then
-      return cb(tostring(obj.error.code) .. ': ' .. tostring(obj.error.message), nil, 'server')
+      return cb(tostring(obj.error.code) .. ': ' .. tostring(obj.error.message), nil, 'server', obj.error.code,
+        obj.error.message)
     end
     return cb(nil, obj.result)
   end
@@ -133,7 +151,7 @@ function M.request(method, params, cb)
       return
     end
     timer:stop()
-    timer:start(M.REPLY_TIMEOUT_MS, 0, function()
+    timer:start(reply_ms or M.REPLY_TIMEOUT_MS, 0, function()
       finish('Herdr is not reachable', nil, 'transport')
     end)
     pipe:write(line)
@@ -152,6 +170,75 @@ function M.request(method, params, cb)
       end
     end)
   end)
+end
+
+--- Send one read method (ALLOWED). cb(err, result, kind) on the main loop.
+function M.request(method, params, cb)
+  if not M.ALLOWED[method] then
+    error('specforge.herdr: method not allowed: ' .. tostring(method), 2)
+  end
+  send(method, params, function(err, res, kind)
+    cb(err, res, kind)
+  end)
+end
+
+---------------------------------------------------------------------------
+-- Actions (Feature 005)
+---------------------------------------------------------------------------
+
+local live_action = nil -- token of the action now running, if any
+
+--- Start an action the developer confirmed. Returns its token; an earlier
+--- token stops being valid.
+function M.begin_action(name)
+  live_action = { name = tostring(name) }
+  return live_action
+end
+
+function M.end_action(token)
+  if live_action == token then
+    live_action = nil
+  end
+end
+
+--- One line, no control characters, at most 200 characters.
+local function one_line(s)
+  s = tostring(s or ''):gsub('\27%[[0-?]*[ -/]*[@-~]', ''):gsub('\27.?', '')
+  s = s:match('^[^\n\r]*') or ''
+  s = s:gsub('[%z\1-\31\127]', ''):gsub('%s+', ' ')
+  s = vim.trim(s)
+  if #s > 200 then
+    s = s:sub(1, 199) .. '…'
+  end
+  return s
+end
+M._one_line = one_line
+
+--- Send an action method. `token` must be the live action's token, or this
+--- raises. cb(err, result) on the main loop; err = {code, message} with
+--- message sanitized to one line. code is Herdr's error code, 'transport'
+--- when the outcome is unknown (timeout, connection lost) or 'invalid'.
+function M.act(method, params, token, cb)
+  if not M.ACTIONS[method] then
+    error('specforge.herdr: not an action method: ' .. tostring(method), 2)
+  end
+  if token == nil or token ~= live_action then
+    error('specforge.herdr: action method without the live action token: ' .. tostring(method), 2)
+  end
+  local reply_ms = M.ACTION_REPLY_TIMEOUT_MS[method] or M.ACTION_REPLY_TIMEOUT_MS.default
+  send(method, params, function(err, res, kind, code, msg)
+    if err then
+      if kind == 'server' then
+        return cb({ code = one_line(code), message = one_line(msg) })
+      end
+      return cb({ code = kind == 'invalid' and 'invalid' or 'transport', message = one_line(err) })
+    end
+    local want = M.ACTION_RESULTS[method]
+    if want and (type(res) ~= 'table' or res.type ~= want) then
+      return cb({ code = 'invalid', message = 'incompatible Herdr interface: ' .. method .. ' did not return ' .. want })
+    end
+    cb(nil, res)
+  end, reply_ms)
 end
 
 --- Open an event stream. on_start() after subscription_started, on_line(obj)
@@ -633,6 +720,24 @@ function M.resync()
   if C and C.status == 'live' then
     schedule_read(C)
   end
+end
+
+--- Read one fresh, validated snapshot now (Feature 005 actions start from
+--- it). cb(snapshot | nil, err). Also feeds the observer when it is live.
+function M.fresh_snapshot(cb)
+  M.request('session.snapshot', {}, function(err, res)
+    if err then
+      return cb(nil, err)
+    end
+    local bad = M.validate_snapshot(res)
+    if bad then
+      return cb(nil, 'incompatible Herdr interface: ' .. bad .. ' missing or invalid')
+    end
+    if C and C.status == 'live' then
+      schedule_read(C)
+    end
+    cb(res.snapshot)
+  end)
 end
 
 --- Ask Herdr to focus a pane (the only request that changes anything).

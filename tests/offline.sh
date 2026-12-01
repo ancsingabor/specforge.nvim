@@ -1,8 +1,9 @@
 #!/bin/sh
-# Run the Feature 001 (observer), Features 002–003 (reader) and Feature 004
-# (agents) acceptance suites with network access denied (macOS sandbox-exec).
+# Run the Feature 001 (observer), Features 002–003 (reader), Feature 004
+# (agents) and Feature 005 (workspaces) acceptance suites with network access denied (macOS sandbox-exec).
 # Child editor sessions and git inherit the denial. The one exception is
-# local Unix sockets, which the agents suite's fake Herdr server needs
+# local Unix sockets, which the fake Herdr server of the agents and
+# workspaces suites needs
 # (research R11); internet access stays blocked, as the probe below checks.
 # Exit status: nonzero if any suite fails, or 2 if the deny profile is not
 # effective. The reader suite uses only the local fake provider command.
@@ -19,4 +20,5 @@ status=0
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/observer.lua || status=$?
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/reader.lua || status=$?
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/agents.lua || status=$?
+sandbox-exec -p "$profile" nvim --headless --clean -l tests/workspaces.lua || status=$?
 exit "$status"

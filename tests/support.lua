@@ -1,0 +1,703 @@
+-- Shared code for the headless suites that use the fake Herdr server
+-- (tests/agents.lua, tests/workspaces.lua). Load it with dofile AFTER the
+-- test file has set the isolated HERDR_SOCKET_PATH, XDG_STATE_HOME and
+-- HERDR_PANE_ID (constitution V); it derives its folders from them:
+--   SOCK = $HERDR_SOCKET_PATH, TMP = dirname(SOCK), STATE = $XDG_STATE_HOME.
+-- Returns a table of helpers.
+local uv = vim.uv
+
+local SOCK = assert(vim.env.HERDR_SOCKET_PATH, 'set HERDR_SOCKET_PATH before loading tests/support.lua')
+local TMP = vim.fs.dirname(SOCK)
+local STATE = assert(vim.env.XDG_STATE_HOME, 'set XDG_STATE_HOME before loading tests/support.lua')
+assert(SOCK:sub(1, 5) == '/tmp/' or SOCK:sub(1, 13) == '/private/tmp/', 'refusing: socket is not a temporary one: ' .. SOCK)
+
+local registry = require('specforge.registry')
+local dashboard = require('specforge.dashboard')
+local herdr = require('specforge.herdr')
+local S = dashboard._state
+local SEP = '\0'
+local pane, snapshot -- forward: fixture helpers used by the fake server
+---------------------------------------------------------------------------
+-- Runner
+---------------------------------------------------------------------------
+
+local results = { passed = 0, failed = 0, failures = {} }
+local ALL_REQUESTS = {} -- every request any fake server received (A9)
+local FAKES = {} -- fake servers started in the current test
+
+local function fail(msg)
+  error({ assertion = msg }, 2)
+end
+
+local function check(cond, msg)
+  if not cond then
+    error({ assertion = msg or 'assertion failed' }, 2)
+  end
+end
+
+local function eq(actual, expected, msg)
+  if not vim.deep_equal(actual, expected) then
+    error({ assertion = string.format('%s\n      expected: %s\n      actual:   %s', msg or 'values differ',
+      vim.inspect(expected), vim.inspect(actual)) }, 2)
+  end
+end
+
+local function wait_until(pred, ms, msg)
+  if not vim.wait(ms or 5000, pred, 5) then
+    error({ assertion = 'timed out: ' .. (msg or '?') }, 2)
+  end
+end
+
+local function test(name, fn)
+  dashboard._reset()
+  herdr.stop()
+  vim.env.HERDR_PANE_ID = nil
+  vim.fn.delete(STATE, 'rf')
+  vim.cmd('silent! only')
+  vim.cmd('silent! %bwipeout!')
+  local ok, err = xpcall(fn, function(e)
+    if type(e) == 'table' and e.assertion then
+      return e.assertion .. '\n      ' .. (debug.traceback('', 2):match('tests/[%w_]+%.lua:%d+') or '')
+    end
+    return tostring(e) .. '\n' .. debug.traceback()
+  end)
+  dashboard._reset()
+  herdr.stop()
+  for _, fk in ipairs(FAKES) do
+    fk.stop()
+  end
+  FAKES = {}
+  if ok then
+    results.passed = results.passed + 1
+    io.stdout:write('PASS  ' .. name .. '\n')
+  else
+    results.failed = results.failed + 1
+    results.failures[#results.failures + 1] = name
+    io.stdout:write('FAIL  ' .. name .. '\n      ' .. tostring(err) .. '\n')
+  end
+end
+
+---------------------------------------------------------------------------
+-- Fake Herdr server (T001)
+---------------------------------------------------------------------------
+
+local function fake_herdr(opts)
+  opts = opts or {}
+  local fs = {
+    version = opts.version or '0.9.5',
+    snapshot = opts.snapshot,
+    requests = {},
+    streams = {}, -- open subscription clients
+    clients = {},
+    on_snapshot = nil, -- optional hook(req) run before a snapshot reply
+  }
+  local server
+  FAKES[#FAKES + 1] = fs
+
+  local function send(client, obj, after)
+    if not client:is_closing() then
+      client:write(vim.json.encode(obj) .. '\n', after)
+    elseif after then
+      after()
+    end
+  end
+
+  local function close(client)
+    fs.streams[client] = nil
+    fs.clients[client] = nil
+    if not client:is_closing() then
+      client:close()
+    end
+  end
+
+  local function handle(client, req)
+    fs.requests[#fs.requests + 1] = { method = req.method, params = req.params }
+    ALL_REQUESTS[#ALL_REQUESTS + 1] = req.method
+    local m = req.method
+    if m == 'ping' then
+      send(client, { id = req.id, result = { type = 'pong', version = fs.version, protocol = 22 } })
+    elseif m == 'session.snapshot' then
+      if fs.snapshot_error then
+        send(client, { id = req.id, error = fs.snapshot_error })
+      elseif fs.on_snapshot then
+        local hook = fs.on_snapshot
+        fs.on_snapshot = nil
+        local reply = hook()
+        send(client, { id = req.id, result = reply })
+      else
+        send(client, { id = req.id, result = { type = 'snapshot', snapshot = fs.snapshot } })
+      end
+    elseif m == 'events.subscribe' then
+      send(client, { id = req.id, result = { type = 'subscription_started' } })
+      fs.streams[client] = req.id
+      return
+    elseif m == 'pane.focus' then
+      local found = false
+      for _, p in ipairs((fs.snapshot or {}).panes or {}) do
+        found = found or p.pane_id == (req.params or {}).pane_id
+      end
+      if found then
+        send(client, { id = req.id, result = { type = 'ok' } })
+      else
+        send(client, { id = req.id, error = { code = 'pane_not_found', message = 'pane not found' } })
+      end
+    elseif fs.actions[m] then
+      local code = fs.fail_next[m]
+      if code then
+        fs.fail_next[m] = nil
+        send(client, { id = req.id, error = { code = code, message = 'injected failure\nsecond line' } })
+      else
+        local res, err = fs.actions[m](req.params or {})
+        if err then
+          send(client, { id = req.id, error = err })
+        else
+          send(client, { id = req.id, result = res })
+        end
+      end
+    else
+      send(client, { id = req.id, error = { code = 'unknown_method', message = 'unknown method' } })
+    end
+    -- Close only after the reply is flushed: closing cancels queued writes.
+    client:write('', function()
+      vim.schedule(function()
+        close(client)
+      end)
+    end)
+  end
+
+  function fs.start()
+    os.remove(SOCK)
+    server = uv.new_pipe(false)
+    assert(server:bind(SOCK))
+    server:listen(16, function()
+      local client = uv.new_pipe(false)
+      server:accept(client)
+      fs.clients[client] = true
+      local buf = ''
+      client:read_start(function(err, chunk)
+        if err or not chunk then
+          vim.schedule(function()
+            close(client)
+          end)
+          return
+        end
+        buf = buf .. chunk
+        local line, rest = buf:match('^(.-)\n(.*)$')
+        if line then
+          buf = rest
+          vim.schedule(function()
+            handle(client, vim.json.decode(line))
+          end)
+        end
+      end)
+    end)
+  end
+
+  function fs.stop()
+    for client in pairs(fs.clients) do
+      close(client)
+    end
+    if fs.refused and not fs.refused:is_closing() then
+      fs.refused:close()
+    end
+    fs.refused = nil
+    if server and not server:is_closing() then
+      server:close()
+    end
+    server = nil
+    os.remove(SOCK)
+  end
+
+  --- A socket file that exists but where nothing listens.
+  --- (libuv removes the file when the handle closes, so it stays open.)
+  function fs.refuse()
+    fs.stop()
+    fs.refused = uv.new_pipe(false)
+    assert(fs.refused:bind(SOCK))
+  end
+
+  function fs.set_snapshot(t)
+    fs.snapshot = t
+  end
+
+  function fs.emit(event, data)
+    for client in pairs(fs.streams) do
+      send(client, { event = event, data = data or {} })
+    end
+  end
+
+  function fs.lose_events()
+    for client, id in pairs(fs.streams) do
+      fs.streams[client] = nil
+      send(client, { id = id, error = { code = 'events_lost',
+        message = 'event subscription fell behind retained history; resubscribe and resync with session.snapshot' } },
+        function()
+          vim.schedule(function()
+            close(client)
+          end)
+        end)
+    end
+  end
+
+  function fs.drop_streams()
+    for client in pairs(fs.streams) do
+      close(client)
+    end
+  end
+
+  function fs.client_count()
+    local n = 0
+    for _ in pairs(fs.clients) do
+      n = n + 1
+    end
+    return n
+  end
+
+  function fs.stream_count()
+    local n = 0
+    for _ in pairs(fs.streams) do
+      n = n + 1
+    end
+    return n
+  end
+
+  ---------------------------------------------------------------------------
+  -- Feature 005 action methods (contracts/herdr.md). worktree.* run real
+  -- git in the scratch repository named by params.cwd (or the workspace).
+  ---------------------------------------------------------------------------
+
+  fs.fail_next = {}
+  fs.unsupported_kinds = opts.unsupported_kinds or {}
+
+  --- The next call of `method` fails with error `code`.
+  function fs.fail_once(method, code)
+    fs.fail_next[method] = code
+  end
+
+  local function snap()
+    fs.snapshot = fs.snapshot or snapshot({})
+    return fs.snapshot
+  end
+
+  local function find_ws(id)
+    for i, w in ipairs(snap().workspaces) do
+      if w.workspace_id == id then
+        return w, i
+      end
+    end
+  end
+
+  local function find_pane(id)
+    for _, p in ipairs(snap().panes) do
+      if p.pane_id == id then
+        return p
+      end
+    end
+  end
+
+  local n_ws = 100
+  local function new_workspace(label, cwd, worktree)
+    n_ws = n_ws + 1
+    local id = 'w' .. n_ws
+    local ws = { workspace_id = id, label = label, tokens = vim.empty_dict(), worktree = worktree }
+    table.insert(snap().workspaces, ws)
+    local p = pane(id .. ':p1', id, { cwd = cwd })
+    table.insert(snap().panes, p)
+    return ws, p
+  end
+
+  local function sh(args)
+    local r = vim.system(args, { text = true }):wait()
+    return r.code, vim.trim(r.stdout or ''), vim.trim(r.stderr or '')
+  end
+
+  local function wt_info(repo_root, path)
+    return { checkout_path = path, repo_root = repo_root, is_linked_worktree = true,
+      repo_key = repo_root, repo_name = vim.fs.basename(repo_root) }
+  end
+
+  local function ws_result(ws)
+    return { workspace_id = ws.workspace_id, label = ws.label, number = 1, focused = false, pane_count = 1,
+      tab_count = 1, active_tab_id = ws.workspace_id .. ':t1', agent_status = 'unknown' }
+  end
+
+  local function opened(ws, p, path, branch, typ, already)
+    local r = { type = typ, workspace = ws_result(ws), tab = { tab_id = ws.workspace_id .. ':t1' },
+      root_pane = { pane_id = p.pane_id }, worktree = { path = path, branch = branch, is_bare = false,
+        is_detached = false, is_prunable = false, is_linked_worktree = true, label = ws.label } }
+    if typ == 'worktree_opened' then
+      r.already_open = already or false
+    end
+    return r
+  end
+
+  local function same(a, b)
+    return (uv.fs_realpath(a) or a) == (uv.fs_realpath(b) or b)
+  end
+
+  fs.actions = {
+    ['worktree.create'] = function(params)
+      local cwd, branch, path = params.cwd, params.branch, params.path
+      local code = sh({ 'git', '-C', cwd, 'rev-parse', '--verify', '-q', 'refs/heads/' .. branch })
+      local args
+      if code == 0 then
+        args = { 'git', '-C', cwd, 'worktree', 'add', '-q', path, branch }
+      else
+        args = { 'git', '-C', cwd, 'worktree', 'add', '-q', '-b', branch, path, params.base or 'HEAD' }
+      end
+      local c, _, err = sh(args)
+      if c ~= 0 then
+        return nil, { code = 'worktree_create_failed', message = err }
+      end
+      local real = uv.fs_realpath(path) or path
+      local ws, p = new_workspace(params.label or branch, real, wt_info(cwd, real))
+      return opened(ws, p, real, branch, 'worktree_created')
+    end,
+    ['worktree.open'] = function(params)
+      for _, w in ipairs(snap().workspaces) do
+        if type(w.worktree) == 'table' and same(w.worktree.checkout_path, params.path) then
+          return opened(w, { pane_id = w.workspace_id .. ':p1' }, w.worktree.checkout_path, nil, 'worktree_opened', true)
+        end
+      end
+      local _, out = sh({ 'git', '-C', params.cwd, 'worktree', 'list', '--porcelain' })
+      for line in out:gmatch('[^\n]+') do
+        local wpath = line:match('^worktree (.+)$')
+        if wpath and same(wpath, params.path) then
+          local real = uv.fs_realpath(wpath) or wpath
+          local ws, p = new_workspace(params.label or vim.fs.basename(real), real, wt_info(params.cwd, real))
+          return opened(ws, p, real, nil, 'worktree_opened', false)
+        end
+      end
+      return nil, { code = 'worktree_not_found', message = 'no worktree at that path' }
+    end,
+    ['worktree.remove'] = function(params)
+      local ws, i = find_ws(params.workspace_id)
+      if not ws then
+        return nil, { code = 'workspace_not_found', message = 'workspace not found' }
+      end
+      if type(ws.worktree) ~= 'table' or not ws.worktree.is_linked_worktree then
+        return nil, { code = 'not_linked_worktree', message = 'not a linked worktree' }
+      end
+      local path = ws.worktree.checkout_path
+      local _, st = sh({ 'git', '-C', path, 'status', '--porcelain' })
+      if st ~= '' and not params.force then
+        return nil, { code = 'dirty_worktree_requires_force', message = 'worktree has changes' }
+      end
+      local c, _, err = sh({ 'git', '-C', ws.worktree.repo_root, 'worktree', 'remove', path })
+      if c ~= 0 then
+        return nil, { code = 'worktree_remove_failed', message = err }
+      end
+      table.remove(snap().workspaces, i)
+      snap().panes = vim.tbl_filter(function(p)
+        return p.workspace_id ~= ws.workspace_id
+      end, snap().panes)
+      return { type = 'worktree_removed', workspace_id = ws.workspace_id, path = path, forced = false }
+    end,
+    ['workspace.report_metadata'] = function(params)
+      local ws = find_ws(params.workspace_id)
+      if not ws then
+        return nil, { code = 'workspace_not_found', message = 'workspace not found' }
+      end
+      local tokens = type(ws.tokens) == 'table' and vim.deepcopy(ws.tokens) or {}
+      for k, v in pairs(params.tokens or {}) do
+        tokens[k] = v ~= vim.NIL and v or nil
+      end
+      ws.tokens = next(tokens) and tokens or vim.empty_dict()
+      return { type = 'ok' }
+    end,
+    ['workspace.focus'] = function(params)
+      local ws = find_ws(params.workspace_id)
+      if not ws then
+        return nil, { code = 'workspace_not_found', message = 'workspace not found' }
+      end
+      fs.focused = ws.workspace_id
+      return { type = 'ok' }
+    end,
+    ['workspace.close'] = function(params)
+      local ws, i = find_ws(params.workspace_id)
+      if not ws then
+        return nil, { code = 'workspace_not_found', message = 'workspace not found' }
+      end
+      table.remove(snap().workspaces, i)
+      snap().panes = vim.tbl_filter(function(p)
+        return p.workspace_id ~= ws.workspace_id
+      end, snap().panes)
+      return { type = 'ok' }
+    end,
+    ['tab.create'] = function(params)
+      local ws = find_ws(params.workspace_id)
+      if not ws then
+        return nil, { code = 'workspace_not_found', message = 'workspace not found' }
+      end
+      local n = 1
+      for _, p in ipairs(snap().panes) do
+        if p.workspace_id == ws.workspace_id then
+          n = n + 1
+        end
+      end
+      local p = pane(ws.workspace_id .. ':p' .. n, ws.workspace_id, { cwd = params.cwd })
+      p.tab_id = ws.workspace_id .. ':t' .. n
+      table.insert(snap().panes, p)
+      return { type = 'tab_created', tab = { tab_id = p.tab_id }, root_pane = { pane_id = p.pane_id } }
+    end,
+    ['agent.start'] = function(params)
+      if vim.tbl_contains(fs.unsupported_kinds, params.kind) then
+        return nil, { code = 'unsupported_agent_kind', message = 'unsupported agent kind: ' .. tostring(params.kind) }
+      end
+      local p = find_pane(params.pane_id)
+      if not p then
+        return nil, { code = 'pane_not_found', message = 'pane not found' }
+      end
+      p.agent, p.agent_status = params.kind, 'unknown'
+      table.insert(snap().agents, { pane_id = p.pane_id, agent = params.kind, agent_status = 'unknown',
+        launch_pending = true, name = params.name })
+      return { type = 'agent_started', agent = { pane_id = p.pane_id, name = params.name, launch_pending = true },
+        argv = vim.list_extend({ params.kind }, params.args or {}) }
+    end,
+  }
+
+  --- Requests for action methods (in order), as {method, params}.
+  function fs.actions_sent()
+    local out = {}
+    for _, r in ipairs(fs.requests) do
+      if fs.actions[r.method] then
+        out[#out + 1] = r
+      end
+    end
+    return out
+  end
+
+  function fs.find_ws(id)
+    return find_ws(id)
+  end
+
+  function fs.count(method)
+    local n = 0
+    for _, r in ipairs(fs.requests) do
+      n = n + (r.method == method and 1 or 0)
+    end
+    return n
+  end
+
+  return fs
+end
+
+---------------------------------------------------------------------------
+-- Fixture helpers (T002)
+---------------------------------------------------------------------------
+
+local function write(path, content)
+  vim.fn.mkdir(vim.fs.dirname(path), 'p')
+  local f = assert(io.open(path, 'wb'))
+  f:write(content or '')
+  f:close()
+end
+
+local function git(dir, ...)
+  local r = vim.system({ 'git', '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false',
+    '-c', 'init.defaultBranch=main', '-C', dir, ... }, { text = true }):wait()
+  assert(r.code == 0, 'git ' .. table.concat({ ... }, ' ') .. ': ' .. (r.stderr or ''))
+end
+
+local n_fixture = 0
+--- A git checkout with the SpecForge layout and features 003-a, 004-b, 005-c.
+--- opts.branch: branch to switch to; opts.current: feature id for feature.json.
+local function make_checkout(name, opts)
+  opts = opts or {}
+  n_fixture = n_fixture + 1
+  local dir = string.format('%s/c%02d-%s', TMP, n_fixture, name)
+  write(dir .. '/.specify/init-options.json', '{"speckit_version": "1.4.0", "feature_numbering": "sequential"}\n')
+  write(dir .. '/.specify/memory/constitution.md', '# Constitution\n')
+  for _, id in ipairs(opts.features or { '003-a', '004-b', '005-c' }) do
+    write(dir .. '/specs/' .. id .. '/spec.md', '# Spec ' .. id .. '\n')
+  end
+  write(dir .. '/src/main.txt', 'code\n')
+  git(dir, 'init', '-q')
+  git(dir, 'add', '.')
+  git(dir, 'commit', '-q', '-m', 'init')
+  if opts.branch then
+    git(dir, 'checkout', '-q', '-b', opts.branch)
+  end
+  if opts.current then
+    write(dir .. '/.specify/feature.json', '{"feature_directory":"specs/' .. opts.current .. '"}\n')
+  end
+  return uv.fs_realpath(dir)
+end
+
+--- A linked worktree inside the main checkout (R8).
+local function make_worktree(main, rel, branch)
+  git(main, 'worktree', 'add', '-q', '-b', branch, main .. '/' .. rel)
+  return uv.fs_realpath(main .. '/' .. rel)
+end
+
+local function register(path)
+  assert(registry.add(path))
+end
+
+pane = function(id, ws, opts)
+  opts = opts or {}
+  return {
+    pane_id = id, workspace_id = ws, tab_id = ws .. ':t1', terminal_id = 'term-' .. id,
+    agent = opts.agent, display_agent = opts.display, agent_status = opts.status or (opts.agent and 'working' or 'unknown'),
+    cwd = opts.cwd, foreground_cwd = opts.fcwd,
+    tokens = opts.token and { specforge_feature = opts.token } or vim.empty_dict(),
+    state_labels = opts.labels or vim.empty_dict(),
+    focused = false, revision = 1,
+  }
+end
+
+snapshot = function(panes, workspaces)
+  local ws, seen, agent_list = {}, {}, {}
+  for _, w in ipairs(workspaces or {}) do
+    ws[#ws + 1] = w
+    seen[w.workspace_id] = true
+  end
+  for _, p in ipairs(panes) do
+    if not seen[p.workspace_id] then
+      seen[p.workspace_id] = true
+      ws[#ws + 1] = { workspace_id = p.workspace_id, tokens = vim.empty_dict() }
+    end
+    if p.agent then
+      agent_list[#agent_list + 1] = { pane_id = p.pane_id, agent = p.agent, agent_status = p.agent_status }
+    end
+  end
+  return { version = '0.9.5', protocol = 22, workspaces = ws, tabs = {}, panes = panes, layouts = {}, agents = agent_list }
+end
+
+--- File list and bytes under path (including .git).
+local function inventory(path)
+  local out = {}
+  for name, typ in vim.fs.dir(path, { depth = 100 }) do
+    local full = path .. '/' .. name
+    if typ == 'file' then
+      local f = io.open(full, 'rb')
+      out[name] = f and f:read('*a') or '?'
+      if f then
+        f:close()
+      end
+    else
+      out[name] = typ
+    end
+  end
+  return out
+end
+
+local function preserving(dirs, fn)
+  local before = {}
+  for _, d in ipairs(dirs) do
+    before[d] = inventory(d)
+  end
+  fn()
+  for _, d in ipairs(dirs) do
+    check(vim.deep_equal(inventory(d), before[d]), 'contents changed under ' .. d)
+  end
+end
+
+---------------------------------------------------------------------------
+-- Dashboard helpers
+---------------------------------------------------------------------------
+
+local function lines()
+  return S.buf and vim.api.nvim_buf_get_lines(S.buf, 0, -1, false) or {}
+end
+
+local function text()
+  return table.concat(lines(), '\n')
+end
+
+local function has(s)
+  return text():find(s, 1, true) ~= nil
+end
+
+local function open_dashboard()
+  local done
+  dashboard.open(function()
+    done = true
+  end)
+  wait_until(function()
+    return done
+  end, 5000, 'dashboard opening refresh')
+end
+
+local function expand_all()
+  for _, path in ipairs(S.order) do
+    S.expanded['p:' .. path] = true
+    local obs = S.projects[path] and S.projects[path].obs
+    for _, f in ipairs(obs and obs.features or {}) do
+      S.expanded['f:' .. path .. SEP .. f.id] = true
+    end
+  end
+  dashboard._render()
+end
+
+--- The lines of one project (from its row up to the next project row).
+local function project_text(path)
+  local out, inside = {}, false
+  for lnum, l in ipairs(lines()) do
+    local row = S.rows[lnum]
+    if row and row.kind == 'project' then
+      inside = row.path == path
+    end
+    if inside then
+      out[#out + 1] = l
+    end
+  end
+  return table.concat(out, '\n')
+end
+
+--- The lines under one feature row (its row and the indented rows below).
+local function feature_text(path, id)
+  local out, inside = {}, false
+  for lnum, l in ipairs(lines()) do
+    local row = S.rows[lnum]
+    if row and (row.kind == 'feature' or row.kind == 'project') then
+      inside = row.kind == 'feature' and row.id == 'f:' .. path .. SEP .. id
+    elseif l:match('^    %S') then
+      inside = false
+    end
+    if inside then
+      out[#out + 1] = l
+    end
+  end
+  return table.concat(out, '\n')
+end
+
+local function goto_row(id)
+  for lnum, row in pairs(S.rows) do
+    if row.id == id then
+      vim.api.nvim_set_current_win(vim.fn.bufwinid(S.buf))
+      vim.api.nvim_win_set_cursor(0, { lnum, 0 })
+      return row
+    end
+  end
+  fail('row not found: ' .. id .. '\n' .. text())
+end
+
+local function press(keys)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), 'x', false)
+end
+
+
+--- Print the summary, clean up and exit (nonzero on any failure).
+local function report()
+  dashboard._reset()
+  herdr.stop()
+  vim.fn.delete(TMP, 'rf')
+  io.stdout:write(string.format('\n%d passed, %d failed\n', results.passed, results.failed))
+  if results.failed > 0 then
+    io.stdout:write('Failed: ' .. table.concat(results.failures, '; ') .. '\n')
+    os.exit(1)
+  end
+  os.exit(0)
+end
+
+return {
+  TMP = TMP, SOCK = SOCK, STATE = STATE, SEP = SEP, S = S,
+  ALL_REQUESTS = ALL_REQUESTS,
+  fail = fail, check = check, eq = eq, wait_until = wait_until, test = test, report = report,
+  fake_herdr = fake_herdr,
+  write = write, git = git, make_checkout = make_checkout, make_worktree = make_worktree, register = register,
+  pane = pane, snapshot = snapshot, inventory = inventory, preserving = preserving,
+  lines = lines, text = text, has = has, open_dashboard = open_dashboard, expand_all = expand_all,
+  project_text = project_text, feature_text = feature_text, goto_row = goto_row, press = press,
+}
