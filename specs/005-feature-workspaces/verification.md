@@ -2,7 +2,7 @@
 
 ## Implementer record (T028)
 
-**Tested state:** the implementation of T001–T027 in the working tree on branch `005-feature-workspaces`, on top of `c32345a` (2026-12-01). It was not yet committed when these runs were made. Record the commit hash here when it is committed, before Review 1.
+**Tested state:** the implementation of T001–T027 as committed in `dda9b53` (2026-12-01) on branch `005-feature-workspaces`. The runs below were made on that working tree just before the commit.
 
 **Environment:** macOS (Darwin 27.2), Neovim 0.12.2, Herdr 0.9.5 (protocol 22), Spec Kit 1.4.0.
 
