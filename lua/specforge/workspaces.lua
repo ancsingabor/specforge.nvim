@@ -1,0 +1,1272 @@
+-- Feature workspaces (Feature 005): one feature = one branch, one worktree,
+-- one Herdr workspace and one specforge_feature label.
+--
+-- Herdr does every write to Git and Herdr (worktree.create/open/remove),
+-- through herdr.act() and only inside an action the developer confirmed.
+-- SpecForge itself runs git only to read. Nothing about a feature in
+-- progress is stored: each action re-reads Git and a fresh snapshot, then
+-- runs only the missing steps (research R9). Each action appends one line
+-- to stdpath('state')/specforge/actions.jsonl (R10). The only file written
+-- in a repository is the git-ignored .specify/feature.json of a new
+-- worktree (R4).
+local uv = vim.uv
+local observer = require('specforge.observer')
+local registry = require('specforge.registry')
+local herdr = require('specforge.herdr')
+local agents = require('specforge.agents')
+
+local M = {}
+
+M.MAX_SHORT = 40
+M.TOKEN = 'specforge_feature'
+M.SOURCE = 'specforge'
+M.AGENT_TIMEOUT_MS = 10000
+-- A new pane's shell may still be loading its configuration. Herdr then
+-- refuses agent.start with agent_pane_busy (nothing started), so SpecForge
+-- waits and tries again, for at most AGENT_READY_MS.
+M.AGENT_READY_MS = 15000
+M.AGENT_RETRY_MS = 300
+M.PARTS = { 'branch', 'worktree', 'workspace', 'label', 'registered' }
+
+---------------------------------------------------------------------------
+-- Names (data model: Feature name)
+---------------------------------------------------------------------------
+
+local function trim_dashes(s)
+  return (s:gsub('^%-+', ''):gsub('%-+$', ''))
+end
+
+--- Clean typed text into a short name, or nil when nothing is left.
+function M.clean_name(s)
+  if type(s) ~= 'string' then
+    return nil
+  end
+  s = trim_dashes(s:lower():gsub('[^a-z0-9]+', '-'))
+  s = trim_dashes(s:sub(1, M.MAX_SHORT))
+  return s ~= '' and s or nil
+end
+
+--- ^[a-z0-9]+(-[a-z0-9]+)*$ and 1–40 characters.
+function M.valid_short(s)
+  return type(s) == 'string' and #s >= 1 and #s <= M.MAX_SHORT and s:match('^[a-z0-9%-]+$') ~= nil
+    and s:sub(1, 1) ~= '-' and s:sub(-1) ~= '-' and not s:find('--', 1, true)
+end
+
+--- A full feature name: <number>-<short>, usable as branch, folder, label.
+function M.valid_name(s)
+  if type(s) ~= 'string' or not observer.is_feature_dir_name(s) then
+    return false
+  end
+  local short = s:match('^%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%-(.+)$') or s:match('^%d%d%d+%-(.+)$')
+  return short ~= nil and M.valid_short(short)
+end
+
+---------------------------------------------------------------------------
+-- Async helpers: coroutines over vim.system and herdr callbacks
+---------------------------------------------------------------------------
+
+--- Run fn in a coroutine; cb(result) on the main loop. Errors become
+--- { error = 'Internal error: …' }.
+local function spawn(fn, cb)
+  local co = coroutine.create(function()
+    local ok, res = pcall(fn)
+    if not ok then
+      res = { error = 'Internal error: ' .. tostring(res) }
+    end
+    vim.schedule(function()
+      cb(res)
+    end)
+  end)
+  local ok, err = coroutine.resume(co)
+  if not ok then
+    error(err)
+  end
+end
+M._spawn = spawn
+
+--- Inside a coroutine: start(k) begins async work that calls k(...) once.
+--- Returns k's arguments, resumed on the main loop.
+local function await(start)
+  local co = coroutine.running()
+  assert(co, 'await must run inside a coroutine')
+  local out, done, yielded
+  start(function(...)
+    out = { n = select('#', ...), ... }
+    done = true
+    if yielded then
+      vim.schedule(function()
+        local ok, err = coroutine.resume(co)
+        if not ok then
+          error(err)
+        end
+      end)
+    end
+  end)
+  if not done then
+    yielded = true
+    coroutine.yield()
+  end
+  return unpack(out, 1, out.n)
+end
+
+M._git_calls = {} -- argument lists of every git call (tests, W10)
+
+--- Read-only git in `dir`. Returns code, stdout (trimmed), stderr.
+local function git(dir, ...)
+  local args = { 'git', '-c', 'core.fsmonitor=false', '-C', dir, ... }
+  M._git_calls[#M._git_calls + 1] = { ... }
+  local res = await(function(k)
+    local ok = pcall(vim.system, args, { text = true, timeout = 5000, env = { GIT_OPTIONAL_LOCKS = '0' } }, k)
+    if not ok then
+      k({ code = -1, stdout = '', stderr = 'git could not be run' })
+    end
+  end)
+  return res.code, vim.trim(res.stdout or ''), vim.trim(res.stderr or '')
+end
+
+local function act(token, method, params)
+  return await(function(k)
+    herdr.act(method, params, token, k)
+  end)
+end
+
+---------------------------------------------------------------------------
+-- Paths
+---------------------------------------------------------------------------
+
+--- Canonical form of a path that may not exist yet: the nearest existing
+--- ancestor resolved, the rest appended.
+function M.canonical(path)
+  if type(path) ~= 'string' or path:sub(1, 1) ~= '/' then
+    return nil
+  end
+  path = vim.fs.normalize(path)
+  local real = uv.fs_realpath(path)
+  if real then
+    return real
+  end
+  local parent, rest = vim.fs.dirname(path), vim.fs.basename(path)
+  if parent == path then
+    return path
+  end
+  local p = M.canonical(parent)
+  return p and observer.join(p, rest) or nil
+end
+
+local function same_path(a, b)
+  return a and b and (M.canonical(a) or a) == (M.canonical(b) or b)
+end
+
+local function home_short(path)
+  local home = uv.os_homedir()
+  if home and home ~= '' and path:sub(1, #home + 1) == home .. '/' then
+    return '~' .. path:sub(#home + 1)
+  end
+  return path
+end
+M.home_short = home_short
+
+---------------------------------------------------------------------------
+-- Reading a repository (data model: Repository)
+---------------------------------------------------------------------------
+
+local function parse_worktrees(out)
+  local list, cur = {}, nil
+  for line in (out .. '\n'):gmatch('([^\n]*)\n') do
+    local p = line:match('^worktree (.+)$')
+    if p then
+      cur = { path = M.canonical(p) or p }
+      list[#list + 1] = cur
+    elseif cur then
+      local b = line:match('^branch refs/heads/(.+)$')
+      if b then
+        cur.branch = b
+      elseif line == 'bare' then
+        cur.bare = true
+      end
+    end
+  end
+  return list
+end
+
+local function read_json_file(path, max)
+  local st = uv.fs_stat(path)
+  if not st or st.type ~= 'file' or st.size > (max or 65536) then
+    return nil
+  end
+  local fd = uv.fs_open(path, bit.bor(uv.constants.O_RDONLY, uv.constants.O_NONBLOCK or 0), 0)
+  if not fd then
+    return nil
+  end
+  local fst = uv.fs_fstat(fd)
+  local data = fst and fst.type == 'file' and uv.fs_read(fd, max or 65536, 0) or nil
+  uv.fs_close(fd)
+  local ok, obj = pcall(vim.json.decode, data or '')
+  return ok and type(obj) == 'table' and obj or nil
+end
+
+--- Inside a coroutine: the Spec Kit current feature of a checkout
+--- (specs/<id>), read only inside the checkout's boundary.
+local function read_current(checkout)
+  local real = observer._resolve_within(checkout, observer.join(checkout, '.specify/feature.json'))
+  -- observer resumes in libuv's fast context; come back to the main loop.
+  await(function(k)
+    vim.schedule(k)
+  end)
+  if not real then
+    return nil
+  end
+  local obj = read_json_file(real)
+  if not obj or type(obj.feature_directory) ~= 'string' then
+    return nil
+  end
+  local dir = obj.feature_directory:gsub('^%./', '')
+  if dir:sub(1, #checkout + 1) == checkout .. '/' then
+    dir = dir:sub(#checkout + 2)
+  end
+  return dir
+end
+
+--- Inside a coroutine: read one repository from any of its checkouts.
+--- registered: set of registered canonical paths (feature.json is read only
+--- in those).
+local function read_repo_co(checkout, registered)
+  local code, common = git(checkout, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+  if code ~= 0 or common == '' then
+    return { error = 'Not a Git repository' }
+  end
+  local repo = { common_dir = M.canonical(common) or common }
+  local wcode, wout = git(checkout, 'worktree', 'list', '--porcelain')
+  if wcode ~= 0 then
+    return { error = 'Cannot list worktrees' }
+  end
+  repo.worktrees = parse_worktrees(wout)
+  if #repo.worktrees == 0 or repo.worktrees[1].bare then
+    return { error = 'Not a supported Git repository (bare or no worktrees)' }
+  end
+  repo.main_checkout = repo.worktrees[1].path
+  local _, bout = git(checkout, 'for-each-ref', '--format=%(refname:short)', 'refs/heads')
+  repo.branches, repo.branch_set = {}, {}
+  for b in bout:gmatch('[^\n]+') do
+    repo.branches[#repo.branches + 1] = b
+    repo.branch_set[b] = true
+  end
+  -- R7: origin/HEAD as recorded locally, else main, else master, else the
+  -- main checkout's current branch. Never a fetch.
+  local ocode, oref = git(checkout, 'symbolic-ref', '-q', 'refs/remotes/origin/HEAD')
+  local origin = ocode == 0 and oref:match('^refs/remotes/origin/(.+)$') or nil
+  if origin and repo.branch_set[origin] then
+    repo.base_default = origin
+  elseif repo.branch_set.main then
+    repo.base_default = 'main'
+  elseif repo.branch_set.master then
+    repo.base_default = 'master'
+  else
+    repo.base_default = repo.worktrees[1].branch
+  end
+  local opts = read_json_file(observer.join(repo.main_checkout, '.specify/init-options.json')) or {}
+  local numbering = opts.feature_numbering or opts.branch_numbering
+  repo.numbering = numbering == 'timestamp' and 'timestamp' or 'sequential'
+  for _, w in ipairs(repo.worktrees) do
+    if registered and registered[w.path] then
+      w.current = read_current(w.path)
+    end
+  end
+  return repo
+end
+
+--- Registered canonical checkout paths (Feature 001 registry).
+local function registry_paths()
+  local out = {}
+  for _, e in ipairs((registry.list())) do
+    out[#out + 1] = e.path
+  end
+  return out
+end
+M._registry_paths = registry_paths
+
+local function set_of(list)
+  local set = {}
+  for _, p in ipairs(list or {}) do
+    set[p] = true
+  end
+  return set
+end
+
+--- Read a repository (async). checkouts: registered canonical paths.
+--- cb(repo | {error}).
+function M.read_repo(checkout, cb, checkouts)
+  spawn(function()
+    return read_repo_co(checkout, set_of(checkouts))
+  end, cb)
+end
+
+---------------------------------------------------------------------------
+-- Numbering and name checks (R5)
+---------------------------------------------------------------------------
+
+local function is_timestamp_name(s)
+  return s:match('^%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%-') ~= nil
+end
+
+--- Spec folder names of the registered checkouts of `repo`.
+local function spec_names(repo, checkouts)
+  local in_repo = {}
+  for _, w in ipairs(repo.worktrees or {}) do
+    in_repo[w.path] = true
+  end
+  local names = {}
+  for _, c in ipairs(checkouts or {}) do
+    if in_repo[c] then
+      local req = uv.fs_scandir(observer.join(c, 'specs'))
+      while req do
+        local name, typ = uv.fs_scandir_next(req)
+        if not name then
+          break
+        end
+        if typ == 'directory' or typ == 'link' then
+          names[#names + 1] = name
+        end
+      end
+    end
+  end
+  return names
+end
+
+local function used_names(repo, checkouts)
+  local out = {}
+  for _, b in ipairs(repo.branches or {}) do
+    out[#out + 1] = { name = b, where = 'branch' }
+  end
+  for _, w in ipairs(repo.worktrees or {}) do
+    if w.branch then
+      out[#out + 1] = { name = w.branch, where = 'worktree ' .. w.path }
+    end
+  end
+  for _, s in ipairs(spec_names(repo, checkouts)) do
+    out[#out + 1] = { name = s, where = 'spec folder specs/' .. s }
+  end
+  return out
+end
+
+--- The next feature name for `short`. checkouts: registered paths.
+function M.next_name(repo, short, checkouts, now)
+  if repo.numbering == 'timestamp' then
+    return os.date('%Y%m%d-%H%M%S', now or os.time()) .. '-' .. short
+  end
+  local high = 0
+  for _, u in ipairs(used_names(repo, checkouts)) do
+    local n = not is_timestamp_name(u.name) and u.name:match('^(%d%d%d+)%-')
+    if n and tonumber(n) > high then
+      high = tonumber(n)
+    end
+  end
+  return string.format('%03d', high + 1) .. '-' .. short
+end
+
+local function number_of(name)
+  return name:match('^(%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d)%-') or name:match('^(%d%d%d+)%-')
+end
+
+--- Nil when free, else what uses the name or its number.
+function M.name_in_use(repo, name, checkouts)
+  local num = number_of(name)
+  for _, u in ipairs(used_names(repo, checkouts)) do
+    if u.name == name then
+      return name .. ' is already used by ' .. u.where
+    end
+    if num and (number_of(u.name) == num or u.name == num) then
+      return 'number ' .. num .. ' is already used by ' .. u.where .. ' (' .. agents.sanitize(u.name) .. ')'
+    end
+  end
+  return nil
+end
+
+--- R6: the default worktree folder for a feature.
+function M.default_folder(repo, name)
+  local main = repo.main_checkout
+  local cfg = type(vim.g.specforge) == 'table' and vim.g.specforge.worktree_dir or nil
+  local path
+  if type(cfg) == 'string' and cfg ~= '' then
+    path = vim.fs.normalize(cfg) .. '/' .. vim.fs.basename(main) .. '/' .. name
+  else
+    path = vim.fs.dirname(main) .. '/' .. vim.fs.basename(main) .. '.worktrees/' .. name
+  end
+  return M.canonical(path) or path
+end
+
+--- True, or nil and the reason the folder cannot hold a new worktree.
+--- opts.exists_ok: the worktree already exists there (register check only).
+function M.folder_ok(path, checkouts, opts)
+  opts = opts or {}
+  if type(path) ~= 'string' or path:sub(1, 1) ~= '/' then
+    return nil, 'worktree folder is not an absolute path'
+  end
+  if not opts.exists_ok and uv.fs_lstat(path) then
+    return nil, 'folder already exists: ' .. path
+  end
+  for _, c in ipairs(checkouts or {}) do
+    if c ~= path and observer.contains(c, path) then
+      return nil, 'worktree is inside another checkout (' .. c .. ')'
+    end
+  end
+  if opts.exists_ok then
+    return true
+  end
+  local parent = vim.fs.dirname(path)
+  while parent ~= '/' and not uv.fs_stat(parent) do
+    parent = vim.fs.dirname(parent)
+  end
+  if not uv.fs_access(parent, 'W') then
+    return nil, 'folder ' .. parent .. ' is not writable'
+  end
+  return true
+end
+
+---------------------------------------------------------------------------
+-- Agent configuration (R3)
+---------------------------------------------------------------------------
+
+local function validate_agent(a)
+  if type(a) ~= 'table' then
+    return nil, 'agent configuration must be a table { kind = …, args = { … } }'
+  end
+  if type(a.kind) ~= 'string' or not a.kind:match('^[A-Za-z0-9_.-]+$') or #a.kind > 64 then
+    return nil, 'agent kind must be 1–64 characters of letters, digits, _ . -'
+  end
+  local args = a.args == nil and {} or a.args
+  if type(args) ~= 'table' or (next(args) ~= nil and not vim.islist(args)) or #args > 32 then
+    return nil, 'agent args must be a list of at most 32 strings'
+  end
+  for _, x in ipairs(args) do
+    if type(x) ~= 'string' or #x > 256 then
+      return nil, 'agent args must be strings of at most 256 characters'
+    end
+  end
+  return { kind = a.kind, args = vim.list_slice(args) }
+end
+
+--- project_agents[main_checkout], else agent, else nil. Returns config, or
+--- nil and a reason when one is set but invalid.
+function M.agent_config(main_checkout)
+  local g = type(vim.g.specforge) == 'table' and vim.g.specforge or {}
+  local per
+  if type(g.project_agents) == 'table' then
+    -- Keys may be written as ~/… or through a symlink (Review 1 N6).
+    for k, v in pairs(g.project_agents) do
+      if type(k) == 'string' and M.canonical(vim.fs.normalize(k)) == M.canonical(main_checkout) then
+        per = v
+        break
+      end
+    end
+  end
+  local a = per or g.agent
+  if a == nil then
+    return nil
+  end
+  return validate_agent(a)
+end
+
+---------------------------------------------------------------------------
+-- Status (data model: Feature workspace)
+---------------------------------------------------------------------------
+
+local function token_of(t)
+  local v = type(t) == 'table' and t[M.TOKEN] or nil
+  return type(v) == 'string' and v ~= '' and v or nil
+end
+
+--- The workspace and parts of one feature. checkouts: registered paths.
+function M.status(repo, name, snapshot, checkouts)
+  local st = { name = name, missing = {} }
+  st.branch = repo.branch_set and repo.branch_set[name] or false
+  for _, w in ipairs(repo.worktrees or {}) do
+    if w.branch == name then
+      st.worktree, st.current = w.path, w.current
+      st.main = w.path == repo.main_checkout
+      break
+    end
+  end
+  if st.worktree and snapshot then
+    for _, ws in ipairs(snapshot.workspaces or {}) do
+      local cp = type(ws.worktree) == 'table' and ws.worktree.checkout_path or nil
+      if type(cp) == 'string' and same_path(cp, st.worktree) then
+        st.workspace = ws
+        break
+      end
+    end
+  end
+  local token = st.workspace and token_of(st.workspace.tokens)
+  st.label = token == name
+  if token and token ~= name then
+    st.label_mismatch = token
+  end
+  st.registered = st.worktree ~= nil and set_of(checkouts)[st.worktree] == true
+  -- The main checkout's workspace is Herdr's repo parent: SpecForge never
+  -- labels it (FR-010), so no label is expected there.
+  local present = {
+    branch = st.branch, worktree = st.worktree ~= nil, workspace = st.workspace ~= nil,
+    label = st.label or st.label_mismatch ~= nil or (st.main and st.workspace ~= nil), registered = st.registered,
+  }
+  local any = false
+  for _, part in ipairs(M.PARTS) do
+    if present[part] then
+      any = true
+    else
+      st.missing[#st.missing + 1] = part
+    end
+  end
+  st.summary = #st.missing == 0 and 'complete' or (any and 'partial' or 'none')
+  if st.current and st.current ~= 'specs/' .. name then
+    st.mismatch = st.current
+  end
+  return st
+end
+
+--- Read the repository and a fresh snapshot, then the status (async).
+--- cb({repo, snapshot, status} | {error}).
+function M.inspect(checkout, name, checkouts, cb)
+  spawn(function()
+    local repo = read_repo_co(checkout, set_of(checkouts))
+    if repo.error then
+      return { error = repo.error }
+    end
+    local snap, err = await(function(k)
+      herdr.fresh_snapshot(k)
+    end)
+    if not snap then
+      return { error = 'Herdr snapshot: ' .. tostring(err), repo = repo }
+    end
+    return { repo = repo, snapshot = snap, status = M.status(repo, name, snap, checkouts) }
+  end, cb)
+end
+
+---------------------------------------------------------------------------
+-- Action log (R10)
+---------------------------------------------------------------------------
+
+function M.log_path()
+  return vim.fn.stdpath('state') .. '/specforge/actions.jsonl'
+end
+
+local AUTH = {
+  start = 'developer: confirmed dialog', open = 'developer: confirmed dialog',
+  start_agent = 'developer: confirmed dialog', close = 'developer: typed name',
+}
+
+--- Append one record. Errors are sanitized; no agent output is ever passed.
+function M.log(record)
+  local steps = {}
+  for _, s in ipairs(record.steps or {}) do
+    steps[#steps + 1] = { step = s.step, ok = s.ok, error = s.error and herdr._one_line(s.error) or nil,
+      skipped = s.skipped and herdr._one_line(s.skipped) or nil }
+  end
+  local result = record.result
+  local auth = record.authorized_by
+  if not auth then
+    auth = (result == 'cancelled' or result == 'refused') and 'none' or AUTH[record.action] or 'none'
+  end
+  local line = vim.json.encode({
+    time = os.date('!%Y-%m-%dT%H:%M:%SZ'),
+    session = { herdr_socket = herdr.socket_path(), nvim_pid = vim.fn.getpid() },
+    action = record.action,
+    authorized_by = auth,
+    project = record.project or vim.NIL,
+    feature = record.feature or vim.NIL,
+    steps = #steps > 0 and steps or {},
+    result = result,
+    reason = record.reason and herdr._one_line(record.reason) or nil,
+  }) .. '\n'
+  local dir = vim.fs.dirname(M.log_path())
+  if not registry.ensure_dir(dir) then
+    return false
+  end
+  local fd = uv.fs_open(M.log_path(), 'a', tonumber('600', 8))
+  if not fd then
+    return false
+  end
+  uv.fs_write(fd, line, -1)
+  uv.fs_close(fd)
+  return true
+end
+
+---------------------------------------------------------------------------
+-- Step runner (T008)
+---------------------------------------------------------------------------
+
+local STEP_TEXT = {
+  worktree = 'worktree', branch = 'branch', workspace = 'workspace', register = 'registered',
+  label = 'label', ['feature.json'] = 'Spec Kit current feature', agent = 'agent', focus = 'focus',
+  tab = 'tab', remove = 'worktree removed', unregister = 'unregistered', unlabel = 'label removed',
+}
+
+--- Friendly error text for a Herdr error (contract: Errors).
+local function error_text(err, extra)
+  local code, msg = err.code, err.message
+  if code == 'unsupported_agent_kind' then
+    return "Herdr has no agent kind '" .. agents.sanitize(extra or '?') .. "'"
+  elseif code == 'not_linked_worktree' then
+    return 'Open this feature in a workspace once (w), then close it'
+  elseif code == 'dirty_worktree_requires_force' then
+    return 'the worktree has changes (Herdr refused to remove it)'
+  elseif code == 'transport' then
+    return 'no reply from Herdr (' .. msg .. '); outcome re-read, not retried'
+  end
+  return (code and code ~= '' and (code .. ': ') or '') .. (msg or '')
+end
+
+--- Run `steps` (list of {step, run=function(ctx) -> ok, err|nil, skipped})
+--- in order inside a coroutine; stop at the first failure. Afterwards
+--- re-read Git and a fresh snapshot, log the record and return the outcome.
+--- plan: { action, project, feature, checkout, checkouts, authorized_by,
+--- steps }.
+local function run_co(plan)
+  local token = herdr.begin_action(plan.action)
+  local ctx = { token = token, plan = plan }
+  local done, failed = {}, false
+  local ok_pcall, perr = pcall(function()
+    for _, s in ipairs(plan.steps) do
+      local ok, err, skipped = s.run(ctx)
+      done[#done + 1] = { step = s.step, ok = ok and true or false, error = err, skipped = skipped,
+        new_branch = s.new_branch }
+      if not ok then
+        failed = true
+        break
+      end
+    end
+  end)
+  herdr.end_action(token)
+  if not ok_pcall then
+    done[#done + 1] = { step = 'internal', ok = false, error = tostring(perr) }
+    failed = true
+  end
+  local result = 'ok'
+  if failed then
+    result = #done == 1 and 'failed' or 'partial'
+  end
+  -- Re-read (constitution III): report what exists, never retry.
+  local status
+  local repo = read_repo_co(plan.checkout or plan.project, set_of(registry_paths()))
+  if not repo.error then
+    local snap = await(function(k)
+      herdr.fresh_snapshot(k)
+    end)
+    status = M.status(repo, plan.feature, snap, registry_paths())
+    -- Review 1 B1: Herdr may have made the worktree although its reply was
+    -- lost. The folder the developer confirmed is registered anyway, so the
+    -- feature has a row and w can finish it.
+    local want = plan.folder and M.canonical(plan.folder)
+    if failed and want and status.worktree and M.canonical(status.worktree) == want and not status.registered
+      and not status.main then
+      local rok, rerr = registry.add(want)
+      done[#done + 1] = { step = 'register', ok = rok and true or false, error = rerr,
+        recovered = true }
+      status = M.status(repo, plan.feature, snap, registry_paths())
+    end
+  end
+  M.log({ action = plan.action, project = plan.project, feature = plan.feature, steps = done, result = result,
+    authorized_by = plan.authorized_by })
+  return { result = result, steps = done, status = status, name = plan.feature, ctx = ctx }
+end
+
+
+--- A refused or cancelled action: logged, nothing sent.
+local function refuse(action, project, feature, reason, result)
+  M.log({ action = action, project = project, feature = feature, result = result or 'refused', reason = reason })
+  return { result = result or 'refused', reason = reason, steps = {}, name = feature }
+end
+M.refuse = refuse
+
+--- Summary text of an outcome for the dashboard's message line.
+function M.describe(out)
+  if out.error then
+    return 'Internal error: ' .. herdr._one_line(out.error)
+  end
+  local name = agents.sanitize(out.name or '?')
+  if out.result == 'refused' or out.result == 'cancelled' then
+    return name .. ': ' .. out.result .. (out.reason and (' — ' .. agents.sanitize(out.reason)) or '')
+  end
+  local okp, notes, fail = {}, {}, nil
+  for _, s in ipairs(out.steps) do
+    if s.ok and s.skipped then
+      notes[#notes + 1] = (STEP_TEXT[s.step] or s.step) .. ' skipped (' .. agents.sanitize(s.skipped) .. ')'
+    elseif s.ok then
+      okp[#okp + 1] = s.new_branch and 'branch, worktree' or (STEP_TEXT[s.step] or s.step)
+    else
+      fail = 'FAILED ' .. (STEP_TEXT[s.step] or s.step) .. ': ' .. herdr._one_line(s.error or '?')
+    end
+  end
+  local st = out.status
+  if fail and out.steps[1] and out.steps[1].step == 'worktree' and not out.steps[1].ok and st and st.worktree then
+    -- Review 1 N3: the reply failed, but Herdr made the worktree.
+    notes[#notes + 1] = 'the worktree exists although Herdr\'s reply failed'
+  end
+  local text = name .. ': ' .. (#okp > 0 and ('done ' .. table.concat(okp, ', ')) or 'nothing done')
+  if #notes > 0 then
+    text = text .. '; ' .. table.concat(notes, '; ')
+  end
+  if fail then
+    text = text .. '; ' .. fail
+    if st and #st.missing > 0 then
+      text = text .. '. Missing now: ' .. table.concat(st.missing, ', ') .. '. Press w on the feature to finish'
+    end
+  end
+  return text
+end
+
+---------------------------------------------------------------------------
+-- Steps shared by the actions
+---------------------------------------------------------------------------
+
+local function step_register(path_fn)
+  return {
+    step = 'register',
+    run = function(ctx)
+      local path = M.canonical(path_fn(ctx))
+      if not path then
+        return false, 'worktree folder unknown'
+      end
+      local ok, why = M.folder_ok(path, registry_paths(), { exists_ok = true })
+      if not ok then
+        return true, nil, why .. '; not registered'
+      end
+      local rok, rerr = registry.add(path)
+      if not rok then
+        return false, rerr
+      end
+      return true
+    end,
+  }
+end
+
+local function step_label(name)
+  return {
+    step = 'label',
+    run = function(ctx)
+      local err = act(ctx.token, 'workspace.report_metadata',
+        { workspace_id = ctx.workspace_id, source = M.SOURCE, tokens = { [M.TOKEN] = name } })
+      if err then
+        return false, error_text(err)
+      end
+      return true
+    end,
+  }
+end
+
+local function step_focus()
+  return {
+    step = 'focus',
+    run = function(ctx)
+      local err = act(ctx.token, 'workspace.focus', { workspace_id = ctx.workspace_id })
+      if err then
+        return false, error_text(err)
+      end
+      return true
+    end,
+  }
+end
+
+--- worktree.create at `folder`; with base when the branch is new.
+local function step_create(repo, name, folder, base)
+  return {
+    step = 'worktree',
+    new_branch = base ~= nil or nil, -- with a base, Herdr creates the branch
+    run = function(ctx)
+      local params = { cwd = repo.main_checkout, branch = name, path = folder, label = name, focus = false }
+      if base then
+        params.base = base
+      end
+      local err, res = act(ctx.token, 'worktree.create', params)
+      if err then
+        return false, error_text(err)
+      end
+      local ws = type(res.workspace) == 'table' and res.workspace.workspace_id
+      if type(ws) ~= 'string' then
+        return false, 'incompatible Herdr interface: worktree_created without workspace.workspace_id'
+      end
+      ctx.workspace_id = ws
+      ctx.root_pane = type(res.root_pane) == 'table' and res.root_pane.pane_id or nil
+      ctx.folder = folder
+      return true
+    end,
+  }
+end
+
+--- R4: write the git-ignored .specify/feature.json in a new worktree.
+local function step_feature_json(name)
+  return {
+    step = 'feature.json',
+    run = function(ctx)
+      local folder = ctx.folder
+      local code = git(folder, 'check-ignore', '-q', '.specify/feature.json')
+      if code ~= 0 then
+        return true, nil, 'feature.json is not ignored by Git here'
+      end
+      local dir = observer.join(folder, '.specify')
+      local real = uv.fs_realpath(dir)
+      if real and not observer.contains(folder, real) then
+        return true, nil, '.specify leads outside the worktree'
+      end
+      if not real then
+        local ok = registry.ensure_dir(dir)
+        if not ok then
+          return false, 'cannot create ' .. dir
+        end
+      end
+      local file = observer.join(dir, 'feature.json')
+      local flags = bit.bor(uv.constants.O_WRONLY, uv.constants.O_CREAT, uv.constants.O_EXCL)
+      local fd, ferr = uv.fs_open(file, flags, tonumber('644', 8))
+      if not fd then
+        return true, nil, 'feature.json already exists (' .. observer.short_err(ferr) .. ')'
+      end
+      uv.fs_write(fd, vim.json.encode({ feature_directory = 'specs/' .. name }) .. '\n', 0)
+      uv.fs_close(fd)
+      return true
+    end,
+  }
+end
+
+local function step_agent(name, cfg)
+  return {
+    step = 'agent',
+    run = function(ctx)
+      local pane = ctx.root_pane
+      if type(pane) ~= 'string' then
+        return false, 'no pane to start the agent in'
+      end
+      local params = {
+        name = cfg.kind .. '-' .. (number_of(name) or name), kind = cfg.kind, args = cfg.args,
+        pane_id = pane, timeout_ms = M.AGENT_TIMEOUT_MS,
+      }
+      local err = act(ctx.token, 'agent.start', params)
+      -- Only a definite refusal is retried: agent_pane_busy means nothing
+      -- was started. A timeout is never retried (constitution III).
+      -- The budget is measured in real time, requests included (Review 1 N2).
+      local t0 = vim.uv.now()
+      while err and err.code == 'agent_pane_busy' and vim.uv.now() - t0 < M.AGENT_READY_MS do
+        await(function(k)
+          vim.defer_fn(k, M.AGENT_RETRY_MS)
+        end)
+        err = act(ctx.token, 'agent.start', params)
+      end
+      if err and err.code == 'agent_pane_busy' then
+        return false, string.format('the new pane did not reach a shell prompt within %d s (agent_pane_busy)',
+          math.floor(M.AGENT_READY_MS / 1000))
+      end
+      if err then
+        return false, error_text(err, cfg.kind)
+      end
+      return true
+    end,
+  }
+end
+
+local function finish_with(cb)
+  return function(out)
+    cb(out)
+  end
+end
+
+---------------------------------------------------------------------------
+-- Start (T009)
+---------------------------------------------------------------------------
+
+--- Prepare a start: the name, folder and base the confirmation shows.
+--- cb({repo, name, folder, base, agent, agent_error} | {error}).
+function M.prepare_start(checkout, short, cb)
+  local checkouts = registry_paths()
+  spawn(function()
+    local repo = read_repo_co(checkout, set_of(checkouts))
+    if repo.error then
+      return { error = repo.error }
+    end
+    local name = M.next_name(repo, short, checkouts)
+    if not M.valid_name(name) then
+      return { error = 'not a valid feature name: ' .. agents.sanitize(name) }
+    end
+    local agent, agent_error = M.agent_config(repo.main_checkout)
+    -- Review 1 B1/L4: a feature with the same short name may already exist,
+    -- for example after an interrupted start. n then offers to finish it.
+    local existing, best = nil, -1
+    for b in pairs(repo.branch_set or {}) do
+      local num, rest = b:match('^(%d%d%d+)%-(.+)$')
+      if rest == short and M.valid_name(b) and tonumber(num) > best then
+        existing, best = b, tonumber(num)
+      end
+    end
+    return {
+      repo = repo, name = name, folder = M.default_folder(repo, name), base = repo.base_default,
+      agent = agent, agent_error = agent_error, existing = existing,
+      problem = M.name_in_use(repo, name, checkouts) or select(2, M.folder_ok(M.default_folder(repo, name), checkouts)),
+    }
+  end, cb)
+end
+
+--- Start a feature. opts = { name, folder, base, agent (config or nil) }
+--- as confirmed. cb(outcome).
+function M.start(checkout, opts, cb)
+  spawn(function()
+    local checkouts = registry_paths()
+    local name = opts.name
+    local repo = read_repo_co(checkout, set_of(checkouts))
+    if repo.error then
+      return refuse('start', checkout, name, repo.error)
+    end
+    local project = repo.main_checkout
+    if not M.valid_name(name) then
+      return refuse('start', project, name, 'not a valid feature name')
+    end
+    -- R5: check again just before creating anything.
+    local used = M.name_in_use(repo, name, checkouts)
+    if used then
+      return refuse('start', project, name, used)
+    end
+    local folder = M.canonical(opts.folder)
+    local fok, fwhy = M.folder_ok(folder, checkouts)
+    if not fok then
+      return refuse('start', project, name, fwhy)
+    end
+    if not repo.branch_set[opts.base or ''] then
+      return refuse('start', project, name, 'base branch ' .. agents.sanitize(opts.base or '?') .. ' does not exist')
+    end
+    local steps = {
+      step_create(repo, name, folder, opts.base),
+      step_register(function(ctx)
+        return ctx.folder
+      end),
+      step_label(name),
+      step_feature_json(name),
+    }
+    if opts.agent then
+      steps[#steps + 1] = step_agent(name, opts.agent)
+    end
+    steps[#steps + 1] = step_focus()
+    return run_co({ action = 'start', project = project, feature = name, checkout = project, steps = steps,
+      folder = folder })
+  end, finish_with(cb))
+end
+
+---------------------------------------------------------------------------
+-- Open in workspace (T015)
+---------------------------------------------------------------------------
+
+--- The steps `open` would run for a status, for the confirmation.
+--- Returns a list of {step, text}.
+function M.open_plan(repo, st, opts)
+  opts = opts or {}
+  local out = {}
+  if st.main then
+    return out
+  end
+  local folder = st.worktree or M.default_folder(repo, st.name)
+  if not st.branch then
+    out[#out + 1] = { step = 'branch', text = 'Branch    ' .. st.name .. ' (new, from ' .. (opts.base or repo.base_default or '?') .. ')' }
+    out[#out + 1] = { step = 'worktree', text = 'Worktree  ' .. folder .. ' (new)' }
+  elseif not st.worktree then
+    out[#out + 1] = { step = 'worktree', text = 'Worktree  ' .. folder .. ' (new, on the existing branch)' }
+  elseif not st.workspace then
+    out[#out + 1] = { step = 'workspace', text = 'Workspace one new Herdr workspace in ' .. folder }
+  end
+  if not st.registered then
+    out[#out + 1] = { step = 'register', text = 'Register  ' .. folder }
+  end
+  if not st.label and not st.label_mismatch then
+    out[#out + 1] = { step = 'label', text = 'Label     ' .. M.TOKEN .. '=' .. st.name }
+  end
+  return out
+end
+
+--- Open a feature in its workspace, creating only what is missing.
+--- opts = { base, replace_label }. cb(outcome).
+function M.open(checkout, name, opts, cb)
+  opts = opts or {}
+  spawn(function()
+    local checkouts = registry_paths()
+    local repo = read_repo_co(checkout, set_of(checkouts))
+    if repo.error then
+      return refuse('open', checkout, name, repo.error)
+    end
+    local project = repo.main_checkout
+    if not M.valid_name(name) then
+      return refuse('open', project, name, 'not a valid feature name')
+    end
+    local snap, serr = await(function(k)
+      herdr.fresh_snapshot(k)
+    end)
+    if not snap then
+      return refuse('open', project, name, 'Herdr snapshot: ' .. tostring(serr))
+    end
+    local st = M.status(repo, name, snap, checkouts)
+    if st.main and not st.workspace then
+      return refuse('open', project, name,
+        'the feature is checked out in the main checkout; SpecForge opens workspaces only for linked worktrees')
+    end
+    local steps = {}
+    local seed = { workspace_id = st.workspace and st.workspace.workspace_id, folder = st.worktree }
+    local only_focus = st.main or (st.summary == 'complete' and not (st.label_mismatch and opts.replace_label))
+    if not only_focus then
+      if not st.worktree then
+        local folder = M.default_folder(repo, name)
+        local fok, fwhy = M.folder_ok(folder, checkouts)
+        if not fok then
+          return refuse('open', project, name, fwhy)
+        end
+        local base
+        if not st.branch then
+          base = opts.base or repo.base_default
+          if not repo.branch_set[base or ''] then
+            return refuse('open', project, name, 'base branch ' .. agents.sanitize(base or '?') .. ' does not exist')
+          end
+          local used = M.name_in_use(repo, name, {})
+          if used then
+            return refuse('open', project, name, used)
+          end
+        end
+        steps[#steps + 1] = step_create(repo, name, folder, base)
+        seed.create_folder = folder
+      elseif not st.workspace then
+        steps[#steps + 1] = {
+          step = 'workspace',
+          run = function(ctx)
+            local err, res = act(ctx.token, 'worktree.open',
+              { cwd = repo.main_checkout, path = st.worktree, label = name, focus = false })
+            if err then
+              return false, error_text(err)
+            end
+            local ws = type(res.workspace) == 'table' and res.workspace.workspace_id
+            if type(ws) ~= 'string' then
+              return false, 'incompatible Herdr interface: worktree_opened without workspace.workspace_id'
+            end
+            ctx.workspace_id = ws
+            return true
+          end,
+        }
+      end
+      if not st.registered and not st.main then
+        steps[#steps + 1] = step_register(function(ctx)
+          return ctx.folder
+        end)
+      end
+      if not st.label and not st.label_mismatch then
+        steps[#steps + 1] = step_label(name)
+      elseif st.label_mismatch then
+        if opts.replace_label then
+          steps[#steps + 1] = step_label(name)
+        else
+          steps[#steps + 1] = { step = 'label', run = function()
+            return true, nil, 'kept hand-set label'
+          end }
+        end
+      end
+    end
+    steps[#steps + 1] = step_focus()
+    for _, s in ipairs(steps) do
+      local run = s.run
+      s.run = function(ctx)
+        ctx.workspace_id = ctx.workspace_id or seed.workspace_id
+        ctx.folder = ctx.folder or seed.folder
+        return run(ctx)
+      end
+    end
+    return run_co({
+      action = 'open', project = project, feature = name, checkout = project, steps = steps,
+      authorized_by = only_focus and 'developer: focus only' or nil, folder = seed.create_folder,
+    })
+  end, finish_with(cb))
+end
+
+---------------------------------------------------------------------------
+-- Start agent (T018)
+---------------------------------------------------------------------------
+
+function M.start_agent(checkout, name, cb)
+  spawn(function()
+    local checkouts = registry_paths()
+    local repo = read_repo_co(checkout, set_of(checkouts))
+    if repo.error then
+      return refuse('start_agent', checkout, name, repo.error)
+    end
+    local project = repo.main_checkout
+    local cfg, why = M.agent_config(project)
+    if not cfg then
+      return refuse('start_agent', project, name, why or 'no agent configured')
+    end
+    local snap, serr = await(function(k)
+      herdr.fresh_snapshot(k)
+    end)
+    if not snap then
+      return refuse('start_agent', project, name, 'Herdr snapshot: ' .. tostring(serr))
+    end
+    local st = M.status(repo, name, snap, checkouts)
+    if not st.workspace then
+      return refuse('start_agent', project, name, 'the feature has no workspace; press w first')
+    end
+    local steps = {
+      {
+        step = 'tab',
+        run = function(ctx)
+          local err, res = act(ctx.token, 'tab.create',
+            { workspace_id = st.workspace.workspace_id, cwd = st.worktree, focus = true })
+          if err then
+            return false, error_text(err)
+          end
+          ctx.root_pane = type(res.root_pane) == 'table' and res.root_pane.pane_id or nil
+          return true
+        end,
+      },
+      step_agent(name, cfg),
+    }
+    return run_co({ action = 'start_agent', project = project, feature = name, checkout = project, steps = steps })
+  end, finish_with(cb))
+end
+
+---------------------------------------------------------------------------
+-- Close (T021)
+---------------------------------------------------------------------------
+
+local BUSY = { working = true, blocked = true }
+
+--- Close a feature's workspace and remove its linked worktree, keeping the
+--- branch. confirm(name, k) asks the developer and calls k(typed text).
+function M.close(checkout, name, confirm, cb)
+  spawn(function()
+    local checkouts = registry_paths()
+    local repo = read_repo_co(checkout, set_of(checkouts))
+    if repo.error then
+      return refuse('close', checkout, name, repo.error)
+    end
+    local project = repo.main_checkout
+    local snap, serr = await(function(k)
+      herdr.fresh_snapshot(k)
+    end)
+    if not snap then
+      return refuse('close', project, name, 'Herdr snapshot: ' .. tostring(serr))
+    end
+    local st = M.status(repo, name, snap, checkouts)
+    -- 1. Main checkout, or no linked worktree: SpecForge never closes that
+    -- workspace (FR-010; it may be the repository parent or the one that
+    -- runs the dashboard). It only removes the feature's label.
+    local ws = st.workspace
+    local label_only = not st.worktree or st.main
+    if label_only then
+      ws = nil
+      for _, w in ipairs(snap.workspaces or {}) do
+        if token_of(w.tokens) == name then
+          ws = w
+          break
+        end
+      end
+      if not ws then
+        return refuse('close', project, name, st.worktree and 'the feature is in the main checkout and no workspace carries its label'
+          or 'the feature has no worktree and no labelled workspace')
+      end
+    elseif not ws then
+      return refuse('close', project, name, 'Open this feature in a workspace once (w), then close it')
+    end
+    local ws_id = ws.workspace_id
+
+    -- 2 and 3: no working or blocked agent, no changed files. Checked
+    -- before the prompt and again after it (Review 1 L1).
+    local function blocker(s)
+      for _, p in ipairs(s.panes or {}) do
+        if p.workspace_id == ws_id and type(p.agent) == 'string' and BUSY[p.agent_status] then
+          local who = agents.sanitize(p.display_agent or p.agent)
+          return string.format('agent %s (pane %s) is %s', who, agents.sanitize(p.pane_id), p.agent_status)
+        end
+      end
+      if label_only then
+        return nil
+      end
+      local code, out = git(st.worktree, 'status', '--porcelain=v1', '-uall')
+      if code ~= 0 then
+        return 'git status failed in ' .. st.worktree
+      end
+      if out ~= '' then
+        local paths = {}
+        for l in out:gmatch('[^\n]+') do
+          paths[#paths + 1] = agents.sanitize(l:sub(4))
+        end
+        local shown = vim.list_slice(paths, 1, 10)
+        return string.format('the worktree has %d changed file%s: %s%s', #paths,
+          #paths == 1 and '' or 's', table.concat(shown, ', '), #paths > 10 and ', …' or '')
+      end
+    end
+    local why = blocker(snap)
+    if why then
+      return refuse('close', project, name, why)
+    end
+    -- Git-ignored files are deleted with the worktree; they are listed in
+    -- the confirmation (Review 1 L2). feature.json is SpecForge's own.
+    local ignored = {}
+    if not label_only then
+      local code, out = git(st.worktree, 'status', '--porcelain=v1', '--ignored')
+      if code == 0 then
+        for l in out:gmatch('[^\n]+') do
+          local path = l:sub(4)
+          if l:sub(1, 2) == '!!' and path ~= '.specify/feature.json' then
+            ignored[#ignored + 1] = agents.sanitize(path)
+          end
+        end
+      end
+    end
+    -- 4. The developer types the feature name.
+    local typed = await(function(k)
+      confirm(name, k, label_only, ignored)
+    end)
+    if typed ~= name then
+      return refuse('close', project, name, typed == nil and 'cancelled' or 'typed name did not match', 'cancelled')
+    end
+    local snap2, serr2 = await(function(k)
+      herdr.fresh_snapshot(k)
+    end)
+    if not snap2 then
+      return refuse('close', project, name, 'Herdr snapshot: ' .. tostring(serr2))
+    end
+    why = blocker(snap2)
+    if why then
+      return refuse('close', project, name, why .. ' (changed while the prompt was open)')
+    end
+    local steps
+    if label_only then
+      steps = { {
+        step = 'unlabel',
+        run = function(ctx)
+          local err = act(ctx.token, 'workspace.report_metadata',
+            { workspace_id = ws_id, source = M.SOURCE, tokens = { [M.TOKEN] = vim.NIL } })
+          if err then
+            return false, error_text(err)
+          end
+          return true
+        end,
+      } }
+    else
+      steps = {
+        {
+          step = 'remove',
+          run = function(ctx)
+            local err = act(ctx.token, 'worktree.remove', { workspace_id = ws_id })
+            if err then
+              return false, error_text(err)
+            end
+            return true
+          end,
+        },
+        {
+          step = 'unregister',
+          run = function()
+            local ok, err = registry.remove(st.worktree)
+            if not ok then
+              return false, err
+            end
+            return true
+          end,
+        },
+      }
+    end
+    local out = run_co({ action = 'close', project = project, feature = name, checkout = project, steps = steps })
+    out.worktree, out.main_only = st.worktree, label_only
+    return out
+  end, finish_with(cb))
+end
+
+return M

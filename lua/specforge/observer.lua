@@ -529,6 +529,41 @@ local function read_constitution(checkout)
   return art
 end
 
+M.RESERVED_PHASE = 'not specified yet'
+
+--- Feature 005 (FR-004): a checkout whose branch is a feature name with no
+--- spec folder of that number shows that feature as reserved, "not specified
+--- yet". The normal feature replaces it once the folder exists. Pure: the
+--- caller passes the branch it read (this module runs no process).
+function M.with_reserved(result, branch)
+  if type(result) ~= 'table' or not result.ok or result.features_error or type(branch) ~= 'string' then
+    return result
+  end
+  if branch:find('/', 1, true) or not M.is_feature_dir_name(branch) then
+    return result
+  end
+  -- Spec Kit maps a branch to its feature by number (NNN- or timestamp), as
+  -- Feature 004's placement does: a feature with the same number wins.
+  local function num(id)
+    return id:match('^(%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d)%-') or id:match('^(%d%d%d+)%-')
+  end
+  local n = num(branch)
+  for _, f in ipairs(result.features) do
+    if f.id == branch or (n and num(f.id) == n) then
+      return result
+    end
+  end
+  result.features[#result.features + 1] = {
+    id = branch, dir = 'specs/' .. branch, ok = true, reserved = true,
+    phase = M.RESERVED_PHASE, phase_known = true, reason = 'no spec folder yet',
+    artifacts = {}, missing = {}, time = os.time(),
+  }
+  table.sort(result.features, function(a, b)
+    return a.id < b.id
+  end)
+  return result
+end
+
 --- Read one registered checkout (async).
 --- cb(result): result.ok=false with .error on complete failure; otherwise
 --- .constitution, .features (each may carry ok=false), .features_error when

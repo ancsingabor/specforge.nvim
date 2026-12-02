@@ -1,0 +1,811 @@
+-- Headless acceptance runner for Feature 005 (feature workspaces).
+--   nvim --headless --clean -l tests/workspaces.lua
+-- Cases W1–W10 of specs/005-feature-workspaces/quickstart.md. Uses
+-- isolated editor state, scratch git repositories and the scripted fake
+-- Herdr server of tests/support.lua, whose worktree.* handlers run real git
+-- in the scratch repository. The real Herdr is never reached.
+-- Exits nonzero on any failed assertion.
+local uv = vim.uv
+
+local script = debug.getinfo(1, 'S').source:sub(2)
+local ROOT = uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(vim.fn.fnamemodify(script, ':p')))))
+-- A short folder: Unix socket paths are limited to about 100 bytes.
+local TMP = uv.fs_realpath(assert(uv.fs_mkdtemp('/tmp/sfw-XXXXXX')))
+-- Isolation (constitution V), before any SpecForge module loads: Herdr sets
+-- these in every pane, and tests must never reach that session.
+vim.env.HERDR_SOCKET_PATH = TMP .. '/herdr.sock'
+vim.env.HERDR_PANE_ID = nil
+vim.env.XDG_STATE_HOME = TMP .. '/state'
+vim.opt.runtimepath:prepend(ROOT)
+vim.cmd('runtime plugin/specforge.lua')
+vim.o.swapfile = false
+vim.o.shortmess = vim.o.shortmess .. 'A'
+vim.o.columns, vim.o.lines = 240, 80
+
+local T = dofile(ROOT .. '/tests/support.lua')
+local herdr = require('specforge.herdr')
+local registry = require('specforge.registry')
+local dashboard = require('specforge.dashboard')
+local workspaces = require('specforge.workspaces')
+workspaces.AGENT_RETRY_MS = 20 -- the busy-shell retries of findings 3 run fast here
+local S, SEP, ALL_REQUESTS = T.S, T.SEP, T.ALL_REQUESTS
+local check, eq, wait_until, test = T.check, T.eq, T.wait_until, T.test
+local fake_herdr, write, git, make_checkout, register = T.fake_herdr, T.write, T.git, T.make_checkout, T.register
+local snapshot, pane = T.snapshot, T.pane
+local text, has, open_dashboard, expand_all, goto_row = T.text, T.has, T.open_dashboard, T.expand_all, T.goto_row
+local feature_text = T.feature_text
+
+-- W10: mark action boundaries in the same ordered log as the requests the
+-- fake server receives.
+local begin_action, end_action = herdr.begin_action, herdr.end_action
+herdr.begin_action = function(name)
+  ALL_REQUESTS[#ALL_REQUESTS + 1] = '<begin>'
+  return begin_action(name)
+end
+herdr.end_action = function(token)
+  ALL_REQUESTS[#ALL_REQUESTS + 1] = '<end>'
+  return end_action(token)
+end
+
+---------------------------------------------------------------------------
+-- Scripted dialogs: vim.ui.input / vim.ui.select answer from a queue
+---------------------------------------------------------------------------
+
+local ESC = {} -- answer: the developer pressed Escape
+local UI = { queue = {}, prompts = {} }
+
+local function answer(...)
+  for _, a in ipairs({ ... }) do
+    UI.queue[#UI.queue + 1] = a
+  end
+end
+
+local function next_answer(kind, opts, items)
+  -- prompt: everything the developer sees (details at the top of the
+  -- dashboard, then the prompt line); title: the prompt line alone.
+  local pending = dashboard._state.pending
+  local shown = pending and (table.concat(pending, '\n') .. '\n' .. tostring(opts.prompt)) or opts.prompt
+  UI.prompts[#UI.prompts + 1] = { kind = kind, prompt = shown, title = opts.prompt, default = opts.default,
+    items = items }
+  local a = table.remove(UI.queue, 1)
+  if type(a) == 'function' then
+    a = a() -- answer computed while the prompt is open
+  end
+  if a == nil then
+    UI.unexpected = (UI.unexpected or '') .. kind .. ': ' .. tostring(opts.prompt) .. '\n'
+    return nil
+  end
+  return a ~= ESC and a or nil
+end
+
+vim.ui.input = function(opts, cb)
+  local a = next_answer('input', opts)
+  vim.schedule(function()
+    cb(a)
+  end)
+end
+
+vim.ui.select = function(items, opts, cb)
+  local a = next_answer('select', opts, items)
+  vim.schedule(function()
+    cb(a)
+  end)
+end
+
+local function last_prompt(kind)
+  for i = #UI.prompts, 1, -1 do
+    if UI.prompts[i].kind == kind then
+      return UI.prompts[i]
+    end
+  end
+end
+
+---------------------------------------------------------------------------
+-- Fixture (T002)
+---------------------------------------------------------------------------
+
+local LOGS = {} -- every action record of every case (W10)
+local EXPECTED_RECORDS = 0
+local CASE = { records = 0 }
+
+--- A scratch repository with specs 001-a, 002-b, 003-reports and 004-d on
+--- main, branches 003-reports (no worktree) and 006-later (no spec).
+local function make_repo()
+  local R = make_checkout('repo', { features = { '001-a', '002-b', '003-reports', '004-d' } })
+  write(R .. '/.specify/.gitignore', 'feature.json\n')
+  git(R, 'add', '.')
+  git(R, 'commit', '-q', '-m', 'ignore feature.json')
+  git(R, 'branch', '003-reports')
+  git(R, 'branch', '006-later')
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt' }
+  return R
+end
+
+local function sh(dir, ...)
+  local r = vim.system({ 'git', '-C', dir, ... }, { text = true }):wait()
+  return vim.trim(r.stdout or ''), r.code
+end
+
+local function branches(R)
+  return (sh(R, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'))
+end
+
+--- How many local branches are named exactly `name`.
+local function branch_count(R, name)
+  local n = 0
+  for b in branches(R):gmatch('[^\n]+') do
+    n = n + (b == name and 1 or 0)
+  end
+  return n
+end
+
+--- Rows for feature `id` in checkout `path`.
+local function feature_rows(path, id)
+  local n = 0
+  for _, row in pairs(S.rows) do
+    n = n + ((row.kind == 'feature' and row.path == path and row.fid == id) and 1 or 0)
+  end
+  return n
+end
+
+--- Main checkout state that must never change (W10).
+local function main_guard(R)
+  local status, head = sh(R, 'status', '--porcelain'), sh(R, 'rev-parse', 'HEAD')
+  local branch = sh(R, 'symbolic-ref', '--short', 'HEAD')
+  return function()
+    eq(sh(R, 'status', '--porcelain'), status, 'main checkout git status unchanged')
+    eq(sh(R, 'rev-parse', 'HEAD'), head, 'main checkout HEAD unchanged')
+    eq(sh(R, 'symbolic-ref', '--short', 'HEAD'), branch, 'main checkout branch unchanged')
+  end
+end
+
+local F
+
+--- A repository, registered; the fake server live; the dashboard open with
+--- Git read.
+local function setup(opts)
+  opts = opts or {}
+  UI.queue, UI.prompts, UI.unexpected = {}, {}, nil
+  CASE = { records = 0 }
+  local R = make_repo()
+  register(R)
+  F = fake_herdr({ snapshot = snapshot({}), unsupported_kinds = opts.unsupported_kinds })
+  F.start()
+  open_dashboard()
+  wait_until(function()
+    return S.herdr and S.herdr.status == 'live' and S.repos[R] and not S.repos[R].error
+  end, 5000, 'Herdr live and Git read\n' .. text())
+  expand_all()
+  return R, main_guard(R)
+end
+
+--- Run one dashboard action key on a row and wait until it finishes.
+local function key(fn, row_id, counts)
+  if row_id then
+    goto_row(row_id)
+  end
+  local done, out = false, nil
+  dashboard[fn](function(o)
+    done, out = true, o
+  end)
+  wait_until(function()
+    return done
+  end, 8000, fn .. '\n' .. text())
+  if counts ~= false then
+    CASE.records = CASE.records + 1
+  end
+  check(not UI.unexpected, 'unexpected dialog: ' .. tostring(UI.unexpected))
+  eq(#UI.queue, 0, 'every scripted answer was used')
+  return out
+end
+
+local function frow(path, id)
+  return 'f:' .. path .. SEP .. id
+end
+
+local function log_lines()
+  local f = io.open(workspaces.log_path(), 'r')
+  if not f then
+    return {}
+  end
+  local out = {}
+  for l in f:lines() do
+    out[#out + 1] = vim.json.decode(l)
+  end
+  f:close()
+  return out
+end
+
+--- Collect this case's records for W10 and check one line per action.
+local function collect()
+  local recs = log_lines()
+  eq(#recs, CASE.records, 'one action record per action')
+  vim.list_extend(LOGS, recs)
+  EXPECTED_RECORDS = EXPECTED_RECORDS + CASE.records
+end
+
+local function folder_of(R, name)
+  return T.TMP .. '/wt/' .. vim.fs.basename(R) .. '/' .. name
+end
+
+local function mark()
+  return #F.requests
+end
+
+--- Action requests since `m`, as method names.
+local function actions_since(m)
+  local out = {}
+  for i = m + 1, #F.requests do
+    local r = F.requests[i]
+    if F.actions[r.method] then
+      out[#out + 1] = r.method
+    end
+  end
+  return out
+end
+
+local function action_params(m, method)
+  for i = m + 1, #F.requests do
+    if F.requests[i].method == method then
+      return F.requests[i].params
+    end
+  end
+end
+
+--- Start `short` from the project row with Start (or `choice`).
+local function start(R, short, choice)
+  answer(short)
+  if workspaces.clean_name(short) ~= short then
+    answer(workspaces.clean_name(short))
+  end
+  answer(choice or 'Start')
+  return key('new_feature', 'p:' .. R)
+end
+
+local function ws_of(path)
+  for _, w in ipairs(F.snapshot.workspaces) do
+    if type(w.worktree) == 'table' and w.worktree.checkout_path == path then
+      return w
+    end
+  end
+end
+
+local function count_ws(path)
+  local n = 0
+  for _, w in ipairs(F.snapshot.workspaces) do
+    n = n + ((type(w.worktree) == 'table' and w.worktree.checkout_path == path) and 1 or 0)
+  end
+  return n
+end
+
+local function refresh()
+  local done
+  herdr.resync()
+  dashboard.refresh(function()
+    done = true
+  end)
+  wait_until(function()
+    return done
+  end, 5000, 'refresh')
+  expand_all()
+end
+
+---------------------------------------------------------------------------
+-- W8: names (T007)
+---------------------------------------------------------------------------
+
+test('W8: unsafe names are cleaned or rejected before any request; shown text is sanitized', function()
+  eq(workspaces.clean_name('Export CSV!'), 'export-csv', 'cleaned')
+  eq(workspaces.clean_name('../x'), 'x', 'no path parts')
+  eq(#workspaces.clean_name(('a'):rep(300)), 40, 'cut to 40')
+  eq(workspaces.clean_name('a\1b\27[31mc\n'), 'a-b-31mc', 'control characters removed')
+  eq(workspaces.clean_name('!!!'), nil, 'nothing usable')
+  check(workspaces.valid_short('export-csv') and not workspaces.valid_short('a--b') and not workspaces.valid_short('-a'),
+    'valid_short')
+  check(workspaces.valid_name('007-export-csv') and not workspaces.valid_name('007-../x'), 'valid_name')
+  local R, guard = setup()
+  local m = mark()
+  answer('!!!')
+  key('new_feature', 'p:' .. R)
+  check(has('Name rejected'), 'rejected message\n' .. text())
+  eq(actions_since(m), {}, 'no action request for a rejected name')
+  -- A hand-set label with an escape sequence is shown sanitized.
+  local name = '007-export-csv'
+  start(R, 'export-csv')
+  local W = folder_of(R, name)
+  ws_of(W).tokens = { specforge_feature = '999\27[31m-evil\n' }
+  refresh()
+  wait_until(function()
+    return feature_text(W, name):find('label "999-evil" does not match branch ' .. name, 1, true)
+  end, 3000, 'sanitized label\n' .. text())
+  check(not text():find('\27', 1, true), 'no escape character shown')
+  guard()
+  collect()
+end)
+
+---------------------------------------------------------------------------
+-- US1 (T014)
+---------------------------------------------------------------------------
+
+test('W1: n, a short name and Start give one branch, worktree, workspace and label', function()
+  local R, guard = setup()
+  local before = branches(R)
+  local m = mark()
+  local out = start(R, 'Export CSV!')
+  eq(out.result, 'ok', 'result\n' .. text())
+  local p1, p2 = UI.prompts[1], UI.prompts[2]
+  eq(p1.prompt, 'Short name: ', 'name prompt')
+  eq(p2.default, 'export-csv', 'cleaned name offered')
+  local name, W = '007-export-csv', folder_of(R, '007-export-csv')
+  local sel = last_prompt('select')
+  check(sel.prompt:find('Start feature ' .. name, 1, true) and sel.prompt:find('(new, from main)', 1, true)
+    and sel.prompt:find(W, 1, true), 'confirmation shows name, base and folder:\n' .. sel.prompt)
+  eq(sel.title, 'Start ' .. name .. ' from main?', 'one short prompt line (finding 2)')
+  eq(sel.items, { 'Start', 'Change base…', 'Cancel' }, 'no agent option without configuration')
+  eq(actions_since(m), { 'worktree.create', 'workspace.report_metadata', 'workspace.focus' }, 'actions in order')
+  eq(action_params(m, 'worktree.create'),
+    { cwd = R, branch = name, base = 'main', path = W, label = name, focus = false }, 'worktree.create params')
+  local ws = ws_of(W)
+  eq(action_params(m, 'workspace.report_metadata'),
+    { workspace_id = ws.workspace_id, source = 'specforge', tokens = { specforge_feature = name } }, 'label params')
+  eq(action_params(m, 'workspace.focus'), { workspace_id = ws.workspace_id }, 'focus params')
+  eq(F.focused, ws.workspace_id, 'focused')
+  eq(#vim.split(branches(R), '\n'), #vim.split(before, '\n') + 1, 'exactly one new branch')
+  eq(branch_count(R, name), 1, 'the feature branch')
+  eq(count_ws(W), 1, 'exactly one workspace')
+  eq(vim.json.decode(table.concat(vim.fn.readfile(W .. '/.specify/feature.json'), '\n')),
+    { feature_directory = 'specs/' .. name }, 'feature.json')
+  eq(sh(W, 'status', '--porcelain'), '', 'feature.json is ignored; the worktree is clean')
+  check(registry.has(W), 'worktree registered')
+  eq(vim.fn.getreg('"'), '/speckit-specify SPECIFY_FEATURE_DIRECTORY=specs/' .. name .. ' ', 'next step copied')
+  check(has('Started ' .. name .. '. Next step copied'), 'success message')
+  wait_until(function()
+    expand_all()
+    local ft = feature_text(W, name)
+    return ft:find(name .. '  not specified yet', 1, true) and ft:find('· complete', 1, true)
+  end, 3000, 'reserved row and complete workspace\n' .. text())
+  local row = dashboard._current_row()
+  check(row and row.path == W, 'cursor in the new worktree entry')
+  guard()
+  collect()
+end)
+
+test('W2: cancelling at the name prompt or the confirmation creates nothing', function()
+  local R, guard = setup()
+  local before = branches(R)
+  local m = mark()
+  answer(ESC)
+  key('new_feature', 'p:' .. R)
+  answer('later-thing', ESC)
+  key('new_feature', 'p:' .. R)
+  eq(actions_since(m), {}, 'no action request')
+  eq(branches(R), before, 'branches unchanged')
+  eq(#vim.split(sh(R, 'worktree', 'list'), '\n'), 1, 'worktrees unchanged')
+  local recs = log_lines()
+  eq({ recs[1].result, recs[2].result }, { 'cancelled', 'cancelled' }, 'cancelled records')
+  eq({ recs[1].authorized_by, recs[2].authorized_by }, { 'none', 'none' }, 'authorized by none')
+  guard()
+  collect()
+end)
+
+test('W3: one row with the artifact phase; feature.json and label mismatches; Keep and Replace label', function()
+  local R, guard = setup()
+  local name = '007-export-csv'
+  start(R, 'export-csv')
+  local W = folder_of(R, name)
+  write(W .. '/specs/' .. name .. '/spec.md', '# Spec\n')
+  refresh()
+  wait_until(function()
+    return feature_text(W, name):find(name .. '  Spec present', 1, true)
+  end, 3000, 'artifact phase\n' .. text())
+  eq(feature_rows(W, name), 1, 'one row for the feature in the worktree entry')
+  check(not has('not specified yet'), 'reserved row replaced')
+  write(W .. '/.specify/feature.json', '{"feature_directory":"specs/008-other"}\n')
+  refresh()
+  wait_until(function()
+    return feature_text(W, name):find('⚠ Spec Kit current feature is specs/008-other, not specs/' .. name, 1, true)
+  end, 3000, 'feature.json mismatch\n' .. text())
+  ws_of(W).tokens = { specforge_feature = '999-other' }
+  refresh()
+  wait_until(function()
+    return feature_text(W, name):find('⚠ label "999-other" does not match branch ' .. name, 1, true)
+  end, 3000, 'label mismatch\n' .. text())
+  local m = mark()
+  answer('Keep label')
+  key('open_workspace', frow(W, name))
+  local sel = last_prompt('select')
+  eq(sel.items, { 'Keep label', 'Replace label', 'Cancel' }, 'label choices, Keep first')
+  check(sel.prompt:find('Label "999-other" set by hand (does not match ' .. name .. ')', 1, true), sel.prompt)
+  eq(actions_since(m), { 'workspace.focus' }, 'Keep label: focus only')
+  eq(ws_of(W).tokens.specforge_feature, '999-other', 'hand-set label kept')
+  m = mark()
+  answer('Replace label')
+  key('open_workspace', frow(W, name))
+  eq(actions_since(m), { 'workspace.report_metadata', 'workspace.focus' }, 'Replace label')
+  eq(ws_of(W).tokens.specforge_feature, name, 'label replaced')
+  guard()
+  collect()
+end)
+
+for _, case in ipairs({
+  { method = 'worktree.create', code = 'worktree_create_failed', result = 'failed' },
+  { method = 'workspace.report_metadata', code = 'internal', result = 'partial', missing = 'missing: label (press w)',
+    first = { 'workspace.report_metadata', 'workspace.focus' } },
+  { method = 'workspace.focus', code = 'internal', result = 'partial', first = { 'workspace.focus' } },
+}) do
+  test('W4: a failed ' .. case.method .. ' is reported; rerunning completes it with no duplicates', function()
+    local R, guard = setup()
+    local name = '007-export-csv'
+    local W = folder_of(R, name)
+    F.fail_once(case.method, case.code)
+    local out = start(R, 'export-csv')
+    eq(out.result, case.result, 'result')
+    check(has('FAILED'), 'failure named\n' .. text())
+    check(not text():find('second line', 1, true), 'Herdr error cut to one line')
+    if case.result == 'failed' then
+      eq(branch_count(R, name), 0, 'no branch')
+      check(not uv.fs_stat(W), 'no worktree folder')
+      eq(count_ws(W), 0, 'no workspace')
+      out = start(R, 'export-csv')
+      eq(out.result, 'ok', 'rerun completes')
+      check(last_prompt('select').prompt:find('Start feature ' .. name, 1, true), 'same number offered again')
+    else
+      if case.missing then
+        wait_until(function()
+          expand_all()
+          return feature_text(W, name):find(case.missing, 1, true)
+        end, 3000, 'missing parts named\n' .. text())
+        answer('Open')
+      end
+      local m = mark()
+      key('open_workspace', frow(W, name))
+      eq(actions_since(m), case.first, 'first w sends only the missing calls, then focus')
+      m = mark()
+      key('open_workspace', frow(W, name))
+      eq(actions_since(m), { 'workspace.focus' }, 'second w only focuses')
+    end
+    eq(F.count('worktree.create'), case.result == 'failed' and 2 or 1, 'worktree.create count')
+    eq(branch_count(R, name), 1, 'one branch')
+    eq(count_ws(W), 1, 'one workspace')
+    eq(#vim.split(sh(R, 'worktree', 'list'), '\n'), 2, 'one worktree besides the main checkout')
+    guard()
+    collect()
+  end)
+end
+
+---------------------------------------------------------------------------
+-- US3 (T017)
+---------------------------------------------------------------------------
+
+test('W5: w on a branch without worktree, and on a feature without branch', function()
+  local R, guard = setup()
+  local before = branches(R)
+  local m = mark()
+  answer('Open')
+  local out = key('open_workspace', frow(R, '003-reports'))
+  eq(out.result, 'ok', 'result\n' .. text())
+  local W3 = folder_of(R, '003-reports')
+  eq(action_params(m, 'worktree.create'),
+    { cwd = R, branch = '003-reports', path = W3, label = '003-reports', focus = false }, 'existing branch, no base')
+  eq(branches(R), before, 'no branch created')
+  eq(actions_since(m), { 'worktree.create', 'workspace.report_metadata', 'workspace.focus' }, 'steps')
+  check(registry.has(W3), 'registered')
+  check(has('003-reports: done worktree, registered'), 'no branch claimed (finding 6)\n' .. text())
+  m = mark()
+  answer('Open')
+  key('open_workspace', frow(R, '002-b'))
+  check(has('002-b: done branch, worktree, registered'), 'new branch named\n' .. text())
+  local sel = last_prompt('select')
+  check(sel.prompt:find('Branch    002-b (new, from main)', 1, true), sel.prompt)
+  eq(sel.items, { 'Open', 'Change base…', 'Cancel' }, 'base can be changed')
+  eq(action_params(m, 'worktree.create').base, 'main', 'new branch from the base')
+  check(branches(R):find('002-b', 1, true), 'branch created by Herdr')
+  -- complete: focus only, no dialog
+  m = mark()
+  local o = key('open_workspace', frow(R, '002-b'))
+  eq(actions_since(m), { 'workspace.focus' }, 'complete feature only focused')
+  eq(log_lines()[#log_lines()].authorized_by, 'developer: focus only', 'focus-only record')
+  eq(o.result, 'ok', 'ok')
+  guard()
+  collect()
+end)
+
+---------------------------------------------------------------------------
+-- US2 (T020)
+---------------------------------------------------------------------------
+
+test('W6: agent at start, A later, unsupported kind, none configured', function()
+  local R, guard = setup({ unsupported_kinds = { 'nope' } })
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt', agent = { kind = 'testagent', args = { '--x' } } }
+  local name, W = '007-export-csv', folder_of(R, '007-export-csv')
+  local m = mark()
+  answer('export-csv')
+  answer('Start with agent')
+  goto_row('p:' .. R)
+  F.busy_starts = 2 -- the new shell is not at its prompt yet (finding 3)
+  key('new_feature')
+  local sel = last_prompt('select')
+  eq(sel.items, { 'Start', 'Start with agent', 'Change base…', 'Cancel' }, 'agent offered')
+  check(sel.prompt:find('Agent     testagent', 1, true), sel.prompt)
+  local ws = ws_of(W)
+  eq(action_params(m, 'agent.start'), { name = 'testagent-007', kind = 'testagent', args = { '--x' },
+    pane_id = ws.workspace_id .. ':p1', timeout_ms = 10000 }, 'agent in the root pane')
+  eq(actions_since(m), { 'worktree.create', 'workspace.report_metadata', 'agent.start', 'agent.start', 'agent.start',
+    'workspace.focus' }, 'order: agent.start retried while the pane is busy')
+  m = mark()
+  answer('Start agent')
+  key('start_agent', frow(W, name))
+  eq(actions_since(m), { 'tab.create', 'agent.start' }, 'A: new tab, then agent')
+  eq(action_params(m, 'tab.create'), { workspace_id = ws.workspace_id, cwd = W, focus = true }, 'tab in the worktree')
+  eq(action_params(m, 'agent.start').pane_id, ws.workspace_id .. ':p2', 'agent in the new pane')
+  wait_until(function()
+    expand_all()
+    return feature_text(W, name):find('Agent testagent (pane ' .. ws.workspace_id .. ':p2)  starting  [label]', 1, true)
+  end, 3000, 'agent listed as starting by label\n' .. text())
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt', agent = { kind = 'nope' } }
+  answer('Start agent')
+  local out = key('start_agent', frow(W, name))
+  eq(out.result, 'partial', 'unsupported kind fails after the new tab')
+  check(has("Herdr has no agent kind 'nope'"), 'failure named\n' .. text())
+  eq(count_ws(W), 1, 'workspace kept')
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt' }
+  m = mark()
+  key('start_agent', frow(W, name), false)
+  check(has("No agent configured: set vim.g.specforge = { agent = { kind = '<Herdr agent kind>' } }"),
+    'how to configure (finding 1)\n' .. text())
+  eq(actions_since(m), {}, 'nothing sent')
+  guard()
+  collect()
+end)
+
+---------------------------------------------------------------------------
+-- US4 (T023)
+---------------------------------------------------------------------------
+
+test('W7: X refuses changes and busy agents, removes a clean worktree, keeps the branch; main checkout', function()
+  local R, guard = setup()
+  local name, W = '007-export-csv', folder_of(R, '007-export-csv')
+  start(R, 'export-csv')
+  local ws = ws_of(W)
+  write(W .. '/notes.txt', 'x\n')
+  local m = mark()
+  local out = key('close_workspace', frow(W, name))
+  eq(out.result, 'refused', 'untracked file')
+  check(has('1 changed file: notes.txt'), 'file listed\n' .. text())
+  os.remove(W .. '/notes.txt')
+  table.insert(F.snapshot.panes, pane(ws.workspace_id .. ':p9', ws.workspace_id,
+    { agent = 'claude', status = 'blocked', cwd = W }))
+  out = key('close_workspace', frow(W, name))
+  eq(out.result, 'refused', 'blocked agent')
+  check(has('agent claude (pane ' .. ws.workspace_id .. ':p9) is blocked'), 'agent named\n' .. text())
+  eq(actions_since(m), {}, 'nothing sent for refusals')
+  table.remove(F.snapshot.panes)
+  answer('wrong')
+  out = key('close_workspace', frow(W, name))
+  eq(out.result, 'cancelled', 'wrong name cancels')
+  answer(name)
+  out = key('close_workspace', frow(W, name))
+  eq(out.result, 'ok', 'closed\n' .. text())
+  eq(last_prompt('input').title, 'Remove worktree, type: ' .. name .. ' ', 'name to type at the end (finding 7)')
+  check(last_prompt('input').prompt:find('the branch is kept', 1, true), 'details shown')
+  eq(actions_since(m), { 'worktree.remove' }, 'one remove')
+  eq(action_params(m, 'worktree.remove'), { workspace_id = ws.workspace_id }, 'no force key')
+  check(not uv.fs_stat(W), 'worktree gone')
+  check(branches(R):find(name, 1, true), 'branch kept')
+  check(not registry.has(W), 'registry record removed')
+  check(uv.fs_stat(R), 'main checkout untouched')
+  -- The main checkout's own labelled workspace: never closed, only the
+  -- label is removed (Review 1 L3, maintainer decision).
+  local main_ws = { workspace_id = 'w77', label = 'repo', tokens = { specforge_feature = '004-d' },
+    worktree = { checkout_path = R, repo_root = R, is_linked_worktree = false, repo_key = R, repo_name = 'repo' } }
+  table.insert(F.snapshot.workspaces, main_ws)
+  refresh()
+  m = mark()
+  answer('004-d')
+  out = key('close_workspace', frow(R, '004-d'))
+  eq(out.result, 'ok', 'label removed\n' .. text())
+  eq(last_prompt('input').title, 'Remove label, type: 004-d ', 'label prompt')
+  eq(actions_since(m), { 'workspace.report_metadata' }, 'only the label is changed')
+  eq(action_params(m, 'workspace.report_metadata').tokens.specforge_feature, vim.NIL, 'null clears the token')
+  check(F.find_ws('w77'), 'main checkout workspace still open')
+  check(has('Removed the label 004-d from its workspace; the workspace stays open.'), text())
+  check(uv.fs_stat(R .. '/specs/004-d/spec.md'), 'main checkout files untouched')
+  guard()
+  collect()
+end)
+
+---------------------------------------------------------------------------
+-- Dogfooding findings 3, 4 and 5 (W11)
+---------------------------------------------------------------------------
+
+test('W11: a shell that never gets ready; next step copied anyway; x asks first', function()
+  local R, guard = setup()
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt', agent = { kind = 'testagent' } }
+  local name, W = '007-export-csv', folder_of(R, '007-export-csv')
+  local ready_ms = workspaces.AGENT_READY_MS
+  workspaces.AGENT_READY_MS = 100
+  F.busy_starts = 1000
+  vim.fn.setreg('"', '')
+  local out = start(R, 'export-csv', 'Start with agent')
+  workspaces.AGENT_READY_MS = ready_ms
+  F.busy_starts = 0
+  eq(out.result, 'partial', 'agent step failed after the workspace was made')
+  check(has('did not reach a shell prompt within 0 s (agent_pane_busy)'), 'reason named\n' .. text())
+  local next_step = '/speckit-specify SPECIFY_FEATURE_DIRECTORY=specs/' .. name .. ' '
+  eq(vim.fn.getreg('"'), next_step, 'next step copied after a partial start (finding 4)')
+  check(has('Next step copied: ' .. next_step), 'next step shown\n' .. text())
+  eq(count_ws(W), 1, 'workspace kept')
+  -- x on a feature row acts on its project: it asks, and Cancel keeps it (finding 5).
+  goto_row(frow(R, '004-d'))
+  answer('Cancel')
+  dashboard.remove_selected()
+  wait_until(function()
+    return has('Kept ' .. R .. ' in the registry.')
+  end, 3000, 'x cancelled\n' .. text())
+  check(registry.has(R), 'still registered')
+  check(last_prompt('select').title:find('Remove project ' .. vim.fs.basename(R), 1, true), 'x asks')
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt' }
+  guard()
+  collect()
+end)
+
+---------------------------------------------------------------------------
+-- Review 1 (W12)
+---------------------------------------------------------------------------
+
+test('W12: lost create reply recovered; n offers to finish; X rechecks after the prompt and lists ignored files; details scrolled into view', function()
+  local R, guard = setup()
+  local name, W = '007-export-csv', folder_of(R, '007-export-csv')
+  -- B1: Herdr makes the worktree, but its reply is an error.
+  F.lose_reply_next['worktree.create'] = true
+  local out = start(R, 'export-csv')
+  eq(out.result, 'failed', 'reply failed')
+  check(registry.has(W), 'confirmed folder registered anyway (B1)')
+  check(has("the worktree exists although Herdr's reply failed"), 'wording (N3)\n' .. text())
+  check(not has('..'), 'no double period\n' .. text())
+  -- B1/L4: n with the same short name offers to finish 007, not to start 008.
+  answer('export-csv', 'Open ' .. name, 'Open')
+  out = key('new_feature', 'p:' .. R)
+  eq(out.result, 'ok', 'finished through w\n' .. text())
+  local ws = ws_of(W)
+  eq(ws.tokens.specforge_feature, name, 'label added by the finishing open')
+  check(not branches(R):find('008-export-csv', 1, true), 'no second feature')
+  eq(count_ws(W), 1, 'one workspace')
+  -- L2: an ignored file is listed; L1: an agent that starts working while
+  -- the prompt is open stops the close.
+  local f = assert(io.open(R .. '/.git/info/exclude', 'a'))
+  f:write('.env\n')
+  f:close()
+  write(W .. '/.env', 'SECRET=1\n')
+  answer(function()
+    table.insert(F.snapshot.panes, pane(ws.workspace_id .. ':p9', ws.workspace_id,
+      { agent = 'claude', status = 'working', cwd = W }))
+    return name
+  end)
+  local m = mark()
+  out = key('close_workspace', frow(W, name))
+  eq(out.result, 'refused', 'rechecked after the prompt (L1)')
+  check(has('is working (changed while the prompt was open)'), text())
+  check(last_prompt('input').prompt:find('Also deleted: 1 git-ignored item: .env', 1, true),
+    'ignored file listed (L2)\n' .. last_prompt('input').prompt)
+  eq(actions_since(m), {}, 'nothing removed')
+  table.remove(F.snapshot.panes)
+  -- B3: with the dashboard scrolled down, the details are scrolled into
+  -- view while the prompt is open, and the view is restored afterwards.
+  vim.o.lines = 12
+  local win = vim.fn.bufwinid(S.buf)
+  check(vim.api.nvim_buf_line_count(S.buf) > vim.api.nvim_win_get_height(win) + 3, 'dashboard longer than its window')
+  goto_row(frow(W, name))
+  vim.api.nvim_win_call(win, function()
+    vim.fn.winrestview({ topline = vim.api.nvim_buf_line_count(S.buf) - 3 })
+  end)
+  local before = vim.fn.line('w0', win)
+  local top_at_prompt
+  answer(function()
+    top_at_prompt = vim.fn.line('w0', win)
+    return ESC
+  end)
+  key('close_workspace', frow(W, name))
+  eq(top_at_prompt, 1, 'details at the top are visible while the prompt is open (B3)')
+  eq(vim.fn.line('w0', win), before, 'view restored')
+  eq(dashboard._current_row().id, frow(W, name), 'cursor back on the same feature (Review 2 R1)')
+  -- Without scrolling too: w, then Cancel, keeps the cursor on its row.
+  goto_row(frow(R, '002-b'))
+  answer('Cancel')
+  key('open_workspace')
+  eq(dashboard._current_row().id, frow(R, '002-b'), 'cursor stays on 002-b after Cancel (Review 2 R1)')
+  vim.o.lines = 24
+  guard()
+  collect()
+end)
+
+---------------------------------------------------------------------------
+-- W9, W10 (T024)
+---------------------------------------------------------------------------
+
+test('W9: without Herdr, or with an incompatible one, n w A X refuse and create nothing', function()
+  local R = make_repo()
+  register(R)
+  vim.g.specforge.agent = { kind = 'testagent' }
+  open_dashboard()
+  expand_all()
+  wait_until(function()
+    return S.herdr and S.herdr.status == 'unavailable'
+  end, 5000, 'unavailable')
+  for _, fn in ipairs({ 'new_feature', 'open_workspace', 'start_agent', 'close_workspace' }) do
+    S.messages = {}
+    key(fn, frow(R, '001-a'), false)
+    check(has('Feature workspaces need Herdr: Herdr: unavailable'), fn .. '\n' .. text())
+  end
+  check(feature_text(R, '001-a'):find('Workspace: not observed (Herdr: unavailable', 1, true), 'workspace row\n' .. text())
+  dashboard._reset()
+  F = fake_herdr({ version = '0.9.3', snapshot = snapshot({}) })
+  F.start()
+  open_dashboard()
+  expand_all()
+  wait_until(function()
+    return S.herdr and S.herdr.status == 'incompatible'
+  end, 5000, 'incompatible')
+  for _, fn in ipairs({ 'new_feature', 'open_workspace', 'start_agent', 'close_workspace' }) do
+    S.messages = {}
+    key(fn, frow(R, '001-a'), false)
+    check(has('Feature workspaces need Herdr: Herdr: incompatible'), fn .. '\n' .. text())
+  end
+  eq(actions_since(0), {}, 'no action request')
+  eq(#vim.split(sh(R, 'worktree', 'list'), '\n'), 1, 'no worktree')
+  eq(log_lines(), {}, 'nothing logged: no action ran')
+end)
+
+test('W10: action methods only inside actions; token required; no fetch/push/branch deletion; log records', function()
+  local inside, n_actions = false, 0
+  for _, m in ipairs(ALL_REQUESTS) do
+    if m == '<begin>' then
+      check(not inside, 'nested action')
+      inside = true
+    elseif m == '<end>' then
+      inside = false
+    elseif herdr.ACTIONS[m] then
+      n_actions = n_actions + 1
+      check(inside, 'action method outside an action: ' .. m)
+    else
+      check(herdr.ALLOWED[m], 'method on neither list: ' .. tostring(m))
+    end
+  end
+  check(n_actions > 20, 'actions were exercised')
+  check(not pcall(herdr.act, 'workspace.focus', { workspace_id = 'w1' }, nil, function() end), 'no token raises')
+  local stale = herdr.begin_action('x')
+  herdr.end_action(stale)
+  check(not pcall(herdr.act, 'workspace.focus', { workspace_id = 'w1' }, stale, function() end), 'stale token raises')
+  local live = herdr.begin_action('y')
+  check(not pcall(herdr.request, 'workspace.focus', {}, function() end), 'request refuses action methods')
+  check(not pcall(herdr.act, 'session.snapshot', {}, live, function() end), 'act refuses read methods')
+  herdr.end_action(live)
+  local banned = { fetch = true, push = true, merge = true, rebase = true, commit = true, checkout = true,
+    reset = true, pull = true, add = true, rm = true }
+  for _, args in ipairs(workspaces._git_calls) do
+    check(not banned[args[1]], 'git ' .. table.concat(args, ' '))
+    check(not (args[1] == 'branch' and (vim.tbl_contains(args, '-d') or vim.tbl_contains(args, '-D'))), 'branch deletion')
+    check(not (args[1] == 'worktree' and args[2] ~= 'list'), 'SpecForge changed a worktree itself')
+  end
+  eq(#LOGS, EXPECTED_RECORDS, 'one record per action across the cases')
+  local AUTH = { start = 'developer: confirmed dialog', open = 'developer: confirmed dialog',
+    start_agent = 'developer: confirmed dialog', close = 'developer: typed name' }
+  local FIELDS = { time = true, session = true, action = true, authorized_by = true, project = true, feature = true,
+    steps = true, result = true, reason = true }
+  for _, r in ipairs(LOGS) do
+    for k in pairs(r) do
+      check(FIELDS[k], 'unexpected field ' .. k)
+    end
+    check(r.time:match('^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%dZ$'), 'UTC time')
+    eq(r.session.herdr_socket, vim.env.HERDR_SOCKET_PATH, 'session socket')
+    eq(r.session.nvim_pid, vim.fn.getpid(), 'session pid')
+    if r.result == 'cancelled' or r.result == 'refused' then
+      eq(r.authorized_by, 'none', 'authorized_by for ' .. r.result)
+    elseif r.authorized_by ~= 'developer: focus only' then
+      eq(r.authorized_by, AUTH[r.action], 'authorized_by for ' .. r.action)
+    end
+    check(not vim.json.encode(r):find('agent%-reported'), 'no agent text')
+  end
+end)
+
+T.report()

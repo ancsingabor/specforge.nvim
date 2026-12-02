@@ -11,7 +11,7 @@ local M = {}
 
 M.TOKEN = 'specforge_feature'
 M.MAX_TEXT = 80
-M.STATES = { 'blocked', 'working', 'idle', 'done', 'unknown', 'ended' }
+M.STATES = { 'blocked', 'working', 'idle', 'done', 'starting', 'unknown', 'ended' }
 local KNOWN = { idle = true, working = true, blocked = true, done = true, unknown = true }
 local RANK = {}
 for i, s in ipairs(M.STATES) do
@@ -136,10 +136,12 @@ end
 --- views and the updated seen (pane_id -> last view).
 function M.views(snapshot, own_pane_id, seen)
   seen = seen or {}
-  local is_agent = {}
+  local is_agent, pending = {}, {}
   for _, a in ipairs(snapshot.agents or {}) do
     if type(a) == 'table' and type(a.pane_id) == 'string' then
       is_agent[a.pane_id] = true
+      -- Feature 005 (R3): an agent Herdr is still launching shows as starting.
+      pending[a.pane_id] = a.launch_pending == true
     end
   end
   local views, new_seen = {}, {}
@@ -148,6 +150,9 @@ function M.views(snapshot, own_pane_id, seen)
     if id ~= own_pane_id then
       if is_agent[id] or (type(p.agent) == 'string' and p.agent ~= '') then
         local state = KNOWN[p.agent_status] and p.agent_status or 'unknown'
+        if pending[id] and (state == 'unknown' or state == 'idle') then
+          state = 'starting'
+        end
         local labels = type(p.state_labels) == 'table' and p.state_labels or {}
         local text = labels[state] ~= nil and M.sanitize(labels[state]) or nil
         local name = M.sanitize(p.display_agent)
