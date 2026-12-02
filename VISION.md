@@ -26,7 +26,7 @@ Herdr is the local agent runtime and SpecForge coordinates workflows: Spec Kit a
 - 002: Semantic Specification Reader — in-context word explanations and a vocabulary list (done).
 - 003: Refine Summarization — whole-file brief replacing the section summary (done).
 - 004: Herdr Agent Observer — read-only Herdr integration: the agents working on each feature, their live state (including blocked), and focusing an agent's pane (done).
-- 005: Feature Workspaces (in progress) — the rest of local agent orchestration: start a feature as one worktree, one Herdr workspace and one label, optionally with an agent, and the agent lifecycle around it.
+- 005: Feature Workspaces (done) — the rest of local agent orchestration: start a feature as one worktree, one Herdr workspace and one label, optionally with an agent, and the agent lifecycle around it.
 - 006: Human Inbox & Decision Engine — questions, policy, classifier and audit trail, including messaging: routing answers back to the right agent.
 - 007: Evidence Hooks & Completion Gate — the requirement-linked evidence contract, the configurable gate and bounded rework, built against a first reference adapter (GitHub Actions and Playwright) kept in a separate repository.
 

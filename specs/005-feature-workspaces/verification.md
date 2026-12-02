@@ -235,4 +235,11 @@ Runs: `tests/offline.sh` 29 + 46 + 18 + 14 passed. `tests/workspaces.lua` 14/14 
 
 ## Maintainer decision
 
-*Left empty for the maintainer.*
+**Accepted** by the maintainer on 2026-12-02, after dogfooding (and its repeat run on `60518fa`), Review 1 and Review 2. The final tested state is `1e832e4`. The listed limitations are approved:
+- the four expected limitations in the quickstart (R1, R3, R5, R8)
+- Review 1 L5: a feature with a branch but no spec folder yet is listed only while Herdr is live (keeps 001 FR-008)
+- Review 1 L3, decided rather than left open: on a feature with no linked worktree, `X` only removes the label and never closes the workspace (US4 scenario 4 and FR-010 amended)
+- Review 1 N5: a successful `agent.start` and `agent_pane_busy` are not exercised by the live test, only by the fake server and dogfooding
+- dogfooding observations, for later slices: features from `main` repeat under each worktree; Spec Kit files are re-read only on `r`.
+
+No third review. The branch is merged into `main`.

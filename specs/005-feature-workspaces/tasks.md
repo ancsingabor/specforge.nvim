@@ -178,7 +178,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
   - the mapping from each FR and SC to W1–W10, Q-live-005 or dogfooding
   - the expected limitations from the quickstart
   - Review 1 and Review 2 sections, left empty for the verifier.
-- [ ] T029 Dogfooding (SC-006, done by the maintainer): follow the quickstart's dogfooding steps 1–4 in SpecForge itself, and record the findings in `verification.md`.
+- [X] T029 Dogfooding (SC-006, done by the maintainer): follow the quickstart's dogfooding steps 1–4 in SpecForge itself, and record the findings in `verification.md`.
 
 ## Dependencies
 
