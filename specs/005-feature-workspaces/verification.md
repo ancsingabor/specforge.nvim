@@ -187,7 +187,7 @@ Decisions by the maintainer (2026-12-02):
 
 Runs after the fixes, on the working tree that became the commit recorded below: `tests/offline.sh` 29 + 46 + 18 + 14 passed. `tests/workspaces.lua` 14/14 in each of 5 more runs, with no `sfw-` folder left. `tests/herdr_live.sh` `Q-live-005 ok`, `ok (0.9.5)`.
 
-**Tested commit:** *(recorded after the commit)*
+**Tested commit:** `b170d39` (2026-12-02).
 
 ## Independent Review 2
 
