@@ -1102,14 +1102,15 @@ local function with_details(lines, ask)
       :gsub('[%z\1-\31\127]', '')
     safe[i] = vim.fn.strchars(l) > 300 and (vim.fn.strcharpart(l, 0, 299) .. '…') or l
   end
-  S.pending = safe
-  render()
   -- The details are at the top of the buffer: show them even when the
   -- dashboard was scrolled down, then put the cursor back (Review 1 B3).
+  -- The view is saved before the details are rendered, so it matches the
+  -- buffer after they are removed again (Review 2 R1).
   local win = vim.fn.bufwinid(S.buf or -1)
-  local view
-  if win ~= -1 then
-    view = vim.api.nvim_win_call(win, vim.fn.winsaveview)
+  local view = win ~= -1 and vim.api.nvim_win_call(win, vim.fn.winsaveview) or nil
+  S.pending = safe
+  render()
+  if view then
     vim.api.nvim_win_call(win, function()
       -- The cursor must move too, or Neovim scrolls back to it.
       vim.fn.winrestview({ topline = 1, lnum = 1, col = 0 })

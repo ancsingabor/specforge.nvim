@@ -708,6 +708,12 @@ test('W12: lost create reply recovered; n offers to finish; X rechecks after the
   key('close_workspace', frow(W, name))
   eq(top_at_prompt, 1, 'details at the top are visible while the prompt is open (B3)')
   eq(vim.fn.line('w0', win), before, 'view restored')
+  eq(dashboard._current_row().id, frow(W, name), 'cursor back on the same feature (Review 2 R1)')
+  -- Without scrolling too: w, then Cancel, keeps the cursor on its row.
+  goto_row(frow(R, '002-b'))
+  answer('Cancel')
+  key('open_workspace')
+  eq(dashboard._current_row().id, frow(R, '002-b'), 'cursor stays on 002-b after Cancel (Review 2 R1)')
   vim.o.lines = 24
   guard()
   collect()

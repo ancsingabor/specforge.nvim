@@ -191,7 +191,47 @@ Runs after the fixes, on the working tree that became the commit recorded below:
 
 ## Independent Review 2
 
-*Left empty for the verifier.*
+**Reviewer:** an independent agent with no access to the implementer's reasoning. Per constitution v2.0.0 this was a confirmation-only review: it checked each Review 1 item and looked for regressions only in the code the fixes changed (`git diff 60518fa b170d39`). Its probes used the fake Herdr server on sockets under `/tmp/sfr2-*`, with their own `XDG_STATE_HOME` and an empty `HERDR_PANE_ID`. The only real Herdr it ran was the isolated `tests/herdr_live.sh`. It touched no repository file, registry or Herdr session of the maintainer.
+
+**State reviewed:** `c697097` (fixes in `b170d39`). Runners, 2026-12-02:
+- `tests/offline.sh`: 29 + 46 + 18 + 14 passed
+- `tests/workspaces.lua`: 14/14 in each of 3 more runs, with no `/tmp/sfw-*` left
+- `tests/herdr_live.sh`: `Q-live-005 ok`, `ok (0.9.5)`, including step 2b
+
+| Review 1 item | Status | Evidence |
+| --- | --- | --- |
+| B1 | resolved | **P1:** the reply is lost after a real create. Before: unregistered, no row, and `n` offered 008. After: registered, one row, and the message says "the worktree exists although Herdr's reply failed". `n export-csv` offers `Open 007-export-csv`. **P1b:** the server stops right after the create; the worktree is registered anyway. **P1c:** a worktree left unregistered is finished through Open, and no 008 is made. |
+| B2 | resolved | `workspace.close` is gone from `herdr.ACTIONS` and from `lua/`. Clearing a token with null passes live in step 2b. In the fake, other tokens survive. |
+| B3 | resolved, with regression R1 | **P9:** before, top line 349 and the folder not visible. After, top line 1 and the folder visible. For `w`, the Branch and Worktree lines are visible, and the top line goes back to 349 afterwards. |
+| L1 | resolved | **P3** and **P3b:** an agent turning `working`, or a file created, while the prompt is open leads to a refusal with "(changed while the prompt was open)", and nothing is sent. |
+| L2 | resolved | The confirmation shows `Also deleted: 2 git-ignored items: .env, build/`. |
+| L3 | resolved, consistent | **P5** and **P5b:** only `report_metadata` with null is sent, and the workspace stays open. The spec, contract and quickstart agree. |
+| L4 | resolved | **P2:** `n` with the same name offers `007-export-csv exists. Open it?`, and no 008 is made. An explicit new start still works. |
+| L5 | accepted | Unchanged, as decided. |
+| N2, N3, N6, N7 | resolved | Code review and P1, W1, W5 and W6. |
+
+**Regressions**
+- **R1 (from the B3 fix, `with_details`):** after a confirmation closes, the cursor lands on a different row. That breaks `contracts/dashboard.md` ("keeps the cursor on the same feature").
+  - `winsaveview()` is taken after `render()` has put the detail lines at the top. The restore then uses a `lnum` that is too large by the number of detail lines.
+  - Examples: `w` on `002-b` then Cancel leaves the cursor on `003-reports`. `X` then Escape leaves it on the Workspace row. In P9b, `lnum` goes from 349 to 355.
+  - No action runs unseen, because every confirmation names its feature, but the next key acts on the row below.
+  - Fix: save the view before rendering the details, or restore by row id. W12 checks only `line('w0')`.
+- **Wording note:** FR-010 says SpecForge "never closes or labels" the repository parent. After decision L3 it removes a feature label from the main-checkout workspace, so FR-010 could say "never closes it, and only removes a feature label from it".
+
+No other regression was found in the changed paths.
+
+**Verdict:** B1, B2 and B3 are resolved, and L1–L4 work as described. Recommendation: **accept, conditional on fixing R1** (save the view before rendering, and have W12 check the cursor's row). Otherwise, accept with R1 recorded as a known limitation. There is no third review.
+
+### Fix after Review 2 (follow-up task, maintainer decision: option 1)
+
+| Item | Fix | Check |
+| --- | --- | --- |
+| R1 | `with_details` saves the window view before the detail lines are rendered, so the restored cursor line matches the buffer after they are removed. | W12: after `X` and Escape in a scrolled dashboard, the cursor is on the same feature; after `w` and Cancel on `002-b`, it stays on `002-b`. On the unfixed `dashboard.lua` the check fails with `003-reports`, as Review 2 found. |
+| FR-010 wording | "SpecForge never closes that workspace, and never labels it. Its only change there is removing a feature's label when the developer closes that feature (US4 scenario 4, maintainer decision after Review 1)." | — |
+
+Runs: `tests/offline.sh` 29 + 46 + 18 + 14 passed. `tests/workspaces.lua` 14/14 in 3 more runs, with no `sfw-` left. `tests/herdr_live.sh` `Q-live-005 ok`, `ok (0.9.5)`.
+
+**Tested commit:** *(recorded after the commit)*
 
 ## Maintainer decision
 
