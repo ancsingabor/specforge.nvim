@@ -86,7 +86,7 @@ When a feature is merged or abandoned, the developer wants to remove its workspa
 1. **Given** a feature whose worktree has no uncommitted changes and no agent running, **When** the developer uses "close workspace" and confirms, **Then** its Herdr workspace is closed and its worktree is removed. The branch and its commits are kept.
 2. **Given** the worktree has uncommitted or untracked changes, **When** the developer uses "close workspace", **Then** SpecForge refuses and lists the changed files.
 3. **Given** an agent in the workspace is working or blocked, **When** the developer uses "close workspace", **Then** SpecForge refuses and names the agent.
-4. **Given** the worktree is the project's main checkout, **When** the developer uses "close workspace", **Then** only the workspace may be closed, and the checkout is never removed.
+4. **Given** the worktree is the project's main checkout, **When** the developer uses "close workspace", **Then** only the feature's label is removed from that workspace. The workspace stays open, and the checkout is never removed. *(Changed after Review 1 L3, maintainer decision 2026-12-02: the main checkout's workspace may be Herdr's repository parent or the one that runs the dashboard, which FR-010 says SpecForge never closes.)*
 
 ---
 

@@ -106,7 +106,88 @@ Runs after the fixes: `tests/offline.sh` 29 + 46 + 18 + 13 passed. `tests/worksp
 
 ## Independent Review 1
 
-*Left empty for the verifier.*
+**Reviewer:** an independent agent with no access to the implementer's reasoning. It judged only against spec.md, plan.md, research.md, data-model.md, contracts/herdr.md, contracts/dashboard.md, quickstart.md, tasks.md, verification.md and constitution v2.0.0. Its probes used their own fake Herdr server (`tests/support.lua`) on a socket under `/tmp/sfr1-*`, with their own `XDG_STATE_HOME` and an empty `HERDR_PANE_ID`. The only real Herdr it ran was the isolated `tests/herdr_live.sh`. It did not change the repository, the registry or the maintainer's Herdr session.
+
+**State reviewed:** `60518fa` on `005-feature-workspaces`, with a clean tree. That is the implementation `dda9b53` plus the dogfooding fixes. Runners, 2026-12-01:
+- observer: 29 passed
+- reader: 46 passed
+- agents: 18 passed
+- workspaces: 13 passed in each of 4 runs, with no `/tmp/sfw-*` left
+- `tests/offline.sh`: probe blocked; 29 + 46 + 18 + 13 passed
+- `tests/herdr_live.sh`: `Q-live-005 ok`, `ok (0.9.5)`
+
+**Requirements:**
+- **Met:** FR-002, FR-003, FR-004 (only while Herdr is live; see L5), FR-005, FR-006, FR-007, FR-008 (see L1–L3), FR-010, FR-011, FR-013 and FR-014, and SC-001, SC-002, SC-004 and SC-005.
+- **Not met:**
+  - FR-001 when the dashboard is scrolled (B3).
+  - FR-009 and SC-003 when Herdr creates the worktree but the reply fails, or when a start stops before registration (B1).
+  - FR-012 for `workspace.close` (B2).
+- **SC-006:** met on `dda9b53`. The maintainer's repeat on `60518fa` is pending.
+
+Checks that held up:
+- the allow-list split, and the token requirement in `act`
+- `main_guard` in every case
+- no `force`, fetch, push, merge or branch deletion
+- name cleaning, validation and the collision recheck
+- the close refusals, from the fresh snapshot and `git status`
+- the concurrency lock
+- the `agent_pane_busy` retry: a definite refusal, consistent with constitution III, while timeouts leave the loop
+- sanitization of Herdr and Git text in rows, messages and the log
+
+**Blockers**
+- **B1: A start whose `worktree.create` reply fails after Herdr made the worktree cannot be found or finished, and rerunning `n` makes a second feature (FR-009, SC-003, edge case "Interrupted start").**
+  - The `register` step runs only after a successful reply. A reply timeout, a lost connection, or Neovim closing before registration leaves the worktree and workspace unregistered. The feature then has no row anywhere, although the message says "Press w on the feature to finish".
+  - `n` with the same short name offers the next number.
+  - Probe P1: the fake runs the real handler, then answers `{code='internal'}`. The output is `007-export-csv: nothing done; FAILED worktree: internal: reply lost. Missing now: label, registered. Press w on the feature to finish.` After `r`, the worktree exists unregistered and there is no row. `n export-csv` then offers `Start 008-export-csv from main?`.
+  - W4 injects a create failure only where nothing was created.
+- **B2: `workspace.close` was never validated against the installed Herdr (FR-012, constitution VII).** Research has no finding for it, and Q-live-005 never calls it. It is the only action on the main-checkout close path.
+- **B3: The worktree folder in the confirmation is not visible when the dashboard is scrolled (FR-001, R6).** Since the finding 2 fix, the title shows only `Start <name> from <base>?`, and the details are rendered at the top of the buffer. With the cursor further down, they are off screen, so the developer approves a folder they never saw. Probe P9 (30-line window, cursor on the 60th feature): `window top line 349; worktree folder visible: false`. The same applies to `w`'s branch and worktree lines.
+
+**Limitations**
+- **L1:** the busy-agent check for `X` runs before the typed-name prompt and is not repeated. In P3, an agent turned `working` while the prompt was open, and `worktree.remove` was still sent.
+- **L2:** `X` deletes git-ignored files in the worktree without listing them. `git worktree remove` without `--force` removes an ignored `.env` with exit 0.
+- **L3:** `X` on a feature with no linked worktree closes any workspace that carries its label, including a hand-labelled main-checkout workspace, perhaps the one running the dashboard (P5). US4 scenario 4 allows this, but FR-010 says the repository parent is never closed. The code does not check for its own `HERDR_PANE_ID`. This is for the maintainer to decide.
+- **L4:** after a partial start, `n` with the same short name starts the next number (P2). The message says to press `w`, but the edge case says "running the same action again finishes the missing steps".
+- **L5:** a reserved feature is listed only while Herdr is live. This is a recorded deviation that keeps 001 FR-008.
+- **L6:** the quickstart's four expected limitations hold as written.
+
+**Notes**
+- **N1:** the action token is cooperative: any code can call `begin_action()`. "A code path that is not an action cannot call one" overstates this.
+- **N2:** the `agent_pane_busy` budget counts only the 0.3 s waits, not the request time. It can run past 15 s, and past the 2-minute lock.
+- **N3:** after a create reply failure where Herdr did create the worktree, the outcome is `failed` and the message says "nothing done". A double period appears: "…to finish.. Next step copied".
+- **N4:** the contract gives `herdr.act(method, params, cb)`, but the code uses `act(method, params, token, cb)`. The contract also says `workspace.close` is for the main checkout only, but the code uses it for features with no worktree too.
+- **N5:** Q-live-005 does not exercise a successful `agent.start` or `agent_pane_busy`.
+- **N6:** `project_agents` keys must be canonical paths. A `~/…` key never matches, and nothing says so.
+- **N7:** folder paths in the confirmation details and in `open_plan` are not sanitized. A newline in a path would break `nvim_buf_set_lines` (the 004 B2 class).
+- **N8:** "Runs after the fixes" does not name the tested commit (constitution VI).
+
+**Verdict:** changes needed. B1, B2 and B3 are small and local. The integration boundary, step runner, refusals, isolation, sanitization and the offline and live runs held up.
+
+### Fixes after Review 1
+
+Decisions by the maintainer (2026-12-02):
+- **L3:** `X` never closes a workspace that is not a linked worktree's. On a feature in the main checkout, or with no worktree, it only removes the feature's label. US4 scenario 4 was changed to match.
+- **L5:** accepted as a limitation: a reserved feature is listed only while Herdr is live.
+
+| Finding | Fix | Check |
+| --- | --- | --- |
+| B1, L4 | After a failed start or open, the re-read registers the worktree if it exists at the confirmed folder, and the message says "the worktree exists although Herdr's reply failed". `n` with the short name of an existing feature offers "Open <name>", which finishes it through `w`'s flow, before "Start <next> as a new feature". | W12 (the fake runs `worktree.create`, then answers an error; registered; `n export-csv` finishes 007, and no 008 is made) |
+| B2 | `workspace.close` is no longer used and was taken off the allow-list (L3). The label removal it was replaced with (`workspace.report_metadata` with a `null` token) is now checked live: Q-live-005 step 2b clears the label and sets it again. | `tests/herdr_live.sh`, W7 |
+| B3 | While a confirmation is open, the dashboard scrolls to its top line, where the details are, and puts the view and cursor back afterwards. | W12 (12-line screen, scrolled to the end: top line 1 while the prompt is open, then restored) |
+| L1 | `X` re-reads the snapshot and `git status` after the name is typed, and refuses with "(changed while the prompt was open)". | W12 |
+| L2 | `X` lists git-ignored items (except SpecForge's own `.specify/feature.json`) in the confirmation: "Also deleted: N git-ignored items: …". | W12 |
+| L3 | See the decision above. | W7 (`Remove label, type: 004-d`; only `workspace.report_metadata` with `null`; workspace still open) |
+| N1, N4 | The contract gives the real signature, `act(method, params, token, cb)`, and says the token guards against mistakes only. | — |
+| N2 | The `agent_pane_busy` budget is measured with `vim.uv.now()`, requests included. | W6, W11 |
+| N3 | Wording for a reply failure where the worktree exists (see B1). The double period is gone. | W12 |
+| N6 | `project_agents` keys are compared as canonical paths, so `~/…` and symlinked keys match. | — |
+| N7 | Confirmation detail lines are stripped of escapes and control characters, keeping their alignment, and capped at 300 characters. | W1, W5, W6 (details checked through the same path) |
+| N8 | The runs below name their commit. | — |
+| N5 | Not changed: a successful live `agent.start` needs a real agent program. `agent_pane_busy` is known from dogfooding. | — |
+
+Runs after the fixes, on the working tree that became the commit recorded below: `tests/offline.sh` 29 + 46 + 18 + 14 passed. `tests/workspaces.lua` 14/14 in each of 5 more runs, with no `sfw-` folder left. `tests/herdr_live.sh` `Q-live-005 ok`, `ok (0.9.5)`.
+
+**Tested commit:** *(recorded after the commit)*
 
 ## Independent Review 2
 

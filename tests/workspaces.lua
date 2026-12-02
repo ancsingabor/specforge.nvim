@@ -68,6 +68,9 @@ local function next_answer(kind, opts, items)
   UI.prompts[#UI.prompts + 1] = { kind = kind, prompt = shown, title = opts.prompt, default = opts.default,
     items = items }
   local a = table.remove(UI.queue, 1)
+  if type(a) == 'function' then
+    a = a() -- answer computed while the prompt is open
+  end
   if a == nil then
     UI.unexpected = (UI.unexpected or '') .. kind .. ': ' .. tostring(opts.prompt) .. '\n'
     return nil
@@ -591,7 +594,8 @@ test('W7: X refuses changes and busy agents, removes a clean worktree, keeps the
   check(branches(R):find(name, 1, true), 'branch kept')
   check(not registry.has(W), 'registry record removed')
   check(uv.fs_stat(R), 'main checkout untouched')
-  -- The main checkout's own labelled workspace: only workspace.close.
+  -- The main checkout's own labelled workspace: never closed, only the
+  -- label is removed (Review 1 L3, maintainer decision).
   local main_ws = { workspace_id = 'w77', label = 'repo', tokens = { specforge_feature = '004-d' },
     worktree = { checkout_path = R, repo_root = R, is_linked_worktree = false, repo_key = R, repo_name = 'repo' } }
   table.insert(F.snapshot.workspaces, main_ws)
@@ -599,8 +603,12 @@ test('W7: X refuses changes and busy agents, removes a clean worktree, keeps the
   m = mark()
   answer('004-d')
   out = key('close_workspace', frow(R, '004-d'))
-  eq(out.result, 'ok', 'main checkout workspace closed\n' .. text())
-  eq(actions_since(m), { 'workspace.close' }, 'only workspace.close')
+  eq(out.result, 'ok', 'label removed\n' .. text())
+  eq(last_prompt('input').title, 'Remove label, type: 004-d ', 'label prompt')
+  eq(actions_since(m), { 'workspace.report_metadata' }, 'only the label is changed')
+  eq(action_params(m, 'workspace.report_metadata').tokens.specforge_feature, vim.NIL, 'null clears the token')
+  check(F.find_ws('w77'), 'main checkout workspace still open')
+  check(has('Removed the label 004-d from its workspace; the workspace stays open.'), text())
   check(uv.fs_stat(R .. '/specs/004-d/spec.md'), 'main checkout files untouched')
   guard()
   collect()
@@ -637,6 +645,70 @@ test('W11: a shell that never gets ready; next step copied anyway; x asks first'
   check(registry.has(R), 'still registered')
   check(last_prompt('select').title:find('Remove project ' .. vim.fs.basename(R), 1, true), 'x asks')
   vim.g.specforge = { worktree_dir = T.TMP .. '/wt' }
+  guard()
+  collect()
+end)
+
+---------------------------------------------------------------------------
+-- Review 1 (W12)
+---------------------------------------------------------------------------
+
+test('W12: lost create reply recovered; n offers to finish; X rechecks after the prompt and lists ignored files; details scrolled into view', function()
+  local R, guard = setup()
+  local name, W = '007-export-csv', folder_of(R, '007-export-csv')
+  -- B1: Herdr makes the worktree, but its reply is an error.
+  F.lose_reply_next['worktree.create'] = true
+  local out = start(R, 'export-csv')
+  eq(out.result, 'failed', 'reply failed')
+  check(registry.has(W), 'confirmed folder registered anyway (B1)')
+  check(has("the worktree exists although Herdr's reply failed"), 'wording (N3)\n' .. text())
+  check(not has('..'), 'no double period\n' .. text())
+  -- B1/L4: n with the same short name offers to finish 007, not to start 008.
+  answer('export-csv', 'Open ' .. name, 'Open')
+  out = key('new_feature', 'p:' .. R)
+  eq(out.result, 'ok', 'finished through w\n' .. text())
+  local ws = ws_of(W)
+  eq(ws.tokens.specforge_feature, name, 'label added by the finishing open')
+  check(not branches(R):find('008-export-csv', 1, true), 'no second feature')
+  eq(count_ws(W), 1, 'one workspace')
+  -- L2: an ignored file is listed; L1: an agent that starts working while
+  -- the prompt is open stops the close.
+  local f = assert(io.open(R .. '/.git/info/exclude', 'a'))
+  f:write('.env\n')
+  f:close()
+  write(W .. '/.env', 'SECRET=1\n')
+  answer(function()
+    table.insert(F.snapshot.panes, pane(ws.workspace_id .. ':p9', ws.workspace_id,
+      { agent = 'claude', status = 'working', cwd = W }))
+    return name
+  end)
+  local m = mark()
+  out = key('close_workspace', frow(W, name))
+  eq(out.result, 'refused', 'rechecked after the prompt (L1)')
+  check(has('is working (changed while the prompt was open)'), text())
+  check(last_prompt('input').prompt:find('Also deleted: 1 git-ignored item: .env', 1, true),
+    'ignored file listed (L2)\n' .. last_prompt('input').prompt)
+  eq(actions_since(m), {}, 'nothing removed')
+  table.remove(F.snapshot.panes)
+  -- B3: with the dashboard scrolled down, the details are scrolled into
+  -- view while the prompt is open, and the view is restored afterwards.
+  vim.o.lines = 12
+  local win = vim.fn.bufwinid(S.buf)
+  check(vim.api.nvim_buf_line_count(S.buf) > vim.api.nvim_win_get_height(win) + 3, 'dashboard longer than its window')
+  goto_row(frow(W, name))
+  vim.api.nvim_win_call(win, function()
+    vim.fn.winrestview({ topline = vim.api.nvim_buf_line_count(S.buf) - 3 })
+  end)
+  local before = vim.fn.line('w0', win)
+  local top_at_prompt
+  answer(function()
+    top_at_prompt = vim.fn.line('w0', win)
+    return ESC
+  end)
+  key('close_workspace', frow(W, name))
+  eq(top_at_prompt, 1, 'details at the top are visible while the prompt is open (B3)')
+  eq(vim.fn.line('w0', win), before, 'view restored')
+  vim.o.lines = 24
   guard()
   collect()
 end)

@@ -450,7 +450,16 @@ end
 --- nil and a reason when one is set but invalid.
 function M.agent_config(main_checkout)
   local g = type(vim.g.specforge) == 'table' and vim.g.specforge or {}
-  local per = type(g.project_agents) == 'table' and g.project_agents[main_checkout] or nil
+  local per
+  if type(g.project_agents) == 'table' then
+    -- Keys may be written as ~/… or through a symlink (Review 1 N6).
+    for k, v in pairs(g.project_agents) do
+      if type(k) == 'string' and M.canonical(vim.fs.normalize(k)) == M.canonical(main_checkout) then
+        per = v
+        break
+      end
+    end
+  end
   local a = per or g.agent
   if a == nil then
     return nil
@@ -588,7 +597,7 @@ end
 local STEP_TEXT = {
   worktree = 'worktree', branch = 'branch', workspace = 'workspace', register = 'registered',
   label = 'label', ['feature.json'] = 'Spec Kit current feature', agent = 'agent', focus = 'focus',
-  tab = 'tab', remove = 'worktree removed', unregister = 'unregistered', close = 'workspace closed',
+  tab = 'tab', remove = 'worktree removed', unregister = 'unregistered', unlabel = 'label removed',
 }
 
 --- Friendly error text for a Herdr error (contract: Errors).
@@ -643,6 +652,17 @@ local function run_co(plan)
       herdr.fresh_snapshot(k)
     end)
     status = M.status(repo, plan.feature, snap, registry_paths())
+    -- Review 1 B1: Herdr may have made the worktree although its reply was
+    -- lost. The folder the developer confirmed is registered anyway, so the
+    -- feature has a row and w can finish it.
+    local want = plan.folder and M.canonical(plan.folder)
+    if failed and want and status.worktree and M.canonical(status.worktree) == want and not status.registered
+      and not status.main then
+      local rok, rerr = registry.add(want)
+      done[#done + 1] = { step = 'register', ok = rok and true or false, error = rerr,
+        recovered = true }
+      status = M.status(repo, plan.feature, snap, registry_paths())
+    end
   end
   M.log({ action = plan.action, project = plan.project, feature = plan.feature, steps = done, result = result,
     authorized_by = plan.authorized_by })
@@ -676,14 +696,19 @@ function M.describe(out)
       fail = 'FAILED ' .. (STEP_TEXT[s.step] or s.step) .. ': ' .. herdr._one_line(s.error or '?')
     end
   end
+  local st = out.status
+  if fail and out.steps[1] and out.steps[1].step == 'worktree' and not out.steps[1].ok and st and st.worktree then
+    -- Review 1 N3: the reply failed, but Herdr made the worktree.
+    notes[#notes + 1] = 'the worktree exists although Herdr\'s reply failed'
+  end
   local text = name .. ': ' .. (#okp > 0 and ('done ' .. table.concat(okp, ', ')) or 'nothing done')
   if #notes > 0 then
     text = text .. '; ' .. table.concat(notes, '; ')
   end
   if fail then
     text = text .. '; ' .. fail
-    if out.status and #out.status.missing > 0 then
-      text = text .. '. Missing now: ' .. table.concat(out.status.missing, ', ') .. '. Press w on the feature to finish.'
+    if st and #st.missing > 0 then
+      text = text .. '. Missing now: ' .. table.concat(st.missing, ', ') .. '. Press w on the feature to finish'
     end
   end
   return text
@@ -816,12 +841,12 @@ local function step_agent(name, cfg)
       local err = act(ctx.token, 'agent.start', params)
       -- Only a definite refusal is retried: agent_pane_busy means nothing
       -- was started. A timeout is never retried (constitution III).
-      local waited = 0
-      while err and err.code == 'agent_pane_busy' and waited < M.AGENT_READY_MS do
+      -- The budget is measured in real time, requests included (Review 1 N2).
+      local t0 = vim.uv.now()
+      while err and err.code == 'agent_pane_busy' and vim.uv.now() - t0 < M.AGENT_READY_MS do
         await(function(k)
           vim.defer_fn(k, M.AGENT_RETRY_MS)
         end)
-        waited = waited + M.AGENT_RETRY_MS
         err = act(ctx.token, 'agent.start', params)
       end
       if err and err.code == 'agent_pane_busy' then
@@ -860,9 +885,18 @@ function M.prepare_start(checkout, short, cb)
       return { error = 'not a valid feature name: ' .. agents.sanitize(name) }
     end
     local agent, agent_error = M.agent_config(repo.main_checkout)
+    -- Review 1 B1/L4: a feature with the same short name may already exist,
+    -- for example after an interrupted start. n then offers to finish it.
+    local existing, best = nil, -1
+    for b in pairs(repo.branch_set or {}) do
+      local num, rest = b:match('^(%d%d%d+)%-(.+)$')
+      if rest == short and M.valid_name(b) and tonumber(num) > best then
+        existing, best = b, tonumber(num)
+      end
+    end
     return {
       repo = repo, name = name, folder = M.default_folder(repo, name), base = repo.base_default,
-      agent = agent, agent_error = agent_error,
+      agent = agent, agent_error = agent_error, existing = existing,
       problem = M.name_in_use(repo, name, checkouts) or select(2, M.folder_ok(M.default_folder(repo, name), checkouts)),
     }
   end, cb)
@@ -907,7 +941,8 @@ function M.start(checkout, opts, cb)
       steps[#steps + 1] = step_agent(name, opts.agent)
     end
     steps[#steps + 1] = step_focus()
-    return run_co({ action = 'start', project = project, feature = name, checkout = project, steps = steps })
+    return run_co({ action = 'start', project = project, feature = name, checkout = project, steps = steps,
+      folder = folder })
   end, finish_with(cb))
 end
 
@@ -988,6 +1023,7 @@ function M.open(checkout, name, opts, cb)
           end
         end
         steps[#steps + 1] = step_create(repo, name, folder, base)
+        seed.create_folder = folder
       elseif not st.workspace then
         steps[#steps + 1] = {
           step = 'workspace',
@@ -1034,7 +1070,7 @@ function M.open(checkout, name, opts, cb)
     end
     return run_co({
       action = 'open', project = project, feature = name, checkout = project, steps = steps,
-      authorized_by = only_focus and 'developer: focus only' or nil,
+      authorized_by = only_focus and 'developer: focus only' or nil, folder = seed.create_folder,
     })
   end, finish_with(cb))
 end
@@ -1107,10 +1143,12 @@ function M.close(checkout, name, confirm, cb)
       return refuse('close', project, name, 'Herdr snapshot: ' .. tostring(serr))
     end
     local st = M.status(repo, name, snap, checkouts)
-    -- 1. Main checkout, or no linked worktree: only a labelled workspace.
+    -- 1. Main checkout, or no linked worktree: SpecForge never closes that
+    -- workspace (FR-010; it may be the repository parent or the one that
+    -- runs the dashboard). It only removes the feature's label.
     local ws = st.workspace
-    local main_only = not st.worktree or st.main
-    if main_only then
+    local label_only = not st.worktree or st.main
+    if label_only then
       ws = nil
       for _, w in ipairs(snap.workspaces or {}) do
         if token_of(w.tokens) == name then
@@ -1125,19 +1163,23 @@ function M.close(checkout, name, confirm, cb)
     elseif not ws then
       return refuse('close', project, name, 'Open this feature in a workspace once (w), then close it')
     end
-    -- 2. No working or blocked agent in that workspace (fresh snapshot).
-    for _, p in ipairs(snap.panes or {}) do
-      if p.workspace_id == ws.workspace_id and type(p.agent) == 'string' and BUSY[p.agent_status] then
-        local who = agents.sanitize(p.display_agent or p.agent)
-        return refuse('close', project, name,
-          string.format('agent %s (pane %s) is %s', who, agents.sanitize(p.pane_id), p.agent_status))
+    local ws_id = ws.workspace_id
+
+    -- 2 and 3: no working or blocked agent, no changed files. Checked
+    -- before the prompt and again after it (Review 1 L1).
+    local function blocker(s)
+      for _, p in ipairs(s.panes or {}) do
+        if p.workspace_id == ws_id and type(p.agent) == 'string' and BUSY[p.agent_status] then
+          local who = agents.sanitize(p.display_agent or p.agent)
+          return string.format('agent %s (pane %s) is %s', who, agents.sanitize(p.pane_id), p.agent_status)
+        end
       end
-    end
-    -- 3. No changes in the worktree.
-    if not main_only then
+      if label_only then
+        return nil
+      end
       local code, out = git(st.worktree, 'status', '--porcelain=v1', '-uall')
       if code ~= 0 then
-        return refuse('close', project, name, 'git status failed in ' .. st.worktree)
+        return 'git status failed in ' .. st.worktree
       end
       if out ~= '' then
         local paths = {}
@@ -1145,23 +1187,52 @@ function M.close(checkout, name, confirm, cb)
           paths[#paths + 1] = agents.sanitize(l:sub(4))
         end
         local shown = vim.list_slice(paths, 1, 10)
-        return refuse('close', project, name, string.format('the worktree has %d changed file%s: %s%s', #paths,
-          #paths == 1 and '' or 's', table.concat(shown, ', '), #paths > 10 and ', …' or ''))
+        return string.format('the worktree has %d changed file%s: %s%s', #paths,
+          #paths == 1 and '' or 's', table.concat(shown, ', '), #paths > 10 and ', …' or '')
+      end
+    end
+    local why = blocker(snap)
+    if why then
+      return refuse('close', project, name, why)
+    end
+    -- Git-ignored files are deleted with the worktree; they are listed in
+    -- the confirmation (Review 1 L2). feature.json is SpecForge's own.
+    local ignored = {}
+    if not label_only then
+      local code, out = git(st.worktree, 'status', '--porcelain=v1', '--ignored')
+      if code == 0 then
+        for l in out:gmatch('[^\n]+') do
+          local path = l:sub(4)
+          if l:sub(1, 2) == '!!' and path ~= '.specify/feature.json' then
+            ignored[#ignored + 1] = agents.sanitize(path)
+          end
+        end
       end
     end
     -- 4. The developer types the feature name.
     local typed = await(function(k)
-      confirm(name, k, main_only)
+      confirm(name, k, label_only, ignored)
     end)
     if typed ~= name then
       return refuse('close', project, name, typed == nil and 'cancelled' or 'typed name did not match', 'cancelled')
     end
+    local snap2, serr2 = await(function(k)
+      herdr.fresh_snapshot(k)
+    end)
+    if not snap2 then
+      return refuse('close', project, name, 'Herdr snapshot: ' .. tostring(serr2))
+    end
+    why = blocker(snap2)
+    if why then
+      return refuse('close', project, name, why .. ' (changed while the prompt was open)')
+    end
     local steps
-    if main_only then
+    if label_only then
       steps = { {
-        step = 'close',
+        step = 'unlabel',
         run = function(ctx)
-          local err = act(ctx.token, 'workspace.close', { workspace_id = ws.workspace_id })
+          local err = act(ctx.token, 'workspace.report_metadata',
+            { workspace_id = ws_id, source = M.SOURCE, tokens = { [M.TOKEN] = vim.NIL } })
           if err then
             return false, error_text(err)
           end
@@ -1173,7 +1244,7 @@ function M.close(checkout, name, confirm, cb)
         {
           step = 'remove',
           run = function(ctx)
-            local err = act(ctx.token, 'worktree.remove', { workspace_id = ws.workspace_id })
+            local err = act(ctx.token, 'worktree.remove', { workspace_id = ws_id })
             if err then
               return false, error_text(err)
             end
@@ -1193,7 +1264,7 @@ function M.close(checkout, name, confirm, cb)
       }
     end
     local out = run_co({ action = 'close', project = project, feature = name, checkout = project, steps = steps })
-    out.worktree, out.main_only = st.worktree, main_only
+    out.worktree, out.main_only = st.worktree, label_only
     return out
   end, finish_with(cb))
 end

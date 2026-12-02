@@ -1094,11 +1094,35 @@ end
 --- with what matters, and the full details are shown at the top of the
 --- dashboard while it is open (FR-001).
 local function with_details(lines, ask)
-  S.pending = lines
+  -- Herdr and Git text in the details is made one-line and safe, keeping
+  -- the column alignment (Review 1 N7).
+  local safe = {}
+  for i, l in ipairs(lines) do
+    l = tostring(l):gsub('\27%[[0-?]*[ -/]*[@-~]', ''):gsub('\27.?', ''):gsub('[\n\r\t]', ' ')
+      :gsub('[%z\1-\31\127]', '')
+    safe[i] = vim.fn.strchars(l) > 300 and (vim.fn.strcharpart(l, 0, 299) .. '…') or l
+  end
+  S.pending = safe
   render()
-  ask(function(...)
+  -- The details are at the top of the buffer: show them even when the
+  -- dashboard was scrolled down, then put the cursor back (Review 1 B3).
+  local win = vim.fn.bufwinid(S.buf or -1)
+  local view
+  if win ~= -1 then
+    view = vim.api.nvim_win_call(win, vim.fn.winsaveview)
+    vim.api.nvim_win_call(win, function()
+      -- The cursor must move too, or Neovim scrolls back to it.
+      vim.fn.winrestview({ topline = 1, lnum = 1, col = 0 })
+    end)
+  end
+  ask(function()
     S.pending = nil
     render()
+    if view and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == S.buf then
+      vim.api.nvim_win_call(win, function()
+        vim.fn.winrestview(view)
+      end)
+    end
   end)
 end
 
@@ -1199,6 +1223,8 @@ local function ask_short(k, prompt, default)
   end)
 end
 
+local open_feature -- defined after M.open_workspace; used by n and w
+
 local function confirm_start(path, prep, on_done)
   local repo = prep.repo
   local base = agents.sanitize(prep.base or '?')
@@ -1293,6 +1319,33 @@ function M.new_feature(on_done)
         S.agent_warned[prep.agent_error] = true
         message('Agent configuration ignored: ' .. prep.agent_error)
       end
+      if prep.existing then
+        -- Review 1 B1/L4: finish the feature that already has this short
+        -- name (for example after an interrupted start) instead of
+        -- silently starting the next number.
+        local ex = prep.existing
+        local lines = {
+          string.format('A feature named %s already exists in %s.', ex, project_name(prep.repo, path)),
+          string.format('  Open %s: finish what is missing (worktree, workspace, label) or focus it.', ex),
+          string.format('  Start %s: a new, separate feature from %s.', prep.name, prep.base or '?'),
+        }
+        local open_item, new_item = 'Open ' .. ex, 'Start ' .. prep.name .. ' as a new feature'
+        return confirm_select(lines, string.format('%s exists. Open it?', ex),
+          { open_item, new_item, 'Cancel' }, function(choice)
+            if choice == open_item then
+              return open_feature(path, ex, on_done)
+            end
+            if choice == new_item and not prep.problem then
+              return confirm_start(path, prep, on_done)
+            end
+            local why = choice == new_item and prep.problem or 'cancelled at the confirmation'
+            local out = workspaces.refuse('start', prep.repo.main_checkout, prep.name, why,
+              choice == new_item and 'refused' or 'cancelled')
+            say(choice == new_item and ('Cannot start ' .. prep.name .. ': ' .. agents.sanitize(why))
+              or 'New feature cancelled; nothing was created.')
+            return done_with(on_done, out)
+          end)
+      end
       if prep.problem then
         local out = workspaces.refuse('start', prep.repo.main_checkout, prep.name, prep.problem)
         say('Cannot start ' .. prep.name .. ': ' .. agents.sanitize(prep.problem))
@@ -1328,7 +1381,12 @@ function M.open_workspace(on_done)
   if not gate(row.path) then
     return done_with(on_done)
   end
-  local path, fid = row.path, row.fid
+  open_feature(row.path, row.fid, on_done)
+end
+
+--- Open `fid` of the project at `path` in its workspace, confirming what
+--- would be created (FR-006). Used by w, and by n for an unfinished feature.
+function open_feature(path, fid, on_done)
   workspaces.inspect(path, fid, vim.list_slice(S.order), function(info)
     if info.error then
       say('Cannot open ' .. fid .. ': ' .. agents.sanitize(info.error))
@@ -1425,13 +1483,22 @@ function M.close_workspace(on_done)
     return done_with(on_done)
   end
   local fid = row.fid
-  local function confirm(name, k, main_only)
-    local lines = main_only
-      and { 'Close the workspace of ' .. name .. '? Nothing is removed.', '  Type the feature name to confirm: ' .. name }
-      or { 'Close ' .. name .. '? Its workspace is closed and its worktree removed; the branch is kept.',
+  local function confirm(name, k, label_only, ignored)
+    local lines
+    if label_only then
+      lines = { 'Remove the label ' .. name .. ' from its workspace? The workspace stays open; nothing is removed.',
         '  Type the feature name to confirm: ' .. name }
+    else
+      lines = { 'Close ' .. name .. '? Its workspace is closed and its worktree removed; the branch is kept.' }
+      if ignored and #ignored > 0 then
+        local shown = vim.list_slice(ignored, 1, 10)
+        lines[#lines + 1] = string.format('  Also deleted: %d git-ignored item%s: %s%s', #ignored,
+          #ignored == 1 and '' or 's', table.concat(shown, ', '), #ignored > 10 and ', …' or '')
+      end
+      lines[#lines + 1] = '  Type the feature name to confirm: ' .. name
+    end
     -- The name to type is at the end, so a prompt cut from the left keeps it.
-    confirm_input(lines, (main_only and 'Close workspace, type: ' or 'Remove worktree, type: ') .. name .. ' ', k)
+    confirm_input(lines, (label_only and 'Remove label, type: ' or 'Remove worktree, type: ') .. name .. ' ', k)
   end
   acting(function(k)
     workspaces.close(row.path, fid, confirm, k)
@@ -1439,7 +1506,7 @@ function M.close_workspace(on_done)
     if out.result == 'ok' then
       local text = out.worktree and not out.main_only
         and ('Closed ' .. fid .. ': workspace closed, worktree removed, branch kept.')
-        or ('Closed the workspace of ' .. fid .. '.')
+        or ('Removed the label ' .. fid .. ' from its workspace; the workspace stays open.')
       return after_action(out, nil, text, on_done)
     end
     after_action(out, nil, nil, on_done)

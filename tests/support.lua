@@ -143,7 +143,12 @@ local function fake_herdr(opts)
       end
     elseif fs.actions[m] then
       local code = fs.fail_next[m]
-      if code then
+      if fs.lose_reply_next[m] then
+        -- The action happens, but its reply is an error (Review 1 B1).
+        fs.lose_reply_next[m] = nil
+        fs.actions[m](req.params or {})
+        send(client, { id = req.id, error = { code = 'internal', message = 'reply lost' } })
+      elseif code then
         fs.fail_next[m] = nil
         send(client, { id = req.id, error = { code = code, message = 'injected failure\nsecond line' } })
       else
@@ -267,6 +272,7 @@ local function fake_herdr(opts)
   ---------------------------------------------------------------------------
 
   fs.fail_next = {}
+  fs.lose_reply_next = {} -- method -> true: run the action, then answer an error
   fs.unsupported_kinds = opts.unsupported_kinds or {}
   fs.busy_starts = 0 -- agent.start answers agent_pane_busy this many times (shell still loading)
 

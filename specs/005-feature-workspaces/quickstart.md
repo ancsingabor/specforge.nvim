@@ -55,7 +55,7 @@ The 004 fake server is extended to handle the action methods of the [contract](c
 - **W7:** `X` with an untracked file, then with a `blocked` agent in the workspace, then clean and idle (typing the name), then `X` on the main checkout's own labelled workspace.
   - **Expect:** refused, with the file listed. Refused, with the agent named.
   - The clean case sends one `worktree.remove` without `force`: the worktree is gone, the branch is kept and the registry record is removed.
-  - The main checkout gets only `workspace.close`, and its folder is untouched.
+  - On the main checkout only the label is removed (`workspace.report_metadata` with a `null` token). The workspace stays open, and its folder is untouched.
   - **Covers:** FR-008, SC-005.
 - **W8:** names typed or found that are unsafe: `../x`, a 300-character name, control characters, and a branch name containing ESC.
   - **Expect:** they are cleaned or rejected before any request is sent. Shown names are sanitized.

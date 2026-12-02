@@ -269,6 +269,24 @@ wait(function()
   end)
 end, 3000, 'specforge_feature on the workspace')
 
+-- 2b. A null token clears the label (X on a main-checkout feature), and
+-- setting it again works. Review 1 B2: X never closes such a workspace.
+merr = act('workspace.report_metadata', { workspace_id = ws_id, source = 'specforge',
+  tokens = { specforge_feature = vim.NIL } })
+if merr then
+  die('workspace.report_metadata (clear): ' .. merr.code)
+end
+wait(function()
+  return find_ws(function(w)
+    return w.workspace_id == ws_id and (type(w.tokens) ~= 'table' or w.tokens.specforge_feature == nil)
+  end)
+end, 3000, 'specforge_feature cleared by a null token')
+merr = act('workspace.report_metadata', { workspace_id = ws_id, source = 'specforge',
+  tokens = { specforge_feature = '007-live' } })
+if merr then
+  die('workspace.report_metadata (set again): ' .. merr.code)
+end
+
 -- 3. worktree.open on the same path returns the same workspace
 local oerr, opened = act('worktree.open', { cwd = repo5, path = wt, label = '007-live', focus = false })
 if oerr then

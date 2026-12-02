@@ -15,7 +15,7 @@ M.ALLOWED = { ping = true, ['session.snapshot'] = true, ['events.subscribe'] = t
 -- Feature 005: methods that change Herdr. Only act() sends them.
 M.ACTIONS = {
   ['worktree.create'] = true, ['worktree.open'] = true, ['worktree.remove'] = true,
-  ['workspace.report_metadata'] = true, ['workspace.focus'] = true, ['workspace.close'] = true,
+  ['workspace.report_metadata'] = true, ['workspace.focus'] = true,
   ['tab.create'] = true, ['agent.start'] = true,
 }
 -- Expected result.type per action method (contract table); nil = any result.
