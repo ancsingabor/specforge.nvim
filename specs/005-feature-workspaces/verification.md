@@ -231,7 +231,7 @@ No other regression was found in the changed paths.
 
 Runs: `tests/offline.sh` 29 + 46 + 18 + 14 passed. `tests/workspaces.lua` 14/14 in 3 more runs, with no `sfw-` left. `tests/herdr_live.sh` `Q-live-005 ok`, `ok (0.9.5)`.
 
-**Tested commit:** *(recorded after the commit)*
+**Tested commit:** `1e832e4` (2026-12-02).
 
 ## Maintainer decision
 
