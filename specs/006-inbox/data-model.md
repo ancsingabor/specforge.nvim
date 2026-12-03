@@ -27,7 +27,7 @@ One period in which one agent is blocked. Derived from the snapshot ([research](
 | `adapter` | The name of the adapter used, or `generic` |
 | `parse` | The adapter's result (below), or nil while the first read is pending |
 | `fingerprint` | SHA-256 of the parsed question and choice labels, with whitespace collapsed |
-| `skipped` | Set by `s`. Cleared when the episode or the fingerprint changes. The fingerprint is recomputed from a fresh screen read on each snapshot update, at most once a second per pane. |
+| `skipped` | Set by `s`. Cleared when the episode or the fingerprint changes. The fingerprint is recomputed from a fresh screen read on every tick of a 1-second timer, which runs while the dashboard is open and items exist. |
 | `pending` | `nil`, `sending` or `watching`, with an `entry_id` (R8) |
 | `notice` | Last message for the developer, for example "the question changed — not sent" or "the answer may not have been taken" |
 

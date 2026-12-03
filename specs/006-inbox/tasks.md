@@ -97,7 +97,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
     - Drop items whose key is gone.
     - Clear `skipped` when an item's key or fingerprint changes.
   - **Item fields:** `project`, `feature` (the 004 placement, or "feature unknown") and `agent_name`.
-  - **Re-reading:** on every `update`, re-read the `visible` screen of each blocked item, at most once a second per pane, and recompute `parse` and `fingerprint`. A follow-up question that keeps the agent blocked (same `seq`) then refreshes the item and clears `skipped`, as FR-008 requires.
+  - **Re-reading:** run a 1-second `vim.uv` timer while the dashboard is open and at least one item exists. Stop it when there are no items or the dashboard closes. On each tick, re-read the `visible` screen of each blocked item and recompute `parse` and `fingerprint`. Herdr sends no event when only the screen changes, so the timer, not `update`, drives this. A follow-up question that keeps the agent blocked (same `seq`) then refreshes the item and clears `skipped` within 2 s, as FR-008 requires.
   - **Parsing:** a new episode starts one `herdr.read_pane(pane_id, 'visible')`, then `safe_read` with the item's adapter, then stores `parse` and `fingerprint`. A read error gives `parse = {understood=false}` with the notice "question could not be read". For `generic`, the question shown is `blocked_label` when set.
   - **`items()`:** not-skipped first, then skipped; within each, the oldest `first_seen` first, then the pane ID.
   - **`on_change(fn)`:** a callback for redraws.
@@ -176,7 +176,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
 **Independent test:** I7.
 
 - [ ] T019 [US3] In the inbox view, map `s` to toggle `skipped` on the selected item, re-sort and redraw. It sends nothing to the agent and writes nothing to the audit trail. Map `f` to Feature 004's `pane.focus` for the item's pane, the same code path as the dashboard's `f`, which changes only Herdr's focus.
-- [ ] T020 [US3] In `tests/inbox.lua`, add **I7**: `s` on the first of two items moves it last, marked `~` in the dashboard section. A new question on that agent shows unskipped, both with `seq` bumped and with a follow-up question on screen while `seq` stays the same. `f` on the second sends only `pane.focus`, and `server.inputs` stays empty.
+- [ ] T020 [US3] In `tests/inbox.lua`, add **I7**: `s` on the first of two items moves it last, marked `~` in the dashboard section. A new question on that agent shows unskipped, both with `seq` bumped and with a follow-up question on screen while `seq` stays the same. For the second case, change the screen only with `set_screen` and send no Herdr event, and check that the item refreshes within 2 s. `f` on the second sends only `pane.focus`, and `server.inputs` stays empty.
 
 ## Phase 6 — User Story 4: See what was decided (P2)
 

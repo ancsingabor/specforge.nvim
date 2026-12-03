@@ -60,13 +60,14 @@ There are no violations, so Complexity Tracking is omitted.
   - Adapter selection and safe calls.
   - The fingerprint, the fresh checks, the send action and its steps.
   - The delivery watch (R8).
-  - The inbox view buffer and its keys.
+  - The 1-second re-read timer for blocked items, which runs only while the dashboard is open and items exist (R5).
+  - The inbox view buffer and its keys, opened in a split below the dashboard, never in its window ([dashboard contract](contracts/dashboard.md#where-the-views-open)).
 - **`lua/specforge/audit.lua`** (new):
   - The file per project.
   - Append with fsync, modes 0700 and 0600.
   - Sanitizing, masking (R9) and the 500-character cut.
   - Reading and merging records into entries, with filters.
-  - The audit view buffer.
+  - The audit view buffer, opened in a split below the dashboard, as for the inbox view.
 - **`lua/specforge/adapters/generic.lua`, `line.lua`, `claude.lua`** (new): the presets ([adapter contract](contracts/adapter.md)).
 - **`lua/specforge/herdr.lua`:**
   - Add `pane.read` to `ALLOWED` and `pane.send_input` to `ACTIONS` (result `ok`).
@@ -77,6 +78,7 @@ There are no violations, so Complexity Tracking is omitted.
   - The `Inbox (N)` section, and `<CR>` on its lines.
   - The keys `i` and `L`.
   - Passing snapshot changes to `inbox.lua`.
+  - Closing the inbox and audit views, and stopping the re-read timer, in its `BufWipeout` handler.
 - **`tests/support.lua`:** fake server handlers for `pane.read` (scripted screens per pane) and `pane.send_input` (a log per pane, scriptable errors).
 - **`tests/inbox.lua`** (new): I1–I9 and A1.
 - **`tests/fixtures/fake_agent.sh`** (new): the line-reading fake agent for Q-live-006.

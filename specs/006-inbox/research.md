@@ -80,7 +80,7 @@ Date: 2026-12-03. Every Herdr finding below was checked against **Herdr 0.9.5** 
 - **Finding:** Feature 004 already subscribes to `pane.agent_status_changed` for every pane, and re-reads the snapshot 100 ms after any event.
 - **Decision:**
   - Inbox items are derived from the same agent views, filtered to state `blocked`.
-  - A new episode triggers one `pane.read` (`visible`) for its adapter's parse. While an agent stays blocked, the screen is read again on each snapshot update, at most once a second per pane, so that a follow-up question with no state change still refreshes the item and clears a skip (FR-008). It is also read when the developer opens the item, and just before a send.
+  - A new episode triggers one `pane.read` (`visible`) for its adapter's parse. While any agent is blocked and the dashboard is open, a 1-second timer reads each blocked agent's screen again. Herdr sends no event for a screen change, so the timer is what makes sure that a follow-up question with no state change still refreshes the item and clears a skip (FR-008). It is also read when the developer opens the item, and just before a send.
   - No new subscription is needed.
 - **Rationale:** this meets FR-002's 2 s with the existing mechanism (004 SC-002).
 

@@ -35,7 +35,7 @@ The inbox view and the audit view open in a horizontal split **below** the dashb
 The list is at the top. The selected item's details are below it:
 
 ```text
-Inbox — 2 waiting                                    (i: refresh · L: audit · q: close)
+Inbox — 2 waiting                                    (L: audit · q: close)
 > ! claude · specforge / 006-inbox · 4m
   ! codex-1 · feature unknown · 40s
 ────────────────────────────────────────────
