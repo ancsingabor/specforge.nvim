@@ -16,7 +16,7 @@
 | `tests/offline.sh` | probe blocked; 29 + 46 + 18 + 14 + 10 passed, about 2 minutes |
 | `tests/herdr_live.sh` | `herdr_live: Q-live-005 ok`, `herdr_live: Q-live-006 ok`, `herdr_live: ok (0.9.5)`, isolated `HOME` |
 
-**Tested commit:** _recorded after the commit (T031)._
+**Tested commit:** `013812e` (`feat(006): human inbox`), whose tree is the one the runs above were made on.
 
 **Isolation checks:**
 - `tests/inbox.lua` sets its own `HERDR_SOCKET_PATH`, `XDG_STATE_HOME` and an empty `HERDR_PANE_ID` before loading SpecForge. The audit files go under that temporary state folder and are removed with it.
