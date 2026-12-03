@@ -136,12 +136,14 @@ end
 --- views and the updated seen (pane_id -> last view).
 function M.views(snapshot, own_pane_id, seen)
   seen = seen or {}
-  local is_agent, pending = {}, {}
+  local is_agent, pending, seqs = {}, {}, {}
   for _, a in ipairs(snapshot.agents or {}) do
     if type(a) == 'table' and type(a.pane_id) == 'string' then
       is_agent[a.pane_id] = true
       -- Feature 005 (R3): an agent Herdr is still launching shows as starting.
       pending[a.pane_id] = a.launch_pending == true
+      -- Feature 006 (R3): part of the blocked episode's identity.
+      seqs[a.pane_id] = type(a.state_change_seq) == 'number' and a.state_change_seq or 0
     end
   end
   local views, new_seen = {}, {}
@@ -168,13 +170,24 @@ function M.views(snapshot, own_pane_id, seen)
           place = (type(p.foreground_cwd) == 'string' and p.foreground_cwd)
             or (type(p.cwd) == 'string' and p.cwd) or nil,
           pane_token = token_of(p.tokens),
+          -- Feature 006: the blocked episode's identity (data model).
+          terminal_id = type(p.terminal_id) == 'string' and p.terminal_id or nil,
+          kind = M.sanitize(p.agent),
+          session = type(p.agent_session) == 'table' and type(p.agent_session.value) == 'string'
+            and p.agent_session.value or nil,
+          seq = seqs[id] or 0,
+          blocked_label = labels.blocked ~= nil and M.sanitize(labels.blocked) or nil,
         }
+        if v.blocked_label == '' then
+          v.blocked_label = nil
+        end
         views[#views + 1] = v
         new_seen[id] = v
       elseif seen[id] then
         local v = vim.deepcopy(seen[id])
         v.state, v.status_text = 'ended', nil
         v.pane_token = token_of(p.tokens) or v.pane_token
+        v.terminal_id, v.kind, v.session, v.seq, v.blocked_label = nil, nil, nil, nil, nil
         views[#views + 1] = v
         new_seen[id] = v
       end
@@ -273,7 +286,9 @@ end
 
 --- Build the placement of every agent in `snapshot`.
 --- checkouts: ordered canonical paths; observations: path -> Feature 001
---- observation (or nil). cb({by_feature, unknown, outside, total, seen}).
+--- observation (or nil). cb({by_feature, unknown, outside, outside_views,
+--- total, seen}); outside_views are the views outside every checkout
+--- (Feature 006 lists their blocked agents too).
 function M.build(snapshot, checkouts, observations, own_pane_id, seen, cb)
   local views, new_seen = M.views(snapshot, own_pane_id, seen)
   local ws_token = {}
@@ -282,7 +297,7 @@ function M.build(snapshot, checkouts, observations, own_pane_id, seen, cb)
       ws_token[w.workspace_id] = token_of(w.tokens)
     end
   end
-  local result = { by_feature = {}, unknown = {}, outside = 0, total = #views, seen = new_seen }
+  local result = { by_feature = {}, unknown = {}, outside = 0, outside_views = {}, total = #views, seen = new_seen }
   local groups, order = {}, {}
   for _, v in ipairs(views) do
     local c = M.checkout_for(canonical(v.place), checkouts)
@@ -294,6 +309,7 @@ function M.build(snapshot, checkouts, observations, own_pane_id, seen, cb)
       table.insert(groups[c], v)
     else
       result.outside = result.outside + 1
+      result.outside_views[#result.outside_views + 1] = v
     end
   end
   local pending = #order + 1

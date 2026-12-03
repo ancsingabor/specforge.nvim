@@ -1,8 +1,9 @@
 -- Q-live boundary check, run by tests/herdr_live.sh against an isolated
 -- headless Herdr server (HOME and HERDR_SOCKET_PATH point at a temporary
 -- folder). Re-verifies the contract: ping, snapshot shape, cwd, tokens,
--- agent events, events_lost and pane.focus (004), and the action methods of
--- Feature 005 (Q-live-005). Exits nonzero on failure.
+-- agent events, events_lost and pane.focus (004), the action methods of
+-- Feature 005 (Q-live-005), and pane.read and pane.send_input with a
+-- line-reading fake agent (Q-live-006). Exits nonzero on failure.
 local uv = vim.uv
 local script = debug.getinfo(1, 'S').source:sub(2)
 local ROOT = uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(vim.fn.fnamemodify(script, ':p')))))
@@ -343,6 +344,122 @@ if sh({ 'git', '-C', repo5, 'rev-parse', '--verify', '-q', 'refs/heads/007-live'
   die('branch 007-live was deleted')
 end
 io.stdout:write('herdr_live: Q-live-005 ok\n')
+
+-- Q-live-006 (Feature 006): read a blocked agent's question and answer it.
+local function raw_sync(method, params)
+  local done, e, line
+  raw(method, params, function(err, l)
+    done, e, line = true, err, l
+  end)
+  wait(function()
+    return done
+  end, 8000, method)
+  if e then
+    die(method .. ': ' .. tostring(e))
+  end
+  return vim.json.decode(line)
+end
+
+local function error_code(obj)
+  return type(obj.error) == 'table' and obj.error.code or nil
+end
+
+local dir6 = LIVE_TMP .. '/q6'
+vim.fn.mkdir(dir6, 'p')
+dir6 = uv.fs_realpath(dir6)
+sh({ 'herdr', 'workspace', 'create', '--cwd', dir6, '--no-focus' })
+local p6
+wait(function()
+  for _, p in ipairs(snapshot().panes) do
+    local cwd = p.foreground_cwd or p.cwd
+    if cwd and (uv.fs_realpath(cwd) or cwd) == dir6 then
+      p6 = p.pane_id
+      return true
+    end
+  end
+end, 5000, 'a pane in the Q-live-006 workspace')
+local agent_script = ROOT .. '/tests/fixtures/fake_agent.sh'
+local serr = act('pane.send_input', { pane_id = p6, text = agent_script, keys = { 'Enter' } })
+if serr then
+  die('pane.send_input (start the fake agent): ' .. serr.code .. ': ' .. serr.message)
+end
+local function agent6(s)
+  local pane, agent
+  for _, p in ipairs(s.panes) do
+    if p.pane_id == p6 then
+      pane = p
+    end
+  end
+  for _, a in ipairs(s.agents) do
+    if a.pane_id == p6 then
+      agent = a
+    end
+  end
+  return pane, agent
+end
+local seq_blocked
+wait(function()
+  local p, a = agent6(snapshot())
+  if p and p.agent_status == 'blocked' and a then
+    seq_blocked = a.state_change_seq
+    return true
+  end
+end, 10000, 'the fake agent reports blocked')
+local p, _ = agent6(snapshot())
+if type(p.terminal_id) ~= 'string' then
+  die('snapshot pane has no terminal_id')
+end
+if type(seq_blocked) ~= 'number' or seq_blocked ~= math.floor(seq_blocked) then
+  die('snapshot agent has no integer state_change_seq')
+end
+local visible
+wait(function()
+  local done, e, t
+  herdr.read_pane(p6, 'visible', nil, function(err, text)
+    done, e, t = true, err, text
+  end)
+  wait(function()
+    return done
+  end, 5000, 'pane.read')
+  if e then
+    die('pane.read: ' .. e)
+  end
+  visible = t
+  return t:find('Do you want to proceed?', 1, true) ~= nil
+end, 5000, 'the question in pane.read (visible)')
+local prompt = raw_sync('agent.prompt', { target = p6, text = 'hello' })
+if error_code(prompt) ~= 'agent_blocked' then
+  die('agent.prompt on a blocked agent: expected agent_blocked, got ' .. vim.inspect(prompt))
+end
+local keys = raw_sync('pane.send_keys', { pane_id = p6, keys = { 'NoSuchKey' } })
+if error_code(keys) ~= 'invalid_key' then
+  die('pane.send_keys with an unknown key: expected invalid_key, got ' .. vim.inspect(keys))
+end
+local merr6 = act('pane.send_input', { pane_id = 'w99:p99', text = 'y', keys = { 'Enter' } })
+if not merr6 or merr6.code ~= 'pane_not_found' then
+  die('pane.send_input to a missing pane: expected pane_not_found, got ' .. tostring(merr6 and merr6.code))
+end
+local aerr6 = act('pane.send_input', { pane_id = p6, text = 'y', keys = { 'Enter' } })
+if aerr6 then
+  die('pane.send_input (answer): ' .. aerr6.code .. ': ' .. aerr6.message)
+end
+wait(function()
+  local done, t
+  herdr.read_pane(p6, 'visible', nil, function(_, text)
+    done, t = true, text
+  end)
+  wait(function()
+    return done
+  end, 5000, 'pane.read')
+  return t and t:find('GOT:[y]', 1, true) ~= nil
+end, 5000, 'GOT:[y] on the screen')
+-- The agent reports idle; Herdr shows an idle agent whose pane is not
+-- focused as done (completion not yet seen).
+wait(function()
+  local pp, a = agent6(snapshot())
+  return pp and (pp.agent_status == 'idle' or pp.agent_status == 'done') and a and a.state_change_seq > seq_blocked
+end, 5000, 'the agent idle (or done) with a higher state_change_seq')
+io.stdout:write('herdr_live: Q-live-006 ok\n')
 
 io.stdout:write('herdr_live: ok (' .. version .. ')\n')
 os.exit(0)

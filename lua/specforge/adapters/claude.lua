@@ -1,0 +1,142 @@
+-- Claude Code adapter preset (Feature 006, research R4, contracts/
+-- adapter.md). On by default for agent kind "claude"; turn it off with
+-- vim.g.specforge = { inbox = { adapters = { claude = false } } }.
+-- Best-effort (FR-012): it reads a numbered choice menu at the bottom of
+-- the screen (a permission prompt or a multiple-choice question) and the
+-- question above it. Anything else is not understood, and the item falls
+-- back to "open the pane". Pure Lua, no I/O.
+local M = { name = 'claude' }
+
+M.BOTTOM = 12 -- the menu's last option must be within this many lines of the bottom
+M.MAX_QUESTION = 6
+
+local BOX = { '│', '╭', '╮', '╰', '╯', '─', '┃', '━', '┌', '┐', '└', '┘' }
+
+local function strip_box(s)
+  for _, ch in ipairs(BOX) do
+    s = s:gsub(vim.pesc(ch), ' ')
+  end
+  return vim.trim(s)
+end
+
+local function is_border(raw)
+  return raw:find('╭', 1, true) or raw:find('╰', 1, true) or raw:find('───', 1, true) or raw:find('━━━', 1, true)
+end
+
+--- The number and label of an option line ("❯ 1. Yes", "  2. No"), or nil.
+local function option(raw)
+  local s = strip_box(raw)
+  if s:sub(1, #'❯') == '❯' then
+    s = s:sub(#'❯' + 1)
+  elseif s:sub(1, 1) == '>' then
+    s = s:sub(2)
+  end
+  local n, label = s:match('^%s*(%d)%.%s+(.+)$')
+  if n then
+    return n, vim.trim(label)
+  end
+end
+
+local function not_understood()
+  return { understood = false, question = '', choices = {}, free_text = false }
+end
+
+function M.read(screen)
+  local bottom = #screen
+  while bottom > 0 and vim.trim(screen[bottom]) == '' do
+    bottom = bottom - 1
+  end
+  -- The last option line near the bottom.
+  local last
+  for i = bottom, math.max(1, bottom - M.BOTTOM + 1), -1 do
+    if option(screen[i]) then
+      last = i
+      break
+    end
+  end
+  if not last then
+    return not_understood()
+  end
+  -- Walk up through options n, n-1, …, 1 (description lines may sit between).
+  local n = tonumber((option(screen[last])))
+  local found, first = {}, nil
+  local want = n
+  local i = last
+  local gap = 0
+  while i >= 1 and want >= 1 do
+    local num, label = option(screen[i])
+    if num then
+      if tonumber(num) ~= want then
+        return not_understood()
+      end
+      found[want] = { id = num, label = label }
+      first = i
+      want = want - 1
+      gap = 0
+    else
+      gap = gap + 1
+      if gap > 2 or vim.trim(screen[i]) == '' then
+        break
+      end
+    end
+    i = i - 1
+  end
+  if want ~= 0 or not first then
+    return not_understood()
+  end
+  -- The question: non-empty lines above the menu, up to a blank line or a
+  -- box border, at most 6.
+  local q = {}
+  for j = first - 1, 1, -1 do
+    local raw = screen[j]
+    if is_border(raw) then
+      break
+    end
+    local s = strip_box(raw)
+    if s == '' then
+      if #q > 0 then
+        break
+      end
+    else
+      table.insert(q, 1, s)
+      if #q == M.MAX_QUESTION then
+        break
+      end
+    end
+  end
+  if #q == 0 then
+    return not_understood()
+  end
+  local choices, free = {}, false
+  for k = 1, n do
+    choices[k] = found[k]
+    local l = found[k].label
+    if l:match('[Tt]ype something') or l:match('^[Oo]ther') then
+      free = { multiline = false }
+    end
+  end
+  return { understood = true, question = table.concat(q, '\n'), choices = choices, free_text = free }
+end
+
+local function free_option(parse)
+  for _, c in ipairs(parse.choices or {}) do
+    if c.label:match('[Tt]ype something') or c.label:match('^[Oo]ther') then
+      return c.id
+    end
+  end
+end
+
+function M.deliver(parse, answer)
+  -- R4: confirm in dogfooding (T032) whether a number key submits at once
+  -- or needs Enter after it.
+  if answer.kind == 'choice' then
+    return { { keys = { answer.id } } }
+  end
+  local id = free_option(parse)
+  if not id then
+    return nil, 'this menu takes no free text'
+  end
+  return { { keys = { id } }, { text = answer.text }, { keys = { 'Enter' } } }
+end
+
+return M

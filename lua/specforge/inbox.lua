@@ -1,0 +1,1064 @@
+-- The Human Inbox (Feature 006). Every agent Herdr reports as blocked
+-- becomes an item; its question is read from the pane's screen by the
+-- adapter chosen for the agent kind (contracts/adapter.md). The developer
+-- answers from the inbox view (specforge://inbox): after one confirmation,
+-- fresh checks (same episode, same question; research R3), an `authorized`
+-- audit record and the validated steps (R6), the answer goes to that one
+-- pane through pane.send_input behind the 005 action token. A delivery
+-- watch then records whether the agent took it (R8). Never retried, never
+-- answered automatically. Agent text is untrusted: sanitized for display,
+-- and only the question and choices are ever stored (by specforge.audit).
+-- The only vendor name here is the default adapter mapping below.
+local uv = vim.uv
+local herdr = require('specforge.herdr')
+local agents = require('specforge.agents')
+local audit = require('specforge.audit')
+
+local M = {}
+
+M.DEFAULT_ADAPTERS = { claude = 'claude' }
+M.MAX_CHOICES = 9
+M.MAX_STEPS = 4
+M.MAX_STEP_TEXT = 2000
+M.TICK_MS = 1000
+M.PROMPT_MAX = 70
+M.CONTEXT_WIDTH = 200
+local SAFE_KEYS = {
+  Enter = true, Esc = true, Tab = true, Up = true, Down = true, Left = true, Right = true, Space = true,
+  Backspace = true,
+}
+local UNREAD = '(question could not be read — press f to answer in the pane)'
+
+local I = {
+  items = {}, -- episode key -> item
+  watches = {}, -- pane_id -> delivery watch (R8)
+  listeners = {}, -- name -> fn, called after every change
+  active = false, -- the dashboard is open and feeds update()
+  gen = 0, -- bumped by stop(); late callbacks compare it
+  timer = nil, -- the 1-second re-read timer
+  sending = false, -- an answer is being checked or sent
+}
+M._state = I
+
+---------------------------------------------------------------------------
+-- Configuration and adapters (T007)
+---------------------------------------------------------------------------
+
+local function positive(n, default)
+  n = tonumber(n)
+  if n and n > 0 and n == math.floor(n) then
+    return n
+  end
+  return default
+end
+
+--- vim.g.specforge.inbox, with defaults.
+function M.config()
+  local g = type(vim.g.specforge) == 'table' and vim.g.specforge.inbox or nil
+  g = type(g) == 'table' and g or {}
+  local adapters = vim.deepcopy(M.DEFAULT_ADAPTERS)
+  if type(g.adapters) == 'table' then
+    for k, v in pairs(g.adapters) do
+      adapters[k] = v
+    end
+  end
+  return {
+    adapters = adapters,
+    confirm_ms = positive(g.confirm_ms, 10000),
+    context_lines = positive(g.context_lines, 40),
+  }
+end
+
+local function adapter_shape(a)
+  return type(a) == 'table' and type(a.name) == 'string' and type(a.read) == 'function'
+    and type(a.deliver) == 'function'
+end
+
+--- The adapter for an agent kind, and a reason when it fell back to generic.
+function M.adapter_for(kind)
+  local generic = require('specforge.adapters.generic')
+  local v = M.config().adapters[kind]
+  if v == nil or v == false then
+    return generic, nil
+  end
+  if type(v) ~= 'string' or v == '' then
+    return generic, 'the adapter setting for ' .. agents.sanitize(kind) .. ' is not a name'
+  end
+  -- A preset is a module shipped in lua/specforge/adapters/; any other
+  -- name is the developer's own module.
+  local preset = v:match('^[%w_]+$')
+    and #vim.api.nvim_get_runtime_file('lua/specforge/adapters/' .. v .. '.lua', false) > 0
+  local mod = preset and ('specforge.adapters.' .. v) or v
+  local ok, a = pcall(require, mod)
+  if not ok then
+    return generic, 'adapter ' .. agents.sanitize(v) .. ' could not be loaded'
+  end
+  if not adapter_shape(a) then
+    return generic, 'adapter ' .. agents.sanitize(v) .. ' does not have the adapter shape'
+  end
+  return a, nil
+end
+
+local function not_understood()
+  return { understood = false, question = '', choices = {}, free_text = false }
+end
+
+--- Call adapter.read safely and normalize its result. Returns the parse
+--- (raw text; display() sanitizes it) and a reason when the adapter failed.
+function M.safe_read(adapter, lines)
+  local ok, p = pcall(adapter.read, lines)
+  local name = agents.sanitize(adapter.name)
+  if not ok then
+    return not_understood(), 'adapter ' .. name .. ' failed'
+  end
+  if type(p) ~= 'table' or type(p.understood) ~= 'boolean' then
+    return not_understood(), 'adapter ' .. name .. ' returned an invalid result'
+  end
+  if not p.understood then
+    return not_understood()
+  end
+  if type(p.question) ~= 'string' or type(p.choices) ~= 'table' then
+    return not_understood(), 'adapter ' .. name .. ' returned an invalid result'
+  end
+  local choices = {}
+  for i, c in ipairs(p.choices) do
+    if i > M.MAX_CHOICES then
+      break
+    end
+    local id = type(c) == 'table' and (type(c.id) == 'number' and tostring(c.id) or c.id) or nil
+    if type(c) ~= 'table' or type(c.label) ~= 'string' or type(id) ~= 'string' then
+      return not_understood(), 'adapter ' .. name .. ' returned an invalid result'
+    end
+    choices[i] = { label = c.label, id = id }
+  end
+  local free = type(p.free_text) == 'table' and { multiline = false } or false
+  return { understood = true, question = p.question, choices = choices, free_text = free }
+end
+
+--- The parse as shown: question lines and choice labels sanitized.
+function M.display(parse)
+  local q = {}
+  for _, l in ipairs(vim.split(parse.question or '', '\n', { plain = true })) do
+    local s = agents.sanitize(l)
+    if s ~= '' then
+      q[#q + 1] = s
+    end
+  end
+  local cs = {}
+  for i, c in ipairs(parse.choices or {}) do
+    cs[i] = agents.sanitize(c.label)
+  end
+  return q, cs
+end
+
+--- Validate an adapter's delivery steps (R6). true, or nil and a reason.
+function M.check_steps(steps)
+  local unsafe = 'adapter produced unsafe input'
+  if type(steps) ~= 'table' or #steps == 0 or #steps > M.MAX_STEPS then
+    return nil, unsafe
+  end
+  for _, s in ipairs(steps) do
+    if type(s) ~= 'table' or (s.text == nil and s.keys == nil) then
+      return nil, unsafe
+    end
+    if s.text ~= nil and (type(s.text) ~= 'string' or s.text:find('%c') or #s.text > M.MAX_STEP_TEXT) then
+      return nil, unsafe
+    end
+    if s.keys ~= nil then
+      if type(s.keys) ~= 'table' or not vim.islist(s.keys) then
+        return nil, unsafe
+      end
+      for _, k in ipairs(s.keys) do
+        if type(k) ~= 'string' or not (SAFE_KEYS[k] or k:match('^%d$') or k:match('^%a$')) then
+          return nil, unsafe
+        end
+      end
+    end
+  end
+  return true
+end
+
+--- SHA-256 of the question and choice labels, whitespace collapsed (R3).
+function M.fingerprint(parse)
+  local parts = { parse.question or '' }
+  for _, c in ipairs(parse.choices or {}) do
+    parts[#parts + 1] = c.label
+  end
+  local s = table.concat(parts, '\n'):gsub('%s+', ' ')
+  return vim.fn.sha256(vim.trim(s))
+end
+
+---------------------------------------------------------------------------
+-- Items (T011)
+---------------------------------------------------------------------------
+
+local function episode_key(v)
+  return table.concat({ v.pane_id, v.terminal_id or '', v.kind or '', v.session or '', tostring(v.seq or 0) }, '|')
+end
+M._episode_key = episode_key
+
+local function changed()
+  for _, fn in pairs(I.listeners) do
+    pcall(fn)
+  end
+end
+
+--- Run fn after every change of the items (redraws). One per name.
+function M.on_change(name, fn)
+  I.listeners[name] = fn
+end
+
+local function split_screen(text)
+  local lines = vim.split(text or '', '\n', { plain = true })
+  for i, l in ipairs(lines) do
+    lines[i] = l:gsub('\r$', '')
+  end
+  return lines
+end
+
+--- Parse a freshly read screen into the item. Clears a skip when the
+--- question changed.
+local function apply_screen(it, text)
+  local parse, why = M.safe_read(it.adapter, split_screen(text))
+  local fp = M.fingerprint(parse)
+  local was = it.fingerprint
+  if was and fp ~= was then
+    it.skipped = false
+  end
+  it.parse, it.fingerprint, it.read_error, it.adapter_failed = parse, fp, nil, why
+  return fp ~= was
+end
+
+local function read_item(it)
+  if it.reading then
+    return
+  end
+  it.reading = true
+  local gen = I.gen
+  herdr.read_pane(it.pane_id, 'visible', nil, function(err, text)
+    it.reading = false
+    if I.gen ~= gen or I.items[it.key] ~= it then
+      return
+    end
+    if err then
+      -- Keep an earlier parse: a read that fails once (a tick while Herdr
+      -- reconnects) does not make a readable question unreadable.
+      if not it.parse then
+        it.parse, it.read_error = not_understood(), true
+        it.fingerprint = M.fingerprint(it.parse)
+        changed()
+      end
+      return
+    end
+    if apply_screen(it, text) then
+      changed()
+    end
+  end)
+end
+
+local function stop_tick()
+  if I.timer then
+    if not I.timer:is_closing() then
+      I.timer:stop()
+      I.timer:close()
+    end
+    I.timer = nil
+  end
+end
+
+local function tick()
+  if not I.active or not next(I.items) then
+    return stop_tick()
+  end
+  for _, it in pairs(I.items) do
+    read_item(it)
+  end
+  changed() -- the waiting times move on
+end
+
+--- R5: re-read every blocked screen once a second while the dashboard is
+--- open and items exist; Herdr sends no event when only a screen changes.
+local function ensure_tick()
+  if I.active and next(I.items) then
+    if not I.timer then
+      I.timer = uv.new_timer()
+      I.timer:start(M.TICK_MS, M.TICK_MS, function()
+        vim.schedule(tick)
+      end)
+    end
+  else
+    stop_tick()
+  end
+end
+
+local finish_watch -- forward
+
+--- R8: an episode that changed, or a pane no longer blocked, confirms.
+local function check_watches(views)
+  local blocked = {}
+  for _, v in ipairs(views) do
+    if v.state == 'blocked' then
+      blocked[v.pane_id] = episode_key(v)
+    end
+  end
+  for pane_id, w in pairs(I.watches) do
+    if blocked[pane_id] ~= w.key then
+      finish_watch(w, 'confirmed')
+    end
+  end
+end
+
+--- Feed the agent views of a confirmed snapshot. placement: pane_id ->
+--- {project = checkout path or nil, feature = id or nil}.
+function M.update(views, placement)
+  I.active = true
+  placement = placement or {}
+  local now = uv.now()
+  local present, by_pane = {}, {}
+  for _, it in pairs(I.items) do
+    by_pane[it.pane_id] = it
+  end
+  for _, v in ipairs(views) do
+    if v.state == 'blocked' then
+      local key = episode_key(v)
+      present[key] = true
+      local it = I.items[key]
+      if not it then
+        local a, why = M.adapter_for(v.kind)
+        local prev = by_pane[v.pane_id]
+        it = {
+          key = key, pane_id = v.pane_id, terminal_id = v.terminal_id, kind = v.kind, session = v.session,
+          seq = v.seq or 0, first_seen = now, skipped = false, adapter = a, adapter_reason = why,
+          notice = prev and prev.notice or nil,
+        }
+        I.items[key] = it
+        read_item(it)
+      end
+      local pl = placement[v.pane_id] or {}
+      it.project, it.feature = pl.project, pl.feature or 'feature unknown'
+      it.agent_name, it.blocked_label = v.name, v.blocked_label
+    end
+  end
+  for key in pairs(I.items) do
+    if not present[key] then
+      I.items[key] = nil
+    end
+  end
+  check_watches(views)
+  ensure_tick()
+  changed()
+end
+
+--- Not-skipped items first, then skipped; oldest first, then pane ID.
+function M.items()
+  local list = {}
+  for _, it in pairs(I.items) do
+    list[#list + 1] = it
+  end
+  table.sort(list, function(a, b)
+    if a.skipped ~= b.skipped then
+      return not a.skipped
+    end
+    if a.first_seen ~= b.first_seen then
+      return a.first_seen < b.first_seen
+    end
+    return a.pane_id < b.pane_id
+  end)
+  return list
+end
+
+function M.item_for(pane_id)
+  for _, it in pairs(I.items) do
+    if it.pane_id == pane_id then
+      return it
+    end
+  end
+end
+
+function M.age(it)
+  local s = math.floor((uv.now() - it.first_seen) / 1000)
+  if s < 60 then
+    return s .. 's'
+  elseif s < 3600 then
+    return math.floor(s / 60) .. 'm'
+  end
+  return math.floor(s / 3600) .. 'h'
+end
+
+--- The adapter's name as shown, with why it fell back to generic.
+function M.adapter_label(it)
+  local why = it.adapter_failed or it.adapter_reason
+  if why then
+    return 'generic (' .. why .. ')'
+  end
+  return agents.sanitize(it.adapter.name)
+end
+
+--- The question as shown on one line, or why there is none.
+function M.question_start(it)
+  if not it.parse then
+    return '(reading…)'
+  end
+  if it.parse.understood then
+    local q = M.display(it.parse)
+    return q[1] or ''
+  end
+  if it.blocked_label then
+    return it.blocked_label
+  end
+  return '(question could not be read)'
+end
+
+--- The dashboard's line for an item (contracts/dashboard.md).
+function M.line_for(it)
+  return string.format('%s %s · %s · %s · %s', it.skipped and '~' or '!', it.agent_name or 'agent',
+    agents.sanitize(it.feature), M.age(it), M.question_start(it))
+end
+
+---------------------------------------------------------------------------
+-- Notices
+---------------------------------------------------------------------------
+
+local function notice(it, text, level)
+  if it then
+    it.notice = text
+  end
+  vim.notify('SpecForge: ' .. text, level or vim.log.levels.INFO)
+  changed()
+end
+
+---------------------------------------------------------------------------
+-- The delivery watch (T016, R8)
+---------------------------------------------------------------------------
+
+finish_watch = function(w, typ)
+  if I.watches[w.pane_id] ~= w then
+    return
+  end
+  I.watches[w.pane_id] = nil
+  if w.timer and not w.timer:is_closing() then
+    w.timer:stop()
+    w.timer:close()
+  end
+  local ok, err = audit.append(w.project, { id = w.entry_id, type = typ })
+  if typ == 'not_confirmed' then
+    notice(M.item_for(w.pane_id), w.agent_name .. ' may not have taken the answer — press f to open its pane.',
+      vim.log.levels.WARN)
+  end
+  if not ok then
+    notice(nil, 'Could not write the audit trail (' .. tostring(err) .. ').', vim.log.levels.ERROR)
+  end
+  changed()
+end
+
+local function start_watch(it, entry_id)
+  local w = { entry_id = entry_id, key = it.key, project = it.project, pane_id = it.pane_id,
+    agent_name = it.agent_name }
+  w.timer = uv.new_timer()
+  local gen = I.gen
+  w.timer:start(M.config().confirm_ms, 0, function()
+    vim.schedule(function()
+      if I.gen == gen then
+        finish_watch(w, 'not_confirmed')
+      end
+    end)
+  end)
+  local old = I.watches[it.pane_id]
+  if old and old.timer and not old.timer:is_closing() then
+    old.timer:stop()
+    old.timer:close()
+  end
+  I.watches[it.pane_id] = w
+end
+
+---------------------------------------------------------------------------
+-- Answering (T015)
+---------------------------------------------------------------------------
+
+local REFUSAL_TEXT = {
+  not_blocked = function(it)
+    return 'Not sent: ' .. it.agent_name .. ' is no longer waiting.'
+  end,
+  ended = function(it)
+    return 'Not sent: ' .. it.agent_name .. ' has ended.'
+  end,
+  replaced = function(it)
+    return 'Not sent: ' .. it.agent_name .. ' was replaced.'
+  end,
+  question_changed = function()
+    return 'Not sent: the question changed.'
+  end,
+  herdr_unavailable = function()
+    return 'Not sent: Herdr is not available.'
+  end,
+  unsafe_input = function()
+    return 'Not sent: adapter produced unsafe input.'
+  end,
+  adapter_error = function(it)
+    return 'Not sent: adapter ' .. agents.sanitize(it.adapter.name) .. ' failed.'
+  end,
+}
+
+local SEND_ERRORS = {
+  pane_not_found = "the agent's pane is gone",
+  invalid_key = 'the adapter asked for a key Herdr does not know',
+  transport = 'Herdr did not answer; the outcome is unknown',
+}
+
+--- Cut from the left so that the end (the answer) stays visible.
+local function cut_left(s, n)
+  if vim.fn.strchars(s) <= n then
+    return s
+  end
+  return '…' .. vim.fn.strcharpart(s, vim.fn.strchars(s) - (n - 1))
+end
+
+--- Fresh checks just before a send (R3), against the episode and the
+--- question fingerprint the developer saw. cb(reason | nil, fresh_parse).
+local function fresh_checks(it, seen_fp, cb)
+  herdr.fresh_snapshot(function(snap)
+    if not snap then
+      return cb('herdr_unavailable')
+    end
+    local p, a
+    for _, x in ipairs(snap.panes or {}) do
+      if x.pane_id == it.pane_id then
+        p = x
+      end
+    end
+    for _, x in ipairs(snap.agents or {}) do
+      if type(x) == 'table' and x.pane_id == it.pane_id then
+        a = x
+      end
+    end
+    if not p or (not a and not (type(p.agent) == 'string' and p.agent ~= '')) then
+      return cb('ended')
+    end
+    local tid = type(p.terminal_id) == 'string' and p.terminal_id or nil
+    local session = type(p.agent_session) == 'table' and type(p.agent_session.value) == 'string'
+      and p.agent_session.value or nil
+    if tid ~= it.terminal_id or agents.sanitize(p.agent) ~= it.kind or session ~= it.session then
+      return cb('replaced')
+    end
+    local seq = a and type(a.state_change_seq) == 'number' and a.state_change_seq or 0
+    if p.agent_status ~= 'blocked' or seq ~= it.seq then
+      return cb('not_blocked')
+    end
+    herdr.read_pane(it.pane_id, 'visible', nil, function(err, text)
+      if err then
+        return cb('herdr_unavailable')
+      end
+      local parse = M.safe_read(it.adapter, split_screen(text))
+      if M.fingerprint(parse) ~= seen_fp then
+        return cb('question_changed', parse, text)
+      end
+      cb(nil, parse)
+    end)
+  end)
+end
+
+--- The fields shared by `authorized` and `refused` records.
+local function base_record(it, parse, ans, id)
+  local question, choices, shortened = audit.fit(parse.question, parse.choices)
+  local answer = { kind = ans.kind, value = audit.mask(audit.clean(ans.value)) }
+  if ans.kind == 'choice' then
+    answer.id = ans.id
+  end
+  return {
+    id = id, project = it.project or vim.NIL, feature = it.feature,
+    agent = { name = it.agent_name, kind = it.kind, pane_id = it.pane_id, terminal_id = it.terminal_id or vim.NIL,
+      session = it.session or vim.NIL, seq = it.seq },
+    question = question, choices = choices, shortened = shortened, answer = answer,
+    authorized_by = 'developer', via = 'inbox', adapter = agents.sanitize(it.adapter.name),
+  }
+end
+
+local function refuse(it, rec, reason, done)
+  rec.type, rec.reason = 'refused', reason
+  local ok, err = audit.append(it.project, rec)
+  notice(it, REFUSAL_TEXT[reason](it), vim.log.levels.WARN)
+  if not ok then
+    notice(nil, 'Could not write the audit trail (' .. tostring(err) .. ').', vim.log.levels.ERROR)
+  end
+  herdr.resync()
+  done('refused:' .. reason)
+end
+
+--- Answer an item: ans = {kind = 'choice', id} or {kind = 'text', text}.
+--- on_done(outcome) is for tests: 'sent', 'send_failed', 'refused:<reason>',
+--- 'cancelled', 'not_written' or the reason nothing was asked.
+function M.answer(it, ans, on_done)
+  local function done(outcome)
+    if on_done then
+      on_done(outcome)
+    end
+  end
+  if I.sending then
+    notice(it, 'Another answer is being sent; wait for it.')
+    return done('busy')
+  end
+  local w = I.watches[it.pane_id]
+  if w and w.key == it.key then
+    notice(it, 'An answer was just sent. Waiting for ' .. it.agent_name .. '…')
+    return done('watching')
+  end
+  -- What the developer saw: a re-read while the confirmation is open
+  -- must not change what is checked (R3).
+  local parse, seen_fp = it.parse, it.fingerprint
+  if not parse or not parse.understood then
+    notice(it, UNREAD)
+    return done('not_understood')
+  end
+  local value
+  if ans.kind == 'choice' then
+    for _, c in ipairs(parse.choices) do
+      if c.id == ans.id then
+        value = c.label
+      end
+    end
+    if not value then
+      return done('no_choice')
+    end
+  else
+    if not parse.free_text then
+      notice(it, 'Not sent: this agent takes no free text here.')
+      return done('no_free_text')
+    end
+    if type(ans.text) ~= 'string' or ans.text == '' then
+      return done('empty')
+    end
+    if ans.text:find('[\n\r]') then
+      notice(it, 'Not sent: this agent takes one line.')
+      return done('multiline')
+    end
+    value = ans.text
+  end
+  local a = { kind = ans.kind, id = ans.id, text = ans.text, value = value }
+  local shown = ans.kind == 'choice' and (ans.id .. ' ' .. agents.sanitize(value)) or agents.sanitize(value)
+  local prompt = cut_left(string.format('Send to %s: %s?', it.agent_name, shown), M.PROMPT_MAX)
+  local gen = I.gen
+  vim.ui.select({ 'Send', 'Cancel' }, { prompt = prompt }, function(choice)
+    if I.gen ~= gen then
+      return done('closed')
+    end
+    if choice ~= 'Send' then
+      return done('cancelled') -- nothing sent, nothing recorded
+    end
+    if I.sending then
+      notice(it, 'Another answer is being sent; wait for it.')
+      return done('busy')
+    end
+    I.sending = true
+    local function release(outcome)
+      I.sending = false
+      changed()
+      done(outcome)
+    end
+    fresh_checks(it, seen_fp, function(reason, fresh, text)
+      if I.gen ~= gen then
+        I.sending = false
+        return done('closed')
+      end
+      local id = audit.new_id()
+      local rec = base_record(it, reason and parse or fresh, a, id)
+      if reason then
+        if reason == 'question_changed' and text and I.items[it.key] == it then
+          apply_screen(it, text) -- show the new question
+        end
+        return refuse(it, rec, reason, release)
+      end
+      local ok, steps, why = pcall(it.adapter.deliver, fresh, { kind = a.kind, id = a.id, text = a.text })
+      if not ok then
+        return refuse(it, rec, 'adapter_error', release)
+      end
+      if steps == nil and why ~= nil then
+        return refuse(it, rec, 'adapter_error', release)
+      end
+      if not M.check_steps(steps) then
+        return refuse(it, rec, 'unsafe_input', release)
+      end
+      rec.type = 'authorized'
+      local wrote, werr = audit.append(it.project, rec)
+      if not wrote then
+        notice(it, 'Not sent: could not write the audit trail (' .. tostring(werr) .. ').', vim.log.levels.ERROR)
+        return release('not_written')
+      end
+      local token = herdr.begin_action('inbox.answer')
+      local sent = 0
+      local function finish(err)
+        herdr.end_action(token)
+        local out
+        if err then
+          out = { id = id, type = 'send_failed', steps_sent = sent, error = err.code }
+        else
+          out = { id = id, type = 'sent', steps_sent = sent }
+        end
+        local ok2, oerr = audit.append(it.project, out)
+        if err then
+          notice(it, 'Send failed: ' .. (SEND_ERRORS[err.code] or agents.sanitize(err.code)) .. '.',
+            vim.log.levels.ERROR)
+        else
+          start_watch(it, id)
+          notice(it, 'Sent. Waiting for ' .. it.agent_name .. '…')
+        end
+        if not ok2 then
+          notice(nil, 'Could not write the audit trail (' .. tostring(oerr) .. ').', vim.log.levels.ERROR)
+        end
+        herdr.resync()
+        release(err and 'send_failed' or 'sent')
+      end
+      local function step(i)
+        if i > #steps then
+          return finish(nil)
+        end
+        local s = steps[i]
+        local params = { pane_id = it.pane_id, text = s.text }
+        if s.keys and #s.keys > 0 then
+          params.keys = s.keys
+        end
+        local called, cerr = pcall(herdr.act, 'pane.send_input', params, token, function(err)
+          if err then
+            return finish(err)
+          end
+          sent = sent + 1
+          step(i + 1)
+        end)
+        if not called then
+          finish({ code = 'invalid', message = tostring(cerr) })
+        end
+      end
+      step(1)
+    end)
+  end)
+end
+
+---------------------------------------------------------------------------
+-- The inbox view (T013, T017, T019)
+---------------------------------------------------------------------------
+
+local V = { buf = nil, sel = nil, context = nil, anchor = nil }
+M._view = V
+
+--- Set by the dashboard: returns live (boolean) and Herdr's status line.
+M.herdr_state = function()
+  local st = herdr.status()
+  return st == 'live', 'Herdr: ' .. (st or 'not observed')
+end
+
+local function view_open()
+  return V.buf ~= nil and vim.api.nvim_buf_is_valid(V.buf)
+end
+
+--- Agent output for display: no control characters or escapes, tabs as
+--- spaces, indentation kept, cut to 200 characters.
+local function context_line(s)
+  s = s:gsub('\27%[[0-?]*[ -/]*[@-~]', ''):gsub('\27%][^\7\27]*\7', ''):gsub('\27%][^\7\27]*\27\\', '')
+    :gsub('\27.?', ''):gsub('\194[\128-\159]', ''):gsub('\t', '    '):gsub('[%z\1-\31\127]', '')
+  s = s:gsub('%s+$', '')
+  if vim.fn.strchars(s) > M.CONTEXT_WIDTH then
+    s = vim.fn.strcharpart(s, 0, M.CONTEXT_WIDTH - 1) .. '…'
+  end
+  return s
+end
+
+--- The selected item, keeping the selection on its pane.
+function M.selected()
+  local list = M.items()
+  for _, it in ipairs(list) do
+    if it.pane_id == V.sel then
+      return it, list
+    end
+  end
+  V.sel = list[1] and list[1].pane_id or nil
+  return list[1], list
+end
+
+local function read_context(it)
+  local pane_id = it.pane_id
+  V.context = { pane_id = pane_id, lines = nil }
+  local gen = I.gen
+  herdr.read_pane(pane_id, 'recent', M.config().context_lines, function(err, text)
+    if I.gen ~= gen or not V.context or V.context.pane_id ~= pane_id then
+      return
+    end
+    if err then
+      V.context.error = agents.sanitize(err)
+    else
+      local lines = split_screen(text)
+      while #lines > 0 and vim.trim(lines[#lines]) == '' do
+        table.remove(lines)
+      end
+      for i, l in ipairs(lines) do
+        lines[i] = context_line(l)
+      end
+      V.context.lines = lines
+    end
+    M._render_view()
+  end)
+end
+
+function M._render_view()
+  if not view_open() then
+    return
+  end
+  local it, list = M.selected()
+  if it and (not V.context or V.context.pane_id ~= it.pane_id) then
+    read_context(it)
+  end
+  local live, status = M.herdr_state()
+  local win = vim.fn.bufwinid(V.buf)
+  local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
+  local lines = {}
+  local sel_line
+  local function add(s)
+    lines[#lines + 1] = s
+  end
+  add(string.format('Inbox — %d waiting', live and #list or 0))
+  add('[j/k] select  [1-9] answer  [t] text  [s] skip  [f] pane  [L] audit  [q] close')
+  if not live then
+    add(status)
+    add('')
+    add('Answering needs Herdr. The audit trail (L) stays available.')
+  elseif #list == 0 then
+    add('')
+    add('No agent is waiting.')
+  else
+    for _, x in ipairs(list) do
+      local where = x.project and (vim.fs.basename(x.project) .. ' / ' .. agents.sanitize(x.feature))
+        or agents.sanitize(x.feature)
+      local l = string.format('%s %s %s · %s · %s', x == it and '>' or ' ', x.skipped and '~' or '!', x.agent_name,
+        where, M.age(x))
+      if x == it then
+        sel_line = #lines + 1
+      end
+      add(l)
+    end
+    add(string.rep('─', math.max(10, math.min(width, 60))))
+    add('Question (reported by the agent, adapter: ' .. M.adapter_label(it) .. ')')
+    local parse = it.parse
+    if not parse then
+      add('  (reading…)')
+    elseif parse.understood then
+      local q, cs = M.display(parse)
+      for _, l in ipairs(q) do
+        add('  ' .. l)
+      end
+      if #cs > 0 then
+        add('Choices')
+        for i, c in ipairs(cs) do
+          add(string.format('  %d  %s', i, c))
+        end
+      end
+      local keys = {}
+      if #cs > 0 then
+        keys[#keys + 1] = (#cs == 1 and '1' or ('1–' .. #cs)) .. ' answer'
+      end
+      if parse.free_text then
+        keys[#keys + 1] = 't text'
+      end
+      keys[#keys + 1] = 's skip'
+      keys[#keys + 1] = 'f open pane'
+      add('Keys: ' .. table.concat(keys, ' · '))
+    else
+      if it.blocked_label then
+        add('  ' .. it.blocked_label)
+      end
+      add('  ' .. UNREAD)
+      add('Keys: s skip · f open pane')
+    end
+    if it.notice then
+      add('Notice: ' .. it.notice)
+    end
+    add('Recent output (not stored)')
+    local ctx = V.context
+    if ctx and ctx.pane_id == it.pane_id then
+      if ctx.error then
+        add('  (could not be read: ' .. ctx.error .. ')')
+      elseif ctx.lines then
+        for _, l in ipairs(ctx.lines) do
+          add('  ' .. l)
+        end
+      else
+        add('  (reading…)')
+      end
+    end
+  end
+  for i, l in ipairs(lines) do
+    if vim.fn.strdisplaywidth(l) > width then
+      lines[i] = vim.fn.strcharpart(l, 0, math.max(1, width - 1)) .. '…'
+    end
+  end
+  vim.bo[V.buf].modifiable = true
+  vim.api.nvim_buf_set_lines(V.buf, 0, -1, false, lines)
+  vim.bo[V.buf].modifiable = false
+  vim.bo[V.buf].modified = false
+  if win ~= -1 and sel_line then
+    vim.api.nvim_win_set_cursor(win, { sel_line, 0 })
+  end
+end
+
+M.on_change('inbox-view', function()
+  M._render_view()
+end)
+
+function M.move(delta)
+  local it, list = M.selected()
+  if not it then
+    return
+  end
+  for i, x in ipairs(list) do
+    if x == it then
+      local nx = list[math.max(1, math.min(#list, i + delta))]
+      V.sel = nx.pane_id
+    end
+  end
+  M._render_view()
+end
+
+--- 1–9 on the selected item.
+function M.answer_choice(n, on_done)
+  local it = M.selected()
+  if not it then
+    return on_done and on_done('none')
+  end
+  local parse = it.parse
+  if not parse or not parse.understood then
+    notice(it, UNREAD)
+    return on_done and on_done('not_understood')
+  end
+  local c = parse.choices[n]
+  if not c then
+    return on_done and on_done('no_choice')
+  end
+  M.answer(it, { kind = 'choice', id = c.id }, on_done)
+end
+
+--- t on the selected item: one line of free text.
+function M.answer_text(on_done)
+  local it = M.selected()
+  if not it then
+    return on_done and on_done('none')
+  end
+  local parse = it.parse
+  if not parse or not parse.understood then
+    notice(it, UNREAD)
+    return on_done and on_done('not_understood')
+  end
+  if not parse.free_text then
+    notice(it, 'Not sent: this agent takes no free text here.')
+    return on_done and on_done('no_free_text')
+  end
+  vim.ui.input({ prompt = 'Answer for ' .. it.agent_name .. ': ' }, function(text)
+    if text == nil or text == '' then
+      return on_done and on_done('cancelled')
+    end
+    M.answer(it, { kind = 'text', text = text }, on_done)
+  end)
+end
+
+--- s: skip or unskip the selected item. Sends and records nothing.
+function M.skip_selected()
+  local it = M.selected()
+  if it then
+    it.skipped = not it.skipped
+    changed()
+  end
+end
+
+--- f: focus the selected item's pane (Feature 004, the dashboard's path).
+function M.focus_selected(on_done)
+  local it = M.selected()
+  if not it then
+    return on_done and on_done(false)
+  end
+  require('specforge.dashboard').focus_pane(it.pane_id, on_done)
+end
+
+function M.close_view()
+  if view_open() then
+    pcall(vim.api.nvim_buf_delete, V.buf, { force = true })
+  end
+  V.buf, V.context = nil, nil
+end
+
+--- Open the inbox view below `anchor_win` (the dashboard's window, never
+--- in it), or reuse it; select the item of `pane_id` when given.
+function M.open_view(pane_id, anchor_win)
+  V.anchor = anchor_win
+  if pane_id then
+    V.sel = pane_id
+  end
+  if view_open() then
+    local win = vim.fn.bufwinid(V.buf)
+    if win == -1 then
+      win = vim.api.nvim_open_win(V.buf, true, { split = 'below', win = anchor_win or -1 })
+      vim.w[win].specforge_aux = true
+    end
+    vim.api.nvim_set_current_win(win)
+    M._render_view()
+    return V.buf
+  end
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].buftype = 'nofile'
+  vim.bo[buf].bufhidden = 'wipe'
+  vim.bo[buf].swapfile = false
+  vim.bo[buf].filetype = 'specforge'
+  vim.bo[buf].modifiable = false
+  pcall(vim.api.nvim_buf_set_name, buf, 'specforge://inbox')
+  local function map(lhs, fn, desc)
+    vim.keymap.set('n', lhs, fn, { buffer = buf, nowait = true, silent = true, desc = desc })
+  end
+  map('j', function() M.move(1) end, 'Next item')
+  map('k', function() M.move(-1) end, 'Previous item')
+  for n = 1, 9 do
+    map(tostring(n), function() M.answer_choice(n) end, 'Answer with choice ' .. n)
+  end
+  map('t', function() M.answer_text() end, 'Answer with free text')
+  map('s', M.skip_selected, 'Skip or unskip the item')
+  map('f', function() M.focus_selected() end, "Open the item's pane in Herdr")
+  map('L', function()
+    local anchor = V.anchor and vim.api.nvim_win_is_valid(V.anchor) and V.anchor or nil
+    audit.open_view({}, anchor)
+  end, 'Open the audit trail')
+  map('q', M.close_view, 'Close the inbox view')
+  vim.api.nvim_create_autocmd('BufWipeout', {
+    buffer = buf,
+    once = true,
+    callback = function()
+      if V.buf == buf then
+        V.buf, V.context = nil, nil
+      end
+    end,
+  })
+  V.buf = buf
+  local win = vim.api.nvim_open_win(buf, true, { split = 'below', win = anchor_win or -1 })
+  vim.w[win].specforge_aux = true
+  for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no' }) do
+    vim.api.nvim_set_option_value(opt, val, { scope = 'local', win = win })
+  end
+  M._render_view()
+  return buf
+end
+
+---------------------------------------------------------------------------
+-- Lifecycle
+---------------------------------------------------------------------------
+
+--- The dashboard closed: stop the timers (a pending watch writes nothing),
+--- forget every item and close the inbox and audit views.
+function M.stop()
+  I.gen = I.gen + 1
+  I.active, I.sending = false, false
+  stop_tick()
+  for _, w in pairs(I.watches) do
+    if w.timer and not w.timer:is_closing() then
+      w.timer:stop()
+      w.timer:close()
+    end
+  end
+  I.items, I.watches = {}, {}
+  M.close_view()
+  audit.close_view()
+end
+
+return M

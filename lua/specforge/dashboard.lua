@@ -7,16 +7,21 @@
 -- and the keys n (new feature), w (open in workspace), A (start agent) and
 -- X (close workspace). Git is read (through specforge.workspaces) only
 -- while Herdr is live, so without Herdr nothing runs a process (001 FR-008).
+-- Feature 006 adds the Human Inbox: an "Inbox (N)" section at the top while
+-- agents are blocked, and the keys i (inbox view) and L (audit trail). Both
+-- views open in a split below the dashboard and close with it.
 local observer = require('specforge.observer')
 local registry = require('specforge.registry')
 local reader = require('specforge.reader')
 local herdr = require('specforge.herdr')
 local agents = require('specforge.agents')
 local workspaces = require('specforge.workspaces')
+local inbox = require('specforge.inbox')
+local audit = require('specforge.audit')
 
 local M = {}
 
-local HINTS = '[j/k] move  [Enter] expand/open  [n] new feature  [w] workspace  [A] agent  [X] close ws  [f] focus agent  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [q] close'
+local HINTS = '[j/k] move  [Enter] expand/open  [n] new feature  [w] workspace  [A] agent  [X] close ws  [f] focus agent  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [i] inbox  [L] audit  [q] close'
 local MAX_MESSAGES = 40
 
 local S = {
@@ -325,6 +330,21 @@ local function build()
     end
     add('')
   end
+  -- Feature 006: the inbox section, only while Herdr is live.
+  local waiting = herdr_live() and inbox.items() or {}
+  if #waiting > 0 then
+    local win = S.buf and vim.fn.bufwinid(S.buf) or -1
+    local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
+    add(string.format('Inbox (%d)', #waiting))
+    for _, it in ipairs(waiting) do
+      local l = '  ' .. inbox.line_for(it)
+      if vim.fn.strdisplaywidth(l) > width then
+        l = vim.fn.strcharpart(l, 0, math.max(1, width - 1)) .. '…'
+      end
+      add(l, { kind = 'inbox', id = 'i:' .. it.pane_id, pane_id = it.pane_id })
+    end
+    add('')
+  end
   if #S.order == 0 then
     add('No projects registered. Press a to add a checkout, or d to discover projects under a folder you approve.')
   end
@@ -506,10 +526,35 @@ local function rebuild_agents()
     if S.herdr and S.herdr.status == 'live' and S.herdr.snapshot == h.snapshot then
       S.stale = false
     end
+    M._feed_inbox(result)
     render()
   end)
 end
 M._rebuild_agents = rebuild_agents
+
+--- Pass every placed agent view to the inbox (Feature 006): the project
+--- is the checkout, the feature as placed by FR-002 of Feature 004.
+function M._feed_inbox(result)
+  local views, placement = {}, {}
+  for path, t in pairs(result.by_feature) do
+    for fid, list in pairs(t) do
+      for _, v in ipairs(list) do
+        views[#views + 1] = v
+        placement[v.pane_id] = { project = path, feature = fid }
+      end
+    end
+  end
+  for path, list in pairs(result.unknown) do
+    for _, v in ipairs(list) do
+      views[#views + 1] = v
+      placement[v.pane_id] = { project = path }
+    end
+  end
+  for _, v in ipairs(result.outside_views or {}) do
+    views[#views + 1] = v
+  end
+  inbox.update(views, placement)
+end
 
 local function on_herdr_change(session)
   return function(state)
@@ -533,6 +578,7 @@ local function on_herdr_change(session)
 end
 
 local function stop_herdr()
+  inbox.stop()
   herdr.stop()
   S.herdr, S.agents, S.seen, S.stale = nil, nil, {}, true
   S.build_token = S.build_token + 1
@@ -873,7 +919,38 @@ function M.activate(on_done)
     end
   elseif row.kind == 'artifact' then
     open_artifact(row, on_done)
+  elseif row.kind == 'inbox' then
+    M.open_inbox(row.pane_id)
+    if on_done then
+      on_done()
+    end
   end
+end
+
+--- The dashboard's window, or nil when it is not shown.
+local function dashboard_win()
+  local win = S.buf and vim.fn.bufwinid(S.buf) or -1
+  return win ~= -1 and win or nil
+end
+
+--- i (or <CR> on an inbox line): open the inbox view below the dashboard.
+function M.open_inbox(pane_id)
+  if not is_open() then
+    return
+  end
+  return inbox.open_view(pane_id, dashboard_win())
+end
+
+--- L: the audit trail, filtered to the project or feature under the cursor.
+function M.open_audit()
+  local row = current_row()
+  local filter = {}
+  if row and row.kind == 'project' then
+    filter = { project = row.path }
+  elseif row and (row.kind == 'feature' or row.kind == 'workspace') and row.fid then
+    filter = { project = row.path, feature = row.fid }
+  end
+  return audit.open_view(filter, dashboard_win())
 end
 
 --- Register one validated checkout and populate its row.
@@ -1044,27 +1121,18 @@ function M.remove_selected()
   end)
 end
 
---- Focus the agent pane under the cursor in Herdr (FR-010).
-function M.focus_selected(on_done)
-  local row = current_row()
-  if not row or row.kind ~= 'agent' then
-    message('Put the cursor on an agent to focus it')
-    render()
-    if on_done then
-      on_done(false)
-    end
-    return
-  end
+--- Focus an agent's pane in Herdr (FR-010). Also used by the inbox view's f.
+function M.focus_pane(pane_id, on_done)
   local session = S.session
-  herdr.focus(row.pane_id, function(err, _, kind)
+  herdr.focus(pane_id, function(err, _, kind)
     if S.session ~= session then
       return
     end
     if err and kind == 'transport' then
-      message('Cannot focus agent pane ' .. agents.sanitize(row.pane_id) .. ': ' .. agents.sanitize(err))
+      message('Cannot focus agent pane ' .. agents.sanitize(pane_id) .. ': ' .. agents.sanitize(err))
       render()
     elseif err then
-      message('Agent pane ' .. agents.sanitize(row.pane_id) .. ' is gone')
+      message('Agent pane ' .. agents.sanitize(pane_id) .. ' is gone')
       herdr.resync()
       render()
     end
@@ -1072,6 +1140,20 @@ function M.focus_selected(on_done)
       on_done(err == nil)
     end
   end)
+end
+
+--- Focus the agent pane under the cursor in Herdr (FR-010).
+function M.focus_selected(on_done)
+  local row = current_row()
+  if not row or (row.kind ~= 'agent' and row.kind ~= 'inbox') then
+    message('Put the cursor on an agent to focus it')
+    render()
+    if on_done then
+      on_done(false)
+    end
+    return
+  end
+  M.focus_pane(row.pane_id, on_done)
 end
 
 ---------------------------------------------------------------------------
@@ -1572,12 +1654,16 @@ local function create_buffer()
   map('r', function() M.refresh() end, 'Refresh registered projects')
   map('x', M.remove_selected, 'Remove project from registry')
   map('v', function() require('specforge.vocabulary').open() end, 'Open vocabulary list')
+  map('i', function() M.open_inbox() end, 'Open the inbox')
+  map('L', function() M.open_audit() end, 'Open the audit trail')
   map('q', M.close, 'Close dashboard')
   vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = buf,
     once = true,
     callback = function()
       S.session = S.session + 1 -- invalidate in-flight work
+      -- stop_herdr also stops the inbox and closes the inbox and audit
+      -- views (Feature 006).
       stop_herdr()
       S.buf = nil
       S.rows = {}
@@ -1640,5 +1726,15 @@ function M._reset()
 end
 
 M._current_row = current_row
+
+-- Feature 006: redraw on inbox changes; the inbox view shows the Herdr line.
+inbox.on_change('dashboard', function()
+  if is_open() then
+    render()
+  end
+end)
+inbox.herdr_state = function()
+  return herdr_live(), herdr_line()
+end
 
 return M

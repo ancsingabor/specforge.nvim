@@ -5,24 +5,32 @@
 -- response used is validated, and one connection state is kept per open
 -- observer. Agent state comes only from session.snapshot; events only
 -- schedule a re-read (see specs/004-herdr-agent-observer/contracts/herdr.md
--- and specs/005-feature-workspaces/contracts/herdr.md).
+-- and specs/005-feature-workspaces/contracts/herdr.md). Feature 006 adds
+-- pane.read (a read method) and pane.send_input (an action method, used
+-- only by the inbox's confirmed answer); see
+-- specs/006-inbox/contracts/herdr.md.
 local uv = vim.uv
 
 local M = {}
 
 M.MIN_VERSION = '0.9.5'
-M.ALLOWED = { ping = true, ['session.snapshot'] = true, ['events.subscribe'] = true, ['pane.focus'] = true }
+M.ALLOWED = {
+  ping = true, ['session.snapshot'] = true, ['events.subscribe'] = true, ['pane.focus'] = true,
+  ['pane.read'] = true, -- Feature 006
+}
 -- Feature 005: methods that change Herdr. Only act() sends them.
 M.ACTIONS = {
   ['worktree.create'] = true, ['worktree.open'] = true, ['worktree.remove'] = true,
   ['workspace.report_metadata'] = true, ['workspace.focus'] = true,
   ['tab.create'] = true, ['agent.start'] = true,
+  ['pane.send_input'] = true, -- Feature 006: the inbox's confirmed answer
 }
 -- Expected result.type per action method (contract table); nil = any result.
 M.ACTION_RESULTS = {
   ['worktree.create'] = 'worktree_created', ['worktree.open'] = 'worktree_opened',
   ['worktree.remove'] = 'worktree_removed', ['agent.start'] = 'agent_started',
   ['workspace.report_metadata'] = 'ok', ['tab.create'] = 'tab_created',
+  ['pane.send_input'] = 'ok',
 }
 M.CONNECT_TIMEOUT_MS = 2000
 M.REPLY_TIMEOUT_MS = 3000
@@ -439,6 +447,13 @@ function M.validate_snapshot(r)
         return at .. '.' .. k
       end
     end
+    -- Feature 006: the episode identity (contracts/herdr.md).
+    if p.terminal_id ~= nil and type(p.terminal_id) ~= 'string' then
+      return at .. '.terminal_id'
+    end
+    if p.agent_session ~= nil and (type(p.agent_session) ~= 'table' or type(p.agent_session.value) ~= 'string') then
+      return at .. '.agent_session'
+    end
   end
   for i, w in ipairs(s.workspaces) do
     local at = 'snapshot.workspaces[' .. i .. ']'
@@ -452,6 +467,9 @@ function M.validate_snapshot(r)
   for i, a in ipairs(s.agents) do
     if type(a) ~= 'table' or type(a.pane_id) ~= 'string' then
       return 'snapshot.agents[' .. i .. '].pane_id'
+    end
+    if a.state_change_seq ~= nil and not is_int(a.state_change_seq) then
+      return 'snapshot.agents[' .. i .. '].state_change_seq'
     end
   end
   return nil
@@ -738,6 +756,33 @@ function M.fresh_snapshot(cb)
     end
     cb(res.snapshot)
   end)
+end
+
+--- Returns nil when a pane.read result is usable, else a reason (006).
+function M.validate_pane_read(r)
+  if type(r) ~= 'table' or r.type ~= 'pane_read' or type(r.read) ~= 'table' then
+    return 'incompatible Herdr interface: pane.read did not return pane_read'
+  end
+  if type(r.read.text) ~= 'string' or type(r.read.truncated) ~= 'boolean' then
+    return 'incompatible Herdr interface: pane.read text or truncated missing'
+  end
+  return nil
+end
+
+--- Read a pane's screen (source 'visible') or scrollback ('recent', the
+--- last `lines` lines) as plain text (Feature 006). cb(err, text).
+function M.read_pane(pane_id, source, lines, cb)
+  M.request('pane.read', { pane_id = pane_id, source = source, lines = lines, format = 'text', strip_ansi = true },
+    function(err, res)
+      if err then
+        return cb(err)
+      end
+      local bad = M.validate_pane_read(res)
+      if bad then
+        return cb(bad)
+      end
+      cb(nil, res.read.text)
+    end)
 end
 
 --- Ask Herdr to focus a pane (the only request that changes anything).
