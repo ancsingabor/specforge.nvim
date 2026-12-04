@@ -410,6 +410,15 @@ function M.question_start(it)
   return '(question could not be read)'
 end
 
+--- How prompts name an item's agent: the feature, which tells apart
+--- several agents of one kind (dogfooding F4), otherwise the kind.
+function M.who(it)
+  if it.feature and it.feature ~= 'feature unknown' then
+    return agents.sanitize(it.feature)
+  end
+  return it.agent_name or 'agent'
+end
+
 --- The dashboard's line for an item (contracts/dashboard.md).
 function M.line_for(it)
   return string.format('%s %s · %s · %s · %s', it.skipped and '~' or '!', it.agent_name or 'agent',
@@ -636,10 +645,7 @@ function M.answer(it, ans, on_done)
   end
   local a = { kind = ans.kind, id = ans.id, text = ans.text, value = value }
   local shown = ans.kind == 'choice' and (ans.id .. ' ' .. agents.sanitize(value)) or agents.sanitize(value)
-  -- The feature names the agent best when several of one kind run
-  -- (dogfooding F4); otherwise the agent's kind.
-  local who = it.feature ~= 'feature unknown' and agents.sanitize(it.feature) or it.agent_name
-  local prompt = cut_left(string.format('Send to %s: %s?', who, shown), M.PROMPT_MAX)
+  local prompt = cut_left(string.format('Send to %s: %s?', M.who(it), shown), M.PROMPT_MAX)
   local gen = I.gen
   vim.ui.select({ 'Send', 'Cancel' }, { prompt = prompt }, function(choice)
     if I.gen ~= gen then
@@ -962,7 +968,7 @@ function M.answer_text(on_done)
     notice(it, 'Not sent: this agent takes no free text here.')
     return on_done and on_done('no_free_text')
   end
-  vim.ui.input({ prompt = 'Answer for ' .. it.agent_name .. ': ' }, function(text)
+  vim.ui.input({ prompt = 'Answer for ' .. M.who(it) .. ': ' }, function(text)
     if text == nil or text == '' then
       return on_done and on_done('cancelled')
     end
