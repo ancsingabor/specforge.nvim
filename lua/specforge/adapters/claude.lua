@@ -165,8 +165,8 @@ local function free_option(parse)
 end
 
 function M.deliver(parse, answer)
-  -- R4: confirm in dogfooding (T032) whether a number key submits at once
-  -- or needs Enter after it.
+  -- R4, confirmed in dogfooding (T032, Claude Code 2.1.335): a number key
+  -- alone answers; "Type something" takes its number, the text, then Enter.
   if answer.kind == 'choice' then
     return { { keys = { answer.id } } }
   end
