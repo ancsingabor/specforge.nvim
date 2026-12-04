@@ -814,7 +814,7 @@ end
 
 local function read_context(it)
   local pane_id = it.pane_id
-  V.context = { pane_id = pane_id, lines = nil }
+  V.context = { pane_id = pane_id, fp = it.fingerprint, lines = nil }
   local gen = I.gen
   herdr.read_pane(pane_id, 'visible', nil, function(err, text)
     if I.gen ~= gen or not V.context or V.context.pane_id ~= pane_id then
@@ -834,7 +834,10 @@ function M._render_view()
     return
   end
   local it, list = M.selected()
-  if it and (not V.context or V.context.pane_id ~= it.pane_id) then
+  -- Read again when the item or its question changes, so the context sits
+  -- above the question now on screen.
+  if it and it.parse and it.parse.understood
+    and (not V.context or V.context.pane_id ~= it.pane_id or V.context.fp ~= it.fingerprint) then
     read_context(it)
   end
   local live, status = M.herdr_state()
@@ -901,27 +904,31 @@ function M._render_view()
     if it.notice then
       add('Notice: ' .. it.notice)
     end
-    add('Recent output (not stored)')
-    local ctx = V.context
-    if ctx and ctx.pane_id == it.pane_id then
-      if ctx.error then
-        add('  (could not be read: ' .. ctx.error .. ')')
-      elseif ctx.lines then
-        -- Runs of blank lines are shown as one.
-        local blank = false
-        for _, l in ipairs(ctx.lines) do
-          if l == '' then
-            if not blank then
-              add('')
+    -- Only for a question that was read: for one that was not, a cut of the
+    -- screen is noise, and the developer opens the pane (dogfooding F8).
+    if parse and parse.understood then
+      add('Recent output (not stored)')
+      local ctx = V.context
+      if ctx and ctx.pane_id == it.pane_id then
+        if ctx.error then
+          add('  (could not be read: ' .. ctx.error .. ')')
+        elseif ctx.lines then
+          -- Runs of blank lines are shown as one.
+          local blank = false
+          for _, l in ipairs(ctx.lines) do
+            if l == '' then
+              if not blank then
+                add('')
+              end
+              blank = true
+            else
+              add('  ' .. l)
+              blank = false
             end
-            blank = true
-          else
-            add('  ' .. l)
-            blank = false
           end
+        else
+          add('  (reading…)')
         end
-      else
-        add('  (reading…)')
       end
     end
   end

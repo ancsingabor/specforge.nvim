@@ -460,6 +460,7 @@ test('I2: opening an item shows question, choices and 15 context lines; context 
   end, 2000, 'generic item')
   check(view_has('Waiting for approval') and view_has('(question could not be read — press f to answer in the pane)'),
     'generic item')
+  check(not view_has('Recent output'), 'no screen text for a question that was not read')
   key('j')
   wait_until(function()
     return view_has('adapter: line') and view_has('ctx line 60')
