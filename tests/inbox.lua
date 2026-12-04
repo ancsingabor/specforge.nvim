@@ -661,6 +661,47 @@ test('I4: changes between opening and confirming refuse the send, with a notice 
   end, 5000, 'spinner outcome')
   eq(outcome, 'sent', 'a spinner-only change does not count as another question')
   eq(inputs(C), { { keys = { '1' } } }, 'sent once')
+  -- One action at a time (Review 1 B1). A 005 feature action holds the
+  -- token: the answer is refused before any record, and nothing is sent.
+  local it = reblock(C, function(i) return i.parse.understood end)
+  inbox._view.sel = C
+  local feature_token = herdr.begin_action('start')
+  check(feature_token, 'a feature action runs')
+  local entries_before = #entries()
+  NOTES = {}
+  outcome = nil
+  answer('Send')
+  inbox.answer_choice(1, function(o)
+    outcome = o
+  end)
+  wait_until(function()
+    return outcome
+  end, 5000, 'outcome while a feature action runs')
+  eq(outcome, 'busy', 'refused while a feature action runs')
+  check(noted('a feature action is running'), 'notice: ' .. vim.inspect(NOTES))
+  eq(#inputs(C), 1, 'nothing sent while a feature action runs')
+  eq(#entries(), entries_before, 'nothing recorded while a feature action runs')
+  herdr.end_action(feature_token)
+  -- The other way: while an answer is being sent, a feature action cannot
+  -- take the token, so every step of the answer is delivered.
+  local taken
+  F.on_input(C, function()
+    if taken == nil then
+      taken = herdr.begin_action('start') or false
+    end
+  end)
+  check(item(C) and item(C).key == it.key, 'same episode')
+  outcome = nil
+  answer('Send')
+  inbox.answer_choice(1, function(o)
+    outcome = o
+  end)
+  wait_until(function()
+    return outcome
+  end, 5000, 'outcome of the answer')
+  eq(outcome, 'sent', 'the answer completes')
+  eq(taken, false, 'a feature action cannot start while an answer is sent')
+  check(not herdr.action_running(), 'the token is released afterwards')
 end)
 
 ---------------------------------------------------------------------------

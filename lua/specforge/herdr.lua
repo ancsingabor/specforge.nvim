@@ -194,17 +194,35 @@ end
 -- Actions (Feature 005)
 ---------------------------------------------------------------------------
 
-local live_action = nil -- token of the action now running, if any
+local live_action = nil -- the action now running, if any
 
---- Start an action the developer confirmed. Returns its token; an earlier
---- token stops being valid.
+-- An action reports back within its timeouts; one older than this is
+-- taken as lost, so actions never stay blocked.
+M.ACTION_MAX_MS = 120000
+
+--- The name of the action now running, or nil.
+function M.action_running()
+  if live_action and vim.uv.now() - live_action.started < M.ACTION_MAX_MS then
+    return live_action.name
+  end
+  return nil
+end
+
+--- Start an action the developer confirmed. Returns its token, or nil and
+--- the running action's name while another action runs: one action at a
+--- time, so a 005 feature action and an inbox answer never take each
+--- other's token (006 Review 1 B1).
 function M.begin_action(name)
-  live_action = { name = tostring(name) }
+  local running = M.action_running()
+  if running then
+    return nil, running
+  end
+  live_action = { name = tostring(name), started = vim.uv.now() }
   return live_action
 end
 
 function M.end_action(token)
-  if live_action == token then
+  if token and live_action == token then
     live_action = nil
   end
 end

@@ -1260,6 +1260,10 @@ local function gate(path)
     say('Another action is still running; wait for its message.')
     return false
   end
+  if inbox.sending() then
+    say('An inbox answer is being sent; wait for it.')
+    return false
+  end
   if not herdr_live() then
     say('Feature workspaces need Herdr: ' .. herdr_line())
     return false

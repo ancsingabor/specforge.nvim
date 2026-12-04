@@ -111,7 +111,66 @@ After each fix, the five offline suites passed (29 + 46 + 18 + 14 + 10).
 
 ## Independent Review 1
 
-_Not yet done._
+**Reviewer:** an independent agent with no access to the implementer's reasoning. It judged only against spec.md, plan.md, research.md, data-model.md, the three contracts, quickstart.md, tasks.md, verification.md and the constitution. Its probes used the fake Herdr server from `tests/support.lua` on sockets under `/tmp/sfr1-006-*`, with their own `XDG_STATE_HOME` and `HOME` and an empty `HERDR_PANE_ID`. The only real Herdr it ran was the isolated `tests/herdr_live.sh`. It did not use the network or change the repository, and it removed its temporary folders.
+
+**State reviewed:** `ed32e8c` on `006-inbox`, clean tree (the implementation, the dogfooding fixes F1–F8 and the dogfooding record). Runners, 2026-12-04:
+- observer 29, reader 46, agents 18, workspaces 14: all passed;
+- inbox: 10 passed, in each of 3 runs and a 4th inside `tests/offline.sh`;
+- `tests/offline.sh`: probe blocked; 29 + 46 + 18 + 14 + 10 passed;
+- `tests/herdr_live.sh`: `Q-live-005 ok`, `Q-live-006 ok`, `ok (0.9.5)`.
+
+**Requirements:**
+- **Met:** FR-001 to FR-013 (FR-003 with the F8 deviation, see L4; FR-010 and FR-012 best-effort, see L1–L3), SC-001 and SC-003 to SC-007.
+- **Not met:** FR-014, because an inbox answer breaks a running 005 action (B1). SC-002 is 3 keystrokes only with a picker where Enter takes the first item (N1).
+
+Checks that held up:
+- **Nothing is sent without a confirmation.** `pane.send_input` is reached only through `herdr.act` with the live token. Cancel, Escape, closing the dashboard while the confirmation is open, and an item that was not understood all send and record nothing.
+- **The re-check before sending** compares pane, `terminal_id`, kind, session, `state_change_seq` and still blocked against a fresh snapshot. It then compares the re-read fingerprint with the one the developer saw.
+- **The audit trail** is written and fsynced before the send, and a failed write stops the send.
+- **Input goes only to the item's pane.**
+- **Step validation** refused all of these: 5 steps, 2,001 characters, ESC, DEL, `F1`, `ab`, and a keys map. There is no automatic resend.
+- **What is stored:** context is never stored. Escape codes and C1 CSI are removed. `ghp_`, `sk-`, long mixed runs and `token=` are masked.
+- **File modes:** 0700 for the folder and 0600 for the files.
+- **Malformed Herdr replies** are handled safely.
+- **Lifecycle:** closing the dashboard closes the views, stops the timer and the watches, and clears the items.
+- **Vendor-agnostic rule:** it holds.
+- **R3** behaves as stated.
+
+**Blockers**
+- **B1: an inbox answer breaks a running 005 action (FR-014; the 005 token rule).**
+  - **Cause:** `herdr.begin_action` kept one global token, and a new action took it over. An inbox answer during a 005 start (which can wait up to 15 s in its `agent.start` retry) made the 005 action's next `herdr.act` raise.
+  - **Probe P1c:** `new_feature` with an agent, `busy_starts = 6`, and an inbox answer after the first `agent.start`. The answer was `sent`. The 005 outcome was `partial`, with `step internal: action method without the live action token: agent.start`. The worktree was created but no agent was started.
+  - **The reverse direction (P1b):** a `begin_action` during a 3-step free-text answer cut the answer after its first key.
+
+**Limitations**
+- **L1:** the `claude` preset counts any numbered list of 1., 2., … near the bottom as a menu, even with no `❯` cursor.
+- **L2:** an option starting with "Other" turns on free text. `t` would send that option's number, which answers at once (R4), and the text would land wherever came next.
+- **L3:** masking gaps (R9): `Authorization: Bearer …`, `X-Api-Key: …` (the `api-key` key), URL credentials `https://u:p4ss@host`, and the key `pass`.
+- **L4:** F8 deviates from FR-003. An item whose question was not read shows no context. This needs the maintainer's acceptance, or an amendment to FR-003.
+- **L5:** a transient misread changes the fingerprint and clears a skip. This is benign.
+
+**Notes**
+- **N1:** the confirmation is `vim.ui.select({'Send','Cancel'})`, not the `y`/`n` of R10 and the quickstart. With stock Neovim it takes `1<CR>`.
+- **N2:** `check_steps` uses `%c`, which misses UTF-8 C1 controls and U+2028 in typed text. The stored copy was cleaned, but the pane got the raw text.
+- **N3:** with Herdr not live, `1`–`9` still open a confirmation on the hidden stale item. Confirming then gives a safe `refused: herdr_unavailable`.
+- **N4:** `answer.id` is stored without `clean` and `mask`.
+- **N5:** a step with `keys = {}` and no text passes `check_steps`.
+- **N6:** a `pane.send_input` reply of the wrong type is recorded as `send failed: invalid`, although the outcome is really unknown, as with `transport`.
+
+**Deviations:** all those listed above are acceptable. F8 needs the maintainer's explicit acceptance (L4). R3, R4 and R9 are accurate as stated.
+
+**Verdict:** changes needed. B1 must be fixed, and Review 2 should check it with a regression test.
+
+### Fixes after Review 1
+
+- **B1:**
+  - `herdr.begin_action` now returns nil, with the running action's name, while another action holds the token. A token older than 2 minutes is taken as lost (`herdr.action_running`).
+  - The inbox refuses an answer while a feature action runs: notice "Not sent: a feature action is running; answer when it reports back.", outcome `busy`, nothing recorded. It checks after Send, and again just before the `authorized` record, with nothing able to run in between.
+  - The dashboard gate refuses 005 actions while an answer is being sent (`inbox.sending()`).
+  - `run_co` reports a failed first step with "another action is running" if it cannot take the token.
+  - Regression checks were added to I4, in both directions: a held 005 token refuses the answer with nothing sent or recorded, and a `begin_action` during an answer returns nil while every step is delivered.
+  - The 006 Herdr contract states the one-action-at-a-time rule.
+  - Runs after the fix: `tests/offline.sh` 29 + 46 + 18 + 14 + 10 passed (probe blocked); `tests/herdr_live.sh` `Q-live-005 ok`, `Q-live-006 ok`, `ok (0.9.5)`.
 
 ## Independent Review 2
 

@@ -410,6 +410,11 @@ function M.question_start(it)
   return '(question could not be read)'
 end
 
+--- Whether an answer is being checked or sent (005 actions wait for it).
+function M.sending()
+  return I.sending and true or false
+end
+
 --- How prompts name an item's agent: the feature, which tells apart
 --- several agents of one kind (dogfooding F4), otherwise the kind.
 function M.who(it)
@@ -658,6 +663,10 @@ function M.answer(it, ans, on_done)
       notice(it, 'Another answer is being sent; wait for it.')
       return done('busy')
     end
+    if herdr.action_running() then
+      notice(it, 'Not sent: a feature action is running; answer when it reports back.')
+      return done('busy')
+    end
     I.sending = true
     local function release(outcome)
       I.sending = false
@@ -686,6 +695,12 @@ function M.answer(it, ans, on_done)
       end
       if not M.check_steps(steps) then
         return refuse(it, rec, 'unsafe_input', release)
+      end
+      -- Checked before the authorized record, so a record is never left
+      -- without its send (Review 1 B1). Nothing runs in between.
+      if herdr.action_running() then
+        notice(it, 'Not sent: a feature action is running; answer when it reports back.')
+        return release('busy')
       end
       rec.type = 'authorized'
       local wrote, werr = audit.append(it.project, rec)

@@ -621,10 +621,19 @@ end
 --- plan: { action, project, feature, checkout, checkouts, authorized_by,
 --- steps }.
 local function run_co(plan)
-  local token = herdr.begin_action(plan.action)
+  local token, running = herdr.begin_action(plan.action)
   local ctx = { token = token, plan = plan }
   local done, failed = {}, false
+  if not token then
+    -- Another action (an inbox answer) holds the token: nothing is done.
+    done[1] = { step = plan.steps[1] and plan.steps[1].step or 'start', ok = false,
+      error = 'another action is running (' .. tostring(running) .. '); try again' }
+    failed = true
+  end
   local ok_pcall, perr = pcall(function()
+    if not token then
+      return
+    end
     for _, s in ipairs(plan.steps) do
       local ok, err, skipped = s.run(ctx)
       done[#done + 1] = { step = s.step, ok = ok and true or false, error = err, skipped = skipped,

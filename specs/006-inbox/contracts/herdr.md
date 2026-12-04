@@ -9,7 +9,7 @@ This extends the [004](../../004-herdr-agent-observer/contracts/herdr.md) and [0
 | `pane.read` | read (`ALLOWED`) | `{pane_id, source = "visible" \| "recent", lines?, format = "text", strip_ansi = true}` | `result.type == "pane_read"`, `result.read.text` (string), `result.read.truncated` (boolean) | Parsing the question, the context and the re-check before a send |
 | `pane.send_input` | action (`ACTIONS`, needs the live action token) | `{pane_id, text?, keys?}`, one call per delivery step | `result.type == "ok"` | Sending an answer |
 
-`pane.send_input` is called only from the inbox's send action, which calls `begin_action('inbox.answer')` after the developer confirms, and `end_action` when the send finishes. The 005 token rule therefore applies: no other code path can type into a pane (SC-004).
+`pane.send_input` is called only from the inbox's send action, which calls `begin_action('inbox.answer')` after the developer confirms, and `end_action` when the send finishes. The 005 token rule therefore applies: no other code path can type into a pane (SC-004). Only one action runs at a time (Review 1 B1): `begin_action` returns nil while another action holds the token (taken as lost after 2 minutes), so an inbox answer is refused while a 005 feature action runs, and a 005 action is refused while an answer is being sent.
 
 ## Snapshot fields now read
 
