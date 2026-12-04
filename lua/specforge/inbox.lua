@@ -636,7 +636,10 @@ function M.answer(it, ans, on_done)
   end
   local a = { kind = ans.kind, id = ans.id, text = ans.text, value = value }
   local shown = ans.kind == 'choice' and (ans.id .. ' ' .. agents.sanitize(value)) or agents.sanitize(value)
-  local prompt = cut_left(string.format('Send to %s: %s?', it.agent_name, shown), M.PROMPT_MAX)
+  -- The feature names the agent best when several of one kind run
+  -- (dogfooding F4); otherwise the agent's kind.
+  local who = it.feature ~= 'feature unknown' and agents.sanitize(it.feature) or it.agent_name
+  local prompt = cut_left(string.format('Send to %s: %s?', who, shown), M.PROMPT_MAX)
   local gen = I.gen
   vim.ui.select({ 'Send', 'Cancel' }, { prompt = prompt }, function(choice)
     if I.gen ~= gen then

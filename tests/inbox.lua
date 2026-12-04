@@ -507,7 +507,8 @@ test('I3: choice and free-text answers reach only their pane; cancel sends and r
     end, 3000, 'choice delivered, run ' .. run)
     eq(inputs(C)[run], { keys = { '2' } }, 'the adapter steps, run ' .. run)
     eq(#UI.prompts - before, 1, 'one confirmation: 2 keystrokes for a choice')
-    check(UI.prompts[#UI.prompts].prompt:find('Send to claude: 2 ', 1, true), 'prompt names agent and answer')
+    local pr = UI.prompts[#UI.prompts].prompt
+    check(pr:find('Send to claude: 2 ', 1, true) or pr:find(': 2 Yes', 1, true), 'prompt names agent and answer: ' .. pr)
     wait_until(function()
       return item(C) and item(C).key ~= it.key
     end, 3000, 're-blocked, run ' .. run)
