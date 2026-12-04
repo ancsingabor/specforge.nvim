@@ -295,9 +295,9 @@ local function setup(opts)
     pane(G, 'w1', { agent = 'codex', status = st, cwd = A, labels = { blocked = 'Waiting for approval' } }),
   }
   F = fake_herdr({ snapshot = snap(panes), screens = {
-    [C] = { visible = CLAUDE_PERM, recent = context(60) },
-    [L] = { visible = LINE_YN, recent = context(60) },
-    [G] = { visible = 'some screen\n', recent = context(60) },
+    [C] = { visible = context(60) .. '\n' .. CLAUDE_PERM },
+    [L] = { visible = context(60) .. '\n' .. LINE_YN },
+    [G] = { visible = context(60) .. '\nsome screen\n' },
   } })
   F.start()
   open_dashboard()
@@ -474,11 +474,15 @@ test('I2: opening an item shows question, choices and 15 context lines; context 
   check(view_has("  2  Yes, and don't ask again for git push commands"), 'numbered choices')
   check(view_has('Keys: 1–3 answer · s skip · f open pane'), 'key hint')
   check(view_has('Recent output (not stored)'), 'context marked')
-  check(not view_has('ctx line 45 ') and view_has('ctx line 46 '), 'exactly the last 15 lines')
+  -- The 15 lines just above the question on the visible screen: 12
+  -- context lines, the spinner, a blank and the box's top.
+  check(not view_has('ctx line 48 ') and view_has('ctx line 49 ') and view_has('ctx line 60 '),
+    'the 15 lines above the question')
+  check(view_has('  ✻ Thinking… (3s)'), 'the line just above the box')
   local reads = vim.tbl_filter(function(r)
     return r.method == 'pane.read' and r.params.source == 'recent'
   end, F.requests)
-  eq(reads[#reads].params.lines, 15, 'asked for 15 lines')
+  eq(#reads, 0, "Herdr's recent source is not used")
   -- Answer one, so the audit trail has a file, then look for context.
   key('k')
   answer('Send')

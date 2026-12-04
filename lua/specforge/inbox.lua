@@ -783,25 +783,47 @@ function M.selected()
   return list[1], list
 end
 
+--- The context lines from a visible screen: the lines just above the
+--- question when the adapter understood it, otherwise the last lines, so
+--- an unread menu can still be seen. Herdr's 'recent' source showed older
+--- scrollback, not what sits above the question (dogfooding F7).
+function M.context_from(screen, parse, n)
+  local lines = split_screen(screen)
+  while #lines > 0 and vim.trim(lines[#lines]) == '' do
+    table.remove(lines)
+  end
+  local stop = #lines
+  local first = parse and parse.understood and vim.split(parse.question or '', '\n', { plain = true })[1]
+  if first and first ~= '' then
+    for i = #lines, 1, -1 do
+      if lines[i]:find(first, 1, true) then
+        stop = i - 1
+        break
+      end
+    end
+  end
+  local out = {}
+  for i = math.max(1, stop - n + 1), stop do
+    out[#out + 1] = context_line(lines[i])
+  end
+  while #out > 0 and out[1] == '' do
+    table.remove(out, 1)
+  end
+  return out
+end
+
 local function read_context(it)
   local pane_id = it.pane_id
   V.context = { pane_id = pane_id, lines = nil }
   local gen = I.gen
-  herdr.read_pane(pane_id, 'recent', M.config().context_lines, function(err, text)
+  herdr.read_pane(pane_id, 'visible', nil, function(err, text)
     if I.gen ~= gen or not V.context or V.context.pane_id ~= pane_id then
       return
     end
     if err then
       V.context.error = agents.sanitize(err)
     else
-      local lines = split_screen(text)
-      while #lines > 0 and vim.trim(lines[#lines]) == '' do
-        table.remove(lines)
-      end
-      for i, l in ipairs(lines) do
-        lines[i] = context_line(l)
-      end
-      V.context.lines = lines
+      V.context.lines = M.context_from(text, it.parse, M.config().context_lines)
     end
     M._render_view()
   end)

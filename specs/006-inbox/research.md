@@ -32,7 +32,7 @@ Date: 2026-12-03. Every Herdr finding below was checked against **Herdr 0.9.5** 
   - The `--message` given to `pane report-agent --state blocked` did **not** show up as `state_labels`. Herdr's status text is therefore often missing, and must not be relied on.
 - **Decision:**
   - The adapter reads the question from `pane.read {source:"visible"}`.
-  - The context shown in the inbox (FR-003) is `pane.read {source:"recent", lines:40}`.
+  - The context shown in the inbox (FR-003) is `pane.read {source:"recent", lines:40}`. Changed in dogfooding (F7): with Claude Code, `recent` returned older scrollback rather than the lines above the question, so the context is now the 15 lines above the question on the `visible` screen, or its last 15 lines when the question is not understood.
   - Both are sanitized. Neither is stored.
   - The generic behaviour shows `state_labels.blocked` when Herdr gives one, and otherwise "question could not be read".
 - **Rationale:** a blocked agent's prompt is on the visible screen. The scrollback is only context.
