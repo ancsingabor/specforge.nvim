@@ -21,7 +21,11 @@ local audit = require('specforge.audit')
 
 local M = {}
 
-local HINTS = '[j/k] move  [Enter] expand/open  [n] new feature  [w] workspace  [A] agent  [X] close ws  [f] focus agent  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [i] inbox  [L] audit  [q] close'
+-- Two lines, so a normal window shows every key (dogfooding 006 F1).
+local HINTS = {
+  '[j/k] move  [Enter] expand/open  [n] new feature  [w] workspace  [A] agent  [X] close ws  [f] focus agent',
+  '[i] inbox  [L] audit  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [q] close',
+}
 local MAX_MESSAGES = 40
 
 local S = {
@@ -321,7 +325,9 @@ local function build()
     end
   end
   add('SpecForge — Spec Kit projects (read-only)')
-  add(HINTS)
+  for _, h in ipairs(HINTS) do
+    add(h)
+  end
   add(herdr_line())
   add('')
   if S.pending then

@@ -447,6 +447,9 @@ function M.open_view(filter, anchor_win)
   V.buf = buf
   local win = vim.api.nvim_open_win(buf, true, { split = 'below', win = anchor_win or -1 })
   vim.w[win].specforge_aux = true
+  for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no', list = false }) do
+    vim.api.nvim_set_option_value(opt, val, { scope = 'local', win = win })
+  end
   render()
   return buf
 end

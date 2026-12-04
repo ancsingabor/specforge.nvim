@@ -111,6 +111,26 @@ local CLAUDE_PERM = table.concat({
   '╰──────────────────────────────────────────────────────╯',
 }, '\n')
 
+-- The newer permission layout: a rule above, a tip line, dashed rules
+-- around the command, no box (dogfooding 006 F2). Synthetic.
+local CLAUDE_PERM2 = table.concat({
+  '● Removing a scratch file',
+  '',
+  '────────────────────────────────────────────────────────',
+  ' Bash command',
+  ' Tip: a hint line from the agent',
+  ' Remove the scratch file',
+  ' ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌',
+  ' rm scratch.txt',
+  ' ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌',
+  ' Do you want to proceed?',
+  ' ❯ 1. Yes',
+  '   2. Yes, and always allow access to this folder',
+  '   3. No',
+  '',
+  ' Esc to cancel · Tab to amend',
+}, '\n')
+
 local CLAUDE_MULTI = table.concat({
   ' ☐ Storage',
   '',
@@ -316,12 +336,19 @@ test('A1: claude and line presets on synthetic screens', function()
   -- Permission menu.
   local p = claude.read(lines(CLAUDE_PERM))
   check(p.understood, 'permission menu understood')
-  eq(p.question, 'Do you want to proceed?', 'permission question')
+  eq(p.question, 'Bash command\ngit push origin 006-inbox\nPush the branch\nDo you want to proceed?',
+    'permission question with its command')
   eq(#p.choices, 3, 'three options')
   eq(p.choices[2], { id = '2', label = "Yes, and don't ask again for git push commands" }, 'second option')
   eq(p.free_text, false, 'no free text without a type-something option')
   eq(claude.deliver(p, { kind = 'choice', id = '2' }), { { keys = { '2' } } }, 'choice by its number key')
   check(claude.deliver(p, { kind = 'text', text = 'x' }) == nil, 'no free text on a permission menu')
+  -- The newer permission layout: rules and the tip line left out.
+  local p2 = claude.read(lines(CLAUDE_PERM2))
+  check(p2.understood, 'newer permission menu understood')
+  eq(p2.question, 'Bash command\nRemove the scratch file\nrm scratch.txt\nDo you want to proceed?',
+    'newer permission question')
+  eq(#p2.choices, 3, 'three options in the newer layout')
   -- Multiple choice with "Type something".
   p = claude.read(lines(CLAUDE_MULTI))
   check(p.understood, 'multiple choice understood')
@@ -377,7 +404,7 @@ test('I1: every blocked agent listed with its fields, oldest first, updates with
   eq({ l.project, l.feature, l.agent_name }, { B, '003-a', 'fakeagent' }, 'line item fields')
   eq({ g.project, g.feature, g.agent_name }, { A, 'feature unknown', 'codex' }, 'unknown-kind item fields')
   check(inbox.age(c):match('^%d+s$'), 'waiting time shown')
-  eq(inbox.question_start(c), 'Do you want to proceed?', 'claude question')
+  eq(inbox.question_start(c), 'Bash command · git push origin 006-inbox · Push the branch · Do you want to proceed?', 'claude question, every line')
   eq(inbox.question_start(l), 'Do you want to proceed? [y/n]', 'line question')
   eq(inbox.question_start(g), 'Waiting for approval', "generic shows Herdr's status text")
   wait_until(function()
@@ -566,7 +593,7 @@ test('I4: changes between opening and confirming refuse the send, with a notice 
     wait_until(function()
       local it = ready(C)
       return it and it.seq == base.agents[1].state_change_seq
-        and inbox.question_start(it) == 'Do you want to proceed?'
+        and inbox.question_start(it) == 'Bash command · git push origin 006-inbox · Push the branch · Do you want to proceed?'
     end, 6000, 'baseline for ' .. name)
     inbox._view.sel = C
     NOTES = {}

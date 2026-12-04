@@ -616,7 +616,7 @@ test('A8/A9: f focuses the agent pane; gone pane; non-agent row; allow-list', fu
   wait_until(function()
     return has('(pane w1:p2)')
   end, 5000, 'agents')
-  check(lines()[2]:find('[f] focus agent', 1, true), 'hint line')
+  check(lines()[2]:find('[f] focus agent', 1, true) and lines()[3]:find('[q] close', 1, true), 'hint lines')
   goto_row('g:w1:p1')
   press('f')
   wait_until(function()

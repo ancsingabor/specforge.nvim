@@ -400,8 +400,9 @@ function M.question_start(it)
     return '(reading…)'
   end
   if it.parse.understood then
-    local q = M.display(it.parse)
-    return q[1] or ''
+    -- Every question line, joined, so a permission prompt shows its
+    -- command and not only "Do you want to proceed?" (dogfooding F2).
+    return table.concat((M.display(it.parse)), ' · ')
   end
   if it.blocked_label then
     return it.blocked_label
@@ -875,8 +876,18 @@ function M._render_view()
       if ctx.error then
         add('  (could not be read: ' .. ctx.error .. ')')
       elseif ctx.lines then
+        -- Runs of blank lines are shown as one.
+        local blank = false
         for _, l in ipairs(ctx.lines) do
-          add('  ' .. l)
+          if l == '' then
+            if not blank then
+              add('')
+            end
+            blank = true
+          else
+            add('  ' .. l)
+            blank = false
+          end
         end
       else
         add('  (reading…)')
@@ -1033,7 +1044,7 @@ function M.open_view(pane_id, anchor_win)
   V.buf = buf
   local win = vim.api.nvim_open_win(buf, true, { split = 'below', win = anchor_win or -1 })
   vim.w[win].specforge_aux = true
-  for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no' }) do
+  for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no', list = false }) do
     vim.api.nvim_set_option_value(opt, val, { scope = 'local', win = win })
   end
   M._render_view()

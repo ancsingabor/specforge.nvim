@@ -23,6 +23,17 @@ local function is_border(raw)
   return raw:find('╭', 1, true) or raw:find('╰', 1, true) or raw:find('───', 1, true) or raw:find('━━━', 1, true)
 end
 
+-- Characters a horizontal rule is drawn with.
+local RULE = { '─', '━', '╌', '╍', '┄', '┅', '┈', '┉', '═', '-', '=', '_', '·', ' ' }
+
+--- Whether a line is only a rule.
+local function is_rule(s)
+  for _, ch in ipairs(RULE) do
+    s = s:gsub(vim.pesc(ch), '')
+  end
+  return s == ''
+end
+
 --- The number and label of an option line ("❯ 1. Yes", "  2. No"), or nil.
 local function option(raw)
   local s = strip_box(raw)
@@ -85,8 +96,12 @@ function M.read(screen)
     return not_understood()
   end
   -- The question: non-empty lines above the menu, up to a blank line or a
-  -- box border, at most 6.
+  -- box border, at most 6. Rule lines and "Tip:" lines are left out. A
+  -- permission prompt ("Do you want to …?") reads on past blank lines up to
+  -- its border, so the command it asks about is part of the question
+  -- (dogfooding 006 F2).
   local q = {}
+  local permission = false
   for j = first - 1, 1, -1 do
     local raw = screen[j]
     if is_border(raw) then
@@ -94,11 +109,14 @@ function M.read(screen)
     end
     local s = strip_box(raw)
     if s == '' then
-      if #q > 0 then
+      if #q > 0 and not permission then
         break
       end
-    else
+    elseif not is_rule(s) and not s:match('^Tip:') then
       table.insert(q, 1, s)
+      if #q == 1 and s:match('^Do you want to .*%?$') then
+        permission = true
+      end
       if #q == M.MAX_QUESTION then
         break
       end
