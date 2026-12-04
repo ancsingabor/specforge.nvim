@@ -198,7 +198,42 @@ Runs after these fixes: `tests/offline.sh` 29 + 46 + 18 + 14 + 10 passed (probe 
 
 ## Independent Review 2
 
-_Not yet done._
+**Reviewer:** an independent agent, under the same rules as Review 1. It used the fake Herdr from `tests/support.lua` on sockets under `/tmp/sfr2-006-*`, with its own `XDG_*` and `HOME` and `HERDR_PANE_ID` unset. The only real Herdr it ran was the isolated `tests/herdr_live.sh`. It did not change the repository, and it deleted its temporary folders.
+
+**State reviewed:** `8a0ef06` on `006-inbox`, clean tree, together with `git diff ed32e8c..8a0ef06`. Runners, 2026-12-04:
+- `tests/offline.sh`: probe blocked; 29 + 46 + 18 + 14 + 10 passed;
+- `tests/inbox.lua`: 10 passed in each of 2 more runs on its own;
+- `tests/herdr_live.sh`: `Q-live-005 ok`, `Q-live-006 ok`, `ok (0.9.5)`.
+
+**B1: confirmed fixed, in both directions.** Both I4 regression checks pass. The reviewer also ran these probes:
+- **P1c:** an inbox answer during a 005 start with an agent (`busy_starts = 6`). The answer was `busy`: nothing was sent and nothing was recorded. The 005 action finished `ok` and released the token. A later answer was `sent`.
+- **P1b:** a `begin_action` during a 3-step free-text answer returned `nil, 'inbox.answer'`, and all 3 steps arrived (`sent`).
+- **Gate:** while an answer was being sent, the dashboard's `n` asked nothing and sent nothing.
+- **Reverse direction:** while an answer held the token, `workspaces.start` failed with "another action is running (inbox.answer)" and ran no step.
+
+**Review 1 fixes:** L1, L2, L3, N2, N3, N5, N6 and N1 all hold. The reviewer also checked:
+- **L3:** what is masked: Bearer and Basic credentials, including `Proxy-Authorization`; `X-Api-Key`; `api-key=`; URL passwords (`https`, `postgres`); and `pass`, `db_pass` and `DB_PASS`. What stays unmasked: `bearer token`, `basic setup`, `compass`, `tests passed: 3`, `ssh://git@…` and `localhost:3000/a@b`.
+- **N2:** U+0085, U+009B, U+2028, U+2029, TAB and DEL are refused, while é, ő, NBSP and emoji are accepted.
+
+**Requirements:** FR-001 to FR-014 and SC-001 to SC-007 are met. FR-014 is now met because B1 is fixed. The accepted deviations are L4 (F8), L5 and N4. FR-010 and FR-012 are best-effort.
+
+**New findings**
+- **R-L1: closing the dashboard while an action request is in flight leaves the action token held for up to 2 minutes.** This is a regression from the B1 fix.
+  - **Cause:** `herdr.stop()` cancels in-flight requests without calling back, so `end_action` never runs.
+  - **Effect after reopening:** answers are refused as `busy` with a misleading notice, and 005 actions fail with "another action is running". The 2-minute rule clears it.
+- **R-L2: residual masking gap.** With another scheme (`Authorization: Token abc123def456`), or with an all-lowercase credential (`Bearer abcdefghijklmnop`), only the scheme word is masked. This is best-effort; long runs that contain digits are still caught.
+- **R-N1:** `contracts/adapter.md` and research R9 were not updated for L1, L2 and L3:
+  - the contract still says "other" turns on free text, and does not mention the cursor;
+  - R9 does not list the new masking rules.
+- **R-N2: over-masking, the safe direction.** `Use Basic Authentication here` becomes `Use Basic [masked] here`, and `pass: 42` becomes `pass: [masked]`.
+- **R-N3 (uncertain):** `>` counts as a cursor. An echoed `> 1. do X` / `2. do Y` near the bottom could be read as a menu. The Send/Cancel confirmation still shows the choice.
+- **R-N4 (synthetic trigger only):** if anything raised inside the send callback, `sending` would stay true until the dashboard closes, and that would also block 005 actions. It was reproduced only by making `audit.append` raise; the real `append` is fully guarded.
+
+**Verdict:** accept. Recommended before the merge, but not required:
+- fix R-L1;
+- update `contracts/adapter.md` and research R9 (R-N1).
+
+R-L2, R-N2, R-N3 and R-N4 can be accepted as limitations.
 
 ## Maintainer decision
 
