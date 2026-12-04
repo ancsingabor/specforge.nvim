@@ -172,6 +172,30 @@ Checks that held up:
   - The 006 Herdr contract states the one-action-at-a-time rule.
   - Runs after the fix: `tests/offline.sh` 29 + 46 + 18 + 14 + 10 passed (probe blocked); `tests/herdr_live.sh` `Q-live-005 ok`, `Q-live-006 ok`, `ok (0.9.5)`.
 
+### Decisions and fixes for the rest of Review 1
+
+The maintainer accepted the recommendations on 2026-12-04:
+- **L1, fixed:** the `claude` preset reads a numbered list as a menu only when one option has the cursor (`❯` or `>`). A1 now checks that a plain list is not read as a menu.
+- **L2, fixed:** only "Type something" turns on free text. An "Other …" option is an ordinary choice. Checked in A1.
+- **L3, fixed:** masking now also covers:
+  - `Bearer` and `Basic` credentials of at least 8 characters that look like one (a digit, `=+/`, or mixed case), so "bearer token" or "basic setup" stay unmasked;
+  - URL passwords (`scheme://user:[masked]@host`);
+  - the keys `api-key` and `authorization`;
+  - `pass` as a word of its own (`pass`, `db_pass`), not `passed` or `compass`.
+
+  I8 adds a Bearer credential and a URL password to the screen and checks that neither is stored.
+- **N2, fixed:** `check_steps` refuses C1 controls and U+2028/U+2029 in text. Checked in I6.
+- **N3, fixed:** with Herdr not live, `1`–`9` and `t` say "Not sent: Herdr is not available." and offer no confirmation. There is no separate test: the item is hidden in that state, and the send path's `herdr_unavailable` refusal is covered by I4.
+- **N5, fixed:** a step with no keys and no text is refused. Checked in I6.
+- **N6, fixed:** a `pane.send_input` reply of the wrong shape is recorded as `send_failed` with error `unknown_reply`, with the notice "Herdr's reply was not understood; the outcome is unknown". The audit view shows `outcome unknown: …` for it and for `transport`.
+- **L4, accepted:** an item whose question was not read shows no screen text (F8, the maintainer's decision). This is a recorded deviation from FR-003.
+- **L5, accepted:** a transient misread can clear a skip.
+- **N1:** research R10 and quickstart I3 now describe the Send/Cancel confirmation.
+- **N4, accepted:** `answer.id` is stored as the adapter gives it. The presets give only digits and `y`/`n`.
+
+Runs after these fixes: `tests/offline.sh` 29 + 46 + 18 + 14 + 10 passed (probe blocked), `inbox.lua` 10 passed in 2 more runs on its own, and `tests/herdr_live.sh` `Q-live-005 ok`, `Q-live-006 ok`, `ok (0.9.5)`.
+
+
 ## Independent Review 2
 
 _Not yet done._

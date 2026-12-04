@@ -37,14 +37,15 @@ end
 --- The number and label of an option line ("❯ 1. Yes", "  2. No"), or nil.
 local function option(raw)
   local s = strip_box(raw)
+  local cursor = false
   if s:sub(1, #'❯') == '❯' then
-    s = s:sub(#'❯' + 1)
+    s, cursor = s:sub(#'❯' + 1), true
   elseif s:sub(1, 1) == '>' then
-    s = s:sub(2)
+    s, cursor = s:sub(2), true
   end
   local n, label = s:match('^%s*(%d)%.%s+(.+)$')
   if n then
-    return n, vim.trim(label)
+    return n, vim.trim(label), cursor
   end
 end
 
@@ -86,12 +87,14 @@ function M.read(screen)
   local want = n
   local i = last
   local gap = 0
+  local has_cursor = false
   while i >= 1 and want >= 1 do
-    local num, label = option(screen[i])
+    local num, label, cursor = option(screen[i])
     if num then
       if tonumber(num) ~= want then
         return not_understood()
       end
+      has_cursor = has_cursor or cursor
       found[want] = { id = num, label = label }
       first = i
       want = want - 1
@@ -104,7 +107,9 @@ function M.read(screen)
     end
     i = i - 1
   end
-  if want ~= 0 or not first then
+  -- A menu has its cursor (❯) on one option; a plain numbered list in the
+  -- output does not (Review 1 L1).
+  if want ~= 0 or not first or not has_cursor then
     return not_understood()
   end
   -- The question: non-empty lines above the menu, up to a blank line or a
@@ -149,7 +154,9 @@ function M.read(screen)
   for k = 1, n do
     choices[k] = found[k]
     local l = found[k].label
-    if l:match('[Tt]ype something') or l:match('^[Oo]ther') then
+    -- Only "Type something": an option such as "Other approach" answers
+    -- at once when its number is pressed (Review 1 L2).
+    if l:match('[Tt]ype something') then
       free = { multiline = false }
     end
   end
@@ -158,7 +165,7 @@ end
 
 local function free_option(parse)
   for _, c in ipairs(parse.choices or {}) do
-    if c.label:match('[Tt]ype something') or c.label:match('^[Oo]ther') then
+    if c.label:match('[Tt]ype something') then
       return c.id
     end
   end

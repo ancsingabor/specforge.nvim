@@ -55,7 +55,8 @@ end
 
 local MASK = '[masked]'
 local PREFIXES = { 'sk%-', 'ghp_', 'gho_', 'ghs_', 'github_pat_', 'glpat%-', 'xox[abpr]%-', 'AKIA', 'AIza' }
-local SECRET_KEYS = { 'password', 'passwd', 'secret', 'token', 'api_key', 'apikey' }
+local SECRET_KEYS = { 'password', 'passwd', 'secret', 'token', 'api_key', 'apikey', 'api-key',
+  'authorization' }
 
 local function secret_key(k)
   k = k:lower()
@@ -64,7 +65,8 @@ local function secret_key(k)
       return true
     end
   end
-  return false
+  -- "pass" only as a word of its own (not "passed" or "compass").
+  return k == 'pass' or k:match('[_%.%-]pass$') ~= nil or k:match('^pass[_%.%-]') ~= nil
 end
 
 --- Replace text that looks like a secret with [masked] (best-effort, R9).
@@ -81,6 +83,17 @@ function M.mask(s)
   for _, pre in ipairs(PREFIXES) do
     s = s:gsub('%f[%w]' .. pre .. '[%w_%-]+', MASK)
   end
+  -- Bearer and Basic credentials, and passwords in URLs (Review 1 L3).
+  -- A credential is at least 8 characters, so "bearer token" or "basic
+  -- setup" stay as they are unless the word after looks like one.
+  local function cred(pre, v)
+    if #v >= 8 and (v:find('%d') or v:find('[=%+/]') or (v:find('%l') and v:find('%u'))) then
+      return pre .. MASK
+    end
+  end
+  s = s:gsub('([Bb]earer%s+)([%w%._~%+/=%-]+)', cred)
+  s = s:gsub('([Bb]asic%s+)([%w%+/=]+)', cred)
+  s = s:gsub('(%a[%w%+%.%-]*://[^%s/:@]+:)[^%s/@]+@', '%1' .. MASK .. '@')
   -- key=value and key: value, where the key names a secret.
   s = s:gsub('([%w_%.%-]+)(["\']?%s*[=:]%s*)(["\']?)([^%s"\',;]+)', function(k, sep, q, v)
     if secret_key(k) and v ~= MASK then
@@ -208,6 +221,9 @@ local function outcome_text(e)
   elseif last.type == 'not_confirmed' then
     return 'not confirmed'
   elseif last.type == 'send_failed' then
+    if last.error == 'transport' or last.error == 'unknown_reply' then
+      return 'outcome unknown: ' .. tostring(last.error)
+    end
     return 'send failed: ' .. tostring(last.error)
   end
   return 'sent'

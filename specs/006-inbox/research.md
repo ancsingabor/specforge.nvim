@@ -148,11 +148,11 @@ Date: 2026-12-03. Every Herdr finding below was checked against **Herdr 0.9.5** 
     - `f`: open the pane.
     - `L`: open the audit trail.
     - `q`: close.
-  - **Confirmation:** one prompt, short, with the key information at the end, following the LazyVim lesson from 005: `Send to <agent>: <answer>?` with `y`/`n`.
+  - **Confirmation:** one prompt, short, with the key information at the end, following the LazyVim lesson from 005: `Send to <agent>: <answer>?`. As built, it is a `vim.ui.select` of Send and Cancel, so with LazyVim's picker Enter takes Send; with stock Neovim it takes `1<CR>` (Review 1 N1). The prompt names the feature (dogfooding F4).
   - **Audit trail:** `L` on a dashboard project or feature row opens it filtered to that project or feature.
 - **Keystrokes (SC-002):**
-  - A choice is `<number>`, `y`: 2 keys.
-  - Free text is `t`, the text, `<CR>`, `y`: 3 keys plus the text.
+  - A choice is `<number>`, then Send: 2 keys with a picker where Enter takes the first item.
+  - Free text is `t`, the text, `<CR>`, then Send: 3 keys plus the text with such a picker.
 
 ## R11 — Testing
 

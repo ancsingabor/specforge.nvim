@@ -363,6 +363,12 @@ test('A1: claude and line presets on synthetic screens', function()
   eq(#p2.choices, 3, 'three options in the newer layout')
   -- A multi-select menu is not answered from the inbox.
   check(not claude.read(lines(CLAUDE_MULTISELECT)).understood, 'multi-select menu not understood')
+  -- A numbered list with no menu cursor is not a menu (Review 1 L1).
+  check(not claude.read(lines('Steps to take:\n1. Read the spec\n2. Write the plan\n3. Run tests\n\n> ')).understood,
+    'a plain numbered list is not understood')
+  -- "Other …" is an ordinary option, not free text (Review 1 L2).
+  local other = claude.read(lines('Which approach?\n\n❯ 1. Rewrite\n  2. Other approach: patch\n'))
+  check(other.understood and other.free_text == false, '"Other" does not turn on free text')
   -- Multiple choice with "Type something".
   p = claude.read(lines(CLAUDE_MULTI))
   check(p.understood, 'multiple choice understood')
@@ -759,6 +765,10 @@ package.preload['sftest.bad'] = function()
         return { { text = 'rm -rf x\n' } }
       elseif BAD.mode == 'key' then
         return { { keys = { 'F13' } } }
+      elseif BAD.mode == 'c1' then
+        return { { text = 'ok\194\155[2J' } }
+      elseif BAD.mode == 'empty' then
+        return { { keys = {} } }
       end
       return { { keys = { '1' } }, { keys = { '1' } }, { keys = { '1' } }, { keys = { '1' } }, { keys = { '1' } } }
     end,
@@ -791,7 +801,7 @@ test('I6: no adapter, a preset turned off, an unread screen and a raising adapte
     eq(#entries(), 0, 'nothing recorded')
     -- Unsafe steps.
     vim.g.specforge = { inbox = { adapters = { fakeagent = 'line', claude = 'sftest.bad' } } }
-    for _, mode in ipairs({ 'newline', 'key', 'five' }) do
+    for _, mode in ipairs({ 'newline', 'key', 'five', 'c1', 'empty' }) do
       BAD.mode = mode
       reblock(C, function(it)
         return it.adapter.name == 'bad' and it.parse.understood
@@ -873,7 +883,8 @@ local PEM_BODY = 'MIIEowIBAAKCAQEAabcdef'
 
 test('I8: one entry per answer with every field; secrets and escapes never stored; cut at 500; filters', function()
   setup()
-  F.set_screen(L, 'visible', 'Use ' .. GHP .. ' with api_key=hunter2hunter2 \27[31mnow\27[0m? [y/n]\n>')
+  F.set_screen(L, 'visible', 'Use ' .. GHP .. ' with api_key=hunter2hunter2 \27[31mnow\27[0m,'
+    .. ' Authorization: Bearer zq81LKmw2x, https://u:pw9secret@host? [y/n]\n>')
   reblock(L, function(it)
     return inbox.question_start(it):find('Use ', 1, true)
   end)
@@ -941,7 +952,7 @@ test('I8: one entry per answer with every field; secrets and escapes never store
   eq(bit.band(uv.fs_stat(dir).mode, 511), 448, 'audit folder has mode 0700')
   -- Masking.
   local bytes = stored_bytes()
-  for _, secret in ipairs({ GHP, 'hunter2hunter2', PEM_BODY, SK, '\27', '[31m' }) do
+  for _, secret in ipairs({ GHP, 'hunter2hunter2', PEM_BODY, SK, '\27', '[31m', 'zq81LKmw2x', 'pw9secret' }) do
     check(not bytes:find(secret, 1, true), 'not stored: ' .. vim.inspect(secret))
   end
   check(bytes:find('[masked]', 1, true), 'masked marker present')

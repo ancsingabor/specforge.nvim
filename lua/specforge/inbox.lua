@@ -161,7 +161,15 @@ function M.check_steps(steps)
     if type(s) ~= 'table' or (s.text == nil and s.keys == nil) then
       return nil, unsafe
     end
-    if s.text ~= nil and (type(s.text) ~= 'string' or s.text:find('%c') or #s.text > M.MAX_STEP_TEXT) then
+    if s.text ~= nil and (type(s.text) ~= 'string' or s.text:find('%c') or #s.text > M.MAX_STEP_TEXT
+        -- C1 controls and the Unicode line and paragraph separators
+        -- (Review 1 N2).
+        or s.text:find('\194[\128-\159]') or s.text:find('\226\128[\168\169]')) then
+      return nil, unsafe
+    end
+    -- A step that sends nothing (Review 1 N5).
+    local has_keys = type(s.keys) == 'table' and #s.keys > 0
+    if not has_keys and (s.text == nil or s.text == '') then
       return nil, unsafe
     end
     if s.keys ~= nil then
@@ -518,6 +526,7 @@ local SEND_ERRORS = {
   pane_not_found = "the agent's pane is gone",
   invalid_key = 'the adapter asked for a key Herdr does not know',
   transport = 'Herdr did not answer; the outcome is unknown',
+  unknown_reply = "Herdr's reply was not understood; the outcome is unknown",
 }
 
 --- Cut from the left so that the end (the answer) stays visible.
@@ -743,6 +752,11 @@ function M.answer(it, ans, on_done)
         end
         local called, cerr = pcall(herdr.act, 'pane.send_input', params, token, function(err)
           if err then
+            if err.code == 'invalid' then
+              -- A reply of the wrong shape: the input may have arrived
+              -- (Review 1 N6).
+              err = { code = 'unknown_reply', message = err.message }
+            end
             return finish(err)
           end
           sent = sent + 1
@@ -985,6 +999,11 @@ function M.answer_choice(n, on_done)
   if not it then
     return on_done and on_done('none')
   end
+  -- The view hides the items while Herdr is not live (Review 1 N3).
+  if not M.herdr_state() then
+    notice(it, 'Not sent: Herdr is not available.')
+    return on_done and on_done('herdr_unavailable')
+  end
   local parse = it.parse
   if not parse or not parse.understood then
     notice(it, UNREAD)
@@ -1002,6 +1021,11 @@ function M.answer_text(on_done)
   local it = M.selected()
   if not it then
     return on_done and on_done('none')
+  end
+  -- The view hides the items while Herdr is not live (Review 1 N3).
+  if not M.herdr_state() then
+    notice(it, 'Not sent: Herdr is not available.')
+    return on_done and on_done('herdr_unavailable')
   end
   local parse = it.parse
   if not parse or not parse.understood then
