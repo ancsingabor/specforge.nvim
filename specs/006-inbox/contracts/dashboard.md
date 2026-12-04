@@ -48,7 +48,7 @@ Choices
   3  No, and tell Claude what to do differently
 Keys: 1–3 answer · t text · s skip · f open pane
 Recent output (not stored)
-  …40 lines, sanitized…
+  …15 lines, sanitized…
 ```
 
 **Keys:**

@@ -30,7 +30,7 @@
 | --- | --- |
 | FR-001 | I1 (section above the projects, every field, oldest first; the view lists the same items), I7 (skipped last, `~`) |
 | FR-002 | I1 (appear and disappear within 2 s, also with the inbox view open; the dashboard buffer survives) |
-| FR-003 | I2 (question labelled "reported by the agent", numbered choices, the last 40 lines of context marked "not stored"; no context in any stored file) |
+| FR-003 | I2 (question labelled "reported by the agent", numbered choices, the last 15 lines of context marked "not stored"; no context in any stored file) |
 | FR-004 | I3 (one confirmation naming agent and answer; cancel and Escape send and record nothing), I6 (no confirmation offered when not understood) |
 | FR-005 | I4 (unblocked, seq bumped, terminal replaced, another question, pane closed, Herdr stopped: nothing sent, notice, refused record; a spinner-only change sends), I3 (only the item's pane receives input) |
 | FR-006 | I5 (`not_confirmed` after `confirm_ms` with the "press f" notice and no resend; `confirmed` when the agent leaves `blocked`) |

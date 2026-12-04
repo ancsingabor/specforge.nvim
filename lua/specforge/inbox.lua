@@ -65,7 +65,7 @@ function M.config()
   return {
     adapters = adapters,
     confirm_ms = positive(g.confirm_ms, 10000),
-    context_lines = positive(g.context_lines, 40),
+    context_lines = positive(g.context_lines, 15), -- 40 before dogfooding F6
   }
 end
 

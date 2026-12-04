@@ -98,4 +98,4 @@ Common fields on every record: `v = 1`, `id` (random, 16 hex digits), `time` (IS
 | --- | --- | --- |
 | `adapters` | `{ claude = 'claude' }` | Maps Herdr agent kind to a preset name (`claude`, `line`, `generic`), a Lua module name, or `false` |
 | `confirm_ms` | `10000` | FR-006 |
-| `context_lines` | `40` | FR-003 |
+| `context_lines` | `15` (40 before dogfooding F6) | FR-003 |

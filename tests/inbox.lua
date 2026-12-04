@@ -451,7 +451,7 @@ end)
 -- I2: details and context, never stored
 ---------------------------------------------------------------------------
 
-test('I2: opening an item shows question, choices and 40 context lines; context never stored', function()
+test('I2: opening an item shows question, choices and 15 context lines; context never stored', function()
   setup()
   -- All three blocked together: ordered by pane ID, so G, L, C.
   open_inbox(G)
@@ -474,11 +474,11 @@ test('I2: opening an item shows question, choices and 40 context lines; context 
   check(view_has("  2  Yes, and don't ask again for git push commands"), 'numbered choices')
   check(view_has('Keys: 1–3 answer · s skip · f open pane'), 'key hint')
   check(view_has('Recent output (not stored)'), 'context marked')
-  check(not view_has('ctx line 20 ') and view_has('ctx line 21 '), 'exactly the last 40 lines')
+  check(not view_has('ctx line 45 ') and view_has('ctx line 46 '), 'exactly the last 15 lines')
   local reads = vim.tbl_filter(function(r)
     return r.method == 'pane.read' and r.params.source == 'recent'
   end, F.requests)
-  eq(reads[#reads].params.lines, 40, 'asked for 40 lines')
+  eq(reads[#reads].params.lines, 15, 'asked for 15 lines')
   -- Answer one, so the audit trail has a file, then look for context.
   key('k')
   answer('Send')
