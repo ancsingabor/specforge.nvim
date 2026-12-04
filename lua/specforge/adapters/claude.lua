@@ -48,6 +48,18 @@ local function option(raw)
   end
 end
 
+local CHECKBOX = { '[ ]', '[x]', '[X]', '[✓]', '[✔]', '☐', '☑', '☒', '◻', '◼' }
+
+--- Whether an option label starts with a check box.
+local function is_checkbox(label)
+  for _, b in ipairs(CHECKBOX) do
+    if label:sub(1, #b) == b then
+      return true
+    end
+  end
+  return false
+end
+
 local function not_understood()
   return { understood = false, question = '', choices = {}, free_text = false }
 end
@@ -124,6 +136,14 @@ function M.read(screen)
   end
   if #q == 0 then
     return not_understood()
+  end
+  -- A multi-select menu ("[ ] Apple"): a number key only ticks a box, so
+  -- the inbox does not answer it; the developer opens the pane
+  -- (dogfooding 006 F5).
+  for k = 1, n do
+    if is_checkbox(found[k].label) then
+      return not_understood()
+    end
   end
   local choices, free = {}, false
   for k = 1, n do

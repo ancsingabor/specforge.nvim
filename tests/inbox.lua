@@ -145,6 +145,18 @@ local CLAUDE_MULTI = table.concat({
   'Enter to select · ↑/↓ to navigate · Esc to cancel',
 }, '\n')
 
+-- A multi-select menu: numbers only tick boxes (dogfooding 006 F5). Synthetic.
+local CLAUDE_MULTISELECT = table.concat({
+  'Which toppings do you want? Select all that apply.',
+  '',
+  '❯ 1. [ ] Cheese',
+  '  2. [✔] Olives',
+  '  3. [ ] Type something',
+  '  4. Submit',
+  '',
+  'Enter to select · ↑/↓ to navigate · Esc to cancel',
+}, '\n')
+
 local LINE_YN = 'Working on it...\n\nDo you want to proceed? [y/n]\n> '
 
 local function context(n, tag)
@@ -349,6 +361,8 @@ test('A1: claude and line presets on synthetic screens', function()
   eq(p2.question, 'Bash command\nRemove the scratch file\nrm scratch.txt\nDo you want to proceed?',
     'newer permission question')
   eq(#p2.choices, 3, 'three options in the newer layout')
+  -- A multi-select menu is not answered from the inbox.
+  check(not claude.read(lines(CLAUDE_MULTISELECT)).understood, 'multi-select menu not understood')
   -- Multiple choice with "Type something".
   p = claude.read(lines(CLAUDE_MULTI))
   check(p.understood, 'multiple choice understood')
