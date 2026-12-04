@@ -225,7 +225,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
 - [X] T029 Run `tests/offline.sh` and `tests/herdr_live.sh`, and record the results and the commit in `specs/006-inbox/verification.md`.
 - [X] T030 Check that no file in the repository contains a real agent screen, and that `git grep -n -i "claude" -- lua/ ':!lua/specforge/provider.lua'` shows only the default mapping table in `lua/specforge/inbox.lua` and the preset `lua/specforge/adapters/claude.lua`. `provider.lua` is excluded because Feature 002 already uses `claude` there as a provider preset, which is allowed. This checks constitution VII and spec FR-007.
 - [X] T031 Commit the work on branch `006-inbox`, with the message `feat(006): human inbox` and the attribution lines.
-- [ ] T032 Dogfooding (SC-007), done by the maintainer, step by step as in the [quickstart](quickstart.md):
+- [X] T032 Dogfooding (SC-007), done by the maintainer, step by step as in the [quickstart](quickstart.md):
   - Confirm the `claude` preset's keys for a permission prompt and a multiple-choice question (R4). Adjust `lua/specforge/adapters/claude.lua` and its A1 fixtures if needed.
   - Record findings in `specs/006-inbox/verification.md`.
 

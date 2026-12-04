@@ -48,7 +48,7 @@
 | SC-004 | I3, I4, I6, I7 (`server.inputs` checked in each), and `pane.send_input` is an action method (`herdr.act` needs the live token) |
 | SC-005 | I8 |
 | SC-006 | I6 |
-| SC-007 | Dogfooding (T032, maintainer) |
+| SC-007 | Dogfooding (T032), passed 2026-12-04; see below |
 
 **Deviations from the task text, for the reviewers:**
 - **Agents outside every project.** `agents.build` also returns `outside_views`, so a blocked agent outside every registered project is listed too, with feature "feature unknown" and no project. Its audit records go to `unregistered.jsonl` (data model).
@@ -72,7 +72,42 @@
 
 ## Dogfooding (T032)
 
-_To be done by the maintainer, following the [quickstart](quickstart.md)._
+**When and how:** 2026-12-04. The maintainer ran it together with Claude, following the [quickstart](quickstart.md), on their own Herdr 0.9.5 session with Claude Code 2.1.335. The agents were in two throwaway feature workspaces created with `n` and `A` (`007-dogfood-choice` and `008-dogfood-permission`). Neovim loaded SpecForge from this worktree. The maintainer's Claude Code runs in auto mode, so the 008 agent was switched to the default "ask first" mode for that session only, to get permission prompts.
+
+**R4 confirmed:** a number key alone answers both a permission menu and a multiple-choice question. "Type something" takes its number, then the text, then Enter. The `claude` preset's steps are unchanged.
+
+**What was checked, and passed (first run, then a full repeat on the fixed code):**
+- `Inbox (2)` appeared with one line per waiting agent, oldest first, and each feature row read `agents: 1 blocked`.
+- A choice was answered by number. The audit trail recorded `"2 Green"`, then `"1 Spring"`, and Claude received each.
+- Two permission prompts were answered with `1`. The commands (`rm dogfood.txt` and `touch again.txt`) ran, and each was recorded `confirmed`.
+- Typed answers went in with `t`: `Zorbax`, then `Qulible`, and Claude received each as typed.
+- The delivery watch showed its "waiting for claude" notice, then confirmed each answer.
+- `L` on the 007 and 008 project rows showed only that agent's answers, newest first.
+- A multi-select menu fell back to "open the pane", and `f` opened it.
+- Agents left idle for about two minutes never came back into the inbox.
+
+**Findings, all fixed during dogfooding:**
+
+| ID | Finding | Fix | Commit |
+| --- | --- | --- | --- |
+| F1 | The dashboard's key hints were one line, cut at the window width, so `[L] audit` and `[q] close` were hidden. | Two hint lines. | `a0be6b6` |
+| F2 | Claude Code's newer permission layout (a tip line, dashed rules round the command, no box) made the preset take the tip and the rules as the question, and the dashboard line did not show the command. | Rule and `Tip:` lines are left out, and a "Do you want to …?" prompt reads up to its border, so the command is in the question. The dashboard and inbox lines join the question's lines with ` · `. New A1 fixture. | `a0be6b6` |
+| F3 | Blank context lines showed as `--` (LazyVim's `list` option on trailing spaces). | `list` off in the inbox and audit views; runs of blank lines shown as one. | `a0be6b6` |
+| F4 | The confirmation said "Send to claude", which does not say which agent when several run. | Prompts name the feature when it is known, otherwise the kind (`inbox.who`). | `a6824a3`, `a222599` |
+| F5 | A multi-select menu was offered as "1–6 answer", but there a number only ticks a box. | The preset does not understand a menu whose options are check boxes; the item falls back to "open the pane". New A1 fixture. | `3ab99ca` |
+| F6 | 40 lines of context showed long stretches of older conversation. | `context_lines` defaults to 15 (maintainer's choice). | `3120510` |
+| F7 | With Claude Code, Herdr's `recent` source returned older scrollback, not the lines above the question. | The context is the 15 lines just above the question on the `visible` screen. It is read again when the question changes. | `0adbe52`, `c0bbe53` |
+| F8 | For a question that was not read, a cut of the screen was noise (the maintainer's call). | Such items show only the question-not-read line and the keys `s` and `f`, with no screen text. | `c0bbe53` |
+
+After each fix, the five offline suites passed (29 + 46 + 18 + 14 + 10).
+
+**Observed, not changed:**
+- Once, the same animals question was briefly not read, because the screen SpecForge got ended above the menu. A later re-read read it. The fallback offered only skip and open the pane, so nothing unsafe was possible. This is the best-effort recognition stated in FR-012 and R4.
+- `L` on the main `specforge` row shows no entries for these answers, because each feature worktree is registered as its own project (005). Their answers are under the worktree's project.
+
+**Follow-up for the UI colour pass (005 F1):** in the inbox view, colour the agent's own text (question, choices and recent output) differently from SpecForge's own lines (maintainer, 2026-12-04).
+
+**Deviations this adds, for the reviewers:** FR-003's context comes from the `visible` screen, not `recent` (F7), and is not shown when the question was not read (F8). `context_lines` defaults to 15, not 40 (F6). Research R4 has a note on the change.
 
 ## Independent Review 1
 
