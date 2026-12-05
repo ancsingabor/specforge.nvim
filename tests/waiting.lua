@@ -812,11 +812,15 @@ case('W5: show-only mode marks what the policy would do; nothing is sent; y acce
   eq(auth[1].proposal, w1.decision.id, 'the accepted proposal')
   -- Restarting the inbox does not decide an episode again.
   local n = #FL.calls
+  local before = waiting(P[5]).decision.reason_code
   inbox.stop()
   dashboard._rebuild_agents()
   wait_waiting(P[5], 'item listed again')
   vim.wait(300)
   eq(#FL.calls, n, 'no second decision for a decided episode')
+  local again = waiting(P[5])
+  check(again.decision and again.decision.reason_code == before, 'the recorded decision shown again')
+  check(inbox.line_for(again):find(' → would ask$') ~= nil, 'marked again after the restart')
 end)
 
 ---------------------------------------------------------------------------

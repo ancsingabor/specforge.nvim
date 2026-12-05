@@ -507,8 +507,18 @@ function M.on_item(it)
     return warn_off(it.project, why)
   end
   local agent = { terminal_id = it.terminal_id, session = it.session }
-  if audit.history(it.project, agent).decided[it.completion] then
-    return -- decided before a restart
+  local before = audit.history(it.project, agent).decided[it.completion]
+  if before then
+    -- Decided before a restart: never again, but show what was decided
+    -- (dogfooding finding D2).
+    local p = type(before) == 'table' and before.policy or nil
+    if type(p) == 'table' and (p.outcome == 'proposed' or p.outcome == 'asked') then
+      it.decision = { mode = p.mode, outcome = p.outcome, reason_code = p.reason_code, label = p.label,
+        reason = p.reason, labeller = p.labeller, facts = p.facts, id = before.id,
+        reply = p.outcome == 'proposed' and s.reply or nil }
+      inbox.changed()
+    end
+    return
   end
   it.decision = 'pending'
   inbox.changed()

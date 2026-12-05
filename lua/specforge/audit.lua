@@ -247,7 +247,13 @@ function M.history(project_path, agent)
       end
       if r.agent.completion ~= nil and r.agent.completion ~= vim.NIL
         and (r.type == 'decision' or ((r.type == 'authorized' or r.type == 'refused') and by_policy)) then
-        h.decided[r.agent.completion] = true
+        -- The decision record itself, so the item can show it again after
+        -- a restart (dogfooding finding D2); true for a policy send.
+        if r.type == 'decision' then
+          h.decided[r.agent.completion] = h.decided[r.agent.completion] or r
+        else
+          h.decided[r.agent.completion] = true
+        end
       end
     end
   end
