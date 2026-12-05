@@ -261,8 +261,19 @@ function M.read_waiting(screen)
   if not start then
     return no
   end
+  -- The message's own lines are indented; the first non-blank line at the
+  -- left edge after it is Claude Code's UI (a "✻ Worked for …" status, a
+  -- "※ recap" written a while after the turn: dogfooding finding D3).
+  local stop = top - 1
+  for i = start + 1, top - 1 do
+    local raw = screen[i]
+    if vim.trim(raw) ~= '' and not raw:match('^%s') then
+      stop = i - 1
+      break
+    end
+  end
   local msg = {}
-  for i = start, top - 1 do
+  for i = start, stop do
     local s = strip_box(screen[i])
     if i == start then
       s = vim.trim(s:sub(#MESSAGE + 1))

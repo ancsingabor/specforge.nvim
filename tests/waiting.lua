@@ -375,6 +375,26 @@ case('A2: generic, line and claude read_waiting and deliver_reply on synthetic s
   local older = lines(table.concat({ '⏺ Should I go on?', '', '  Done, all committed.', '────────', '> ', '────────' },
     '\n'))
   check(not claude.read_waiting(older).waiting, 'claude: a question outside the last paragraph')
+  -- Claude Code's recap, written below the message a while after the turn
+  -- (dogfooding D3), and the rule-line input box with ❯ and status lines.
+  local recap = lines(table.concat({
+    '⏺ I appended a-one to scratch-a.txt and checked off T001.',
+    '',
+    '  Done with T001. Should I continue with the next task?',
+    '',
+    '✻ Brewed for 6s · done 15:13',
+    '',
+    '※ recap: You asked me to work through the tasks one at a time, and T001 is done. Next is T002,',
+    "  which I'll start once you say to continue. (turn off recaps in /config)",
+    '', '', '',
+    '──────────────────────────────────────',
+    '❯ ',
+    '──────────────────────────────────────',
+    '  001-wait-a [model | ctx: 11%]',
+    '  ⏵⏵ auto mode on (shift+tab to cycle)',
+  }, '\n'))
+  eq(claude.read_waiting(recap), { waiting = true, question = 'Done with T001. Should I continue with the next task?' },
+    'claude: the recap below the message is not part of it')
   check(not claude.read_waiting(lines('⏺ Should I continue?\n')).waiting, 'claude: no input box')
   check(not claude.read_waiting(lines('Should I continue?\n────\n> \n────')).waiting, 'claude: no ⏺ message')
   -- A raising adapter gives no item; a newline in a reply step is refused.
