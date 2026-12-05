@@ -27,7 +27,7 @@ Herdr is the local agent runtime and SpecForge coordinates workflows: Spec Kit a
 - 003: Refine Summarization — whole-file brief replacing the section summary (done).
 - 004: Herdr Agent Observer — read-only Herdr integration: the agents working on each feature, their live state (including blocked), and focusing an agent's pane (done).
 - 005: Feature Workspaces (done) — the rest of local agent orchestration: start a feature as one worktree, one Herdr workspace and one label, optionally with an agent, and the agent lifecycle around it.
-- 006: Human Inbox — every blocked agent's question in one list, answering it from Neovim (messaging: the confirmed answer is routed back to the right agent), and an append-only audit trail of every answer.
+- 006: Human Inbox (done) — every blocked agent's question in one list, answering it from Neovim (messaging: the confirmed answer is routed back to the right agent), and an append-only audit trail of every answer.
 - 007: Decision Policy & Classifier — built on the inbox and its audit trail: a classifier that proposes risk and explicit policy that may answer or escalate, with every decision recorded.
 - 008: Evidence Hooks & Completion Gate — the requirement-linked evidence contract, the configurable gate and bounded rework, built against a first reference adapter (GitHub Actions and Playwright) kept in a separate repository.
 

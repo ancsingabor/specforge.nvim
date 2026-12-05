@@ -235,6 +235,24 @@ Runs after these fixes: `tests/offline.sh` 29 + 46 + 18 + 14 + 10 passed (probe 
 
 R-L2, R-N2, R-N3 and R-N4 can be accepted as limitations.
 
+### Decisions and fixes after Review 2
+
+The maintainer decided on 2026-12-05 (`e2337d3`):
+- **R-L1, fixed:** `herdr.stop()` now releases the action token, because a cancelled request never calls back. Checked at the end of I4.
+- **R-N1, fixed:** `contracts/adapter.md` now states for the `claude` preset that the cursor is required, that multi-select menus are not understood, that a number key alone answers (R4), and that only "Type something" turns on typed text. Research R9 lists the masking rules added after Review 1.
+- **Accepted as limitations:** R-L2, R-N2, R-N3 and R-N4.
+
+Runs after these fixes: `tests/offline.sh` 29 + 46 + 18 + 14 + 10 passed, run twice; `tests/herdr_live.sh` `Q-live-005 ok`, `Q-live-006 ok`, `ok (0.9.5)`.
+
 ## Maintainer decision
 
-_Pending._
+**Accepted** by the maintainer on 2026-12-05, after dogfooding (T032), Review 1 and Review 2. The final tested state is `e2337d3`. These limitations are approved:
+- Review 1 L4: a question that was not read shows no screen text, only "press f" (F8, a recorded deviation from FR-003).
+- Review 1 L5: a transient misread can clear a skip.
+- Review 1 N4: `answer.id` is stored as the adapter gives it.
+- Review 2 R-L2 and R-N2: masking is best-effort (FR-010). It misses some `Authorization` schemes and all-lowercase credentials, and it masks some ordinary words after `Basic`/`Bearer` and the `pass` key.
+- Review 2 R-N3: `>` counts as a menu cursor, so a quoted numbered list could be read as a menu. The Send/Cancel confirmation still shows the choice.
+- Review 2 R-N4: an error raised inside the send callback would block actions until the dashboard closes. This was seen only with a deliberately broken `audit.append`.
+- Follow-up for a later slice: the UI colour pass, including a separate colour for the agent's own text in the inbox view.
+
+No third review. The branch is merged into `main`.
