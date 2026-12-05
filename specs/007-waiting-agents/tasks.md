@@ -382,7 +382,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
   - `git grep -n -i "claude" -- lua/ ':!lua/specforge/provider.lua'` shows only the default mapping table in `lua/specforge/inbox.lua` and `lua/specforge/adapters/claude.lua`.
   - `git grep -n "reply" lua/specforge/policy.lua` shows that the sent text comes only from `settings.reply`.
   - Nothing under `lua/` reads policy settings from a file.
-- [ ] T045 Commit the work on branch `007-waiting-agents`, with the message `feat(007): waiting agents and continue policy` and the attribution lines.
+- [X] T045 Commit the work on branch `007-waiting-agents`, with the message `feat(007): waiting agents and continue policy` and the attribution lines.
 - [ ] T046 Dogfooding (SC-007), done by the maintainer, step by step as in the [quickstart](quickstart.md#dogfooding-sc-007-the-maintainer):
   - Confirm the `claude` preset's markers and two-step delivery (R4). Adjust `lua/specforge/adapters/claude.lua` and its A2 fixtures if needed.
   - Record how `completion_seq` behaves across idle ↔ done (R2), the show-only agreement count, any `ai` time-outs (R7), and the isolated auto check, in `specs/007-waiting-agents/verification.md`.

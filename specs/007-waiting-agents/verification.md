@@ -2,7 +2,7 @@
 
 ## Implementer record (T042, T043)
 
-**Tested state:** the implementation of T001–T044 on branch `007-waiting-agents`, on top of `62e473f` (the 007 documents). Not committed yet: T045 waits for the maintainer's go-ahead. The tested commit is recorded below once it exists.
+**Tested state:** the implementation of T001–T044 on branch `007-waiting-agents`, on top of `62e473f` (the 007 documents), committed as `feat(007): waiting agents and continue policy`. The runs below were made on that working tree just before the commit.
 
 **Environment:** macOS (Darwin 27.2), Neovim 0.12.2, Herdr 0.9.5 (protocol 22), Spec Kit 1.4.0.
 
@@ -17,7 +17,7 @@
 | `tests/offline.sh` | probe blocked; 29 + 46 + 18 + 14 + 10 + 10 passed, about 1 minute |
 | `tests/herdr_live.sh` | `herdr_live: Q-live-005 ok`, `Q-live-006 ok`, `Q-live-007 ok`, `herdr_live: ok (0.9.5)`, isolated `HOME` |
 
-**Tested commit:** pending (T045).
+**Tested commit:** `28db052` (`feat(007): waiting agents and continue policy`), whose tree is the one the runs above were made on.
 
 **Isolation checks (T044):**
 - `tests/waiting.lua` sets its own `HOME`, `HERDR_SOCKET_PATH`, `XDG_STATE_HOME` and an empty `HERDR_PANE_ID` before loading SpecForge. It uses the fake server, `tests/fixtures/fake_labeller.lua` and `tests/fixtures/fake_provider.sh`. No real model provider is called.
