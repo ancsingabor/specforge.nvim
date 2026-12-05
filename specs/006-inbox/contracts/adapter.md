@@ -55,6 +55,6 @@ These apply whatever the adapter returns.
 | --- | --- | --- | --- |
 | `generic` | Nothing (`understood = false`). The core shows Herdr's `state_labels.blocked` text, if any, as the question. | Nothing | No |
 | `line` | The last non-empty lines above the cursor line as the question (at most 3 lines). `[y/n]`, `(y/N)` and `(yes/no)` become two choices. | `{text = <y\|n\|text>, keys = {'Enter'}}` | Single line |
-| `claude` | A question line followed by numbered options (`❯ 1. Yes`, `2. …`) at the bottom of the screen | `{keys = {'<n>'}}`, plus `Enter` if dogfooding shows it is needed (R4) | Only when an option reads like "type something" or "other": `{keys={'<n>'}}`, `{text=…}`, `{keys={'Enter'}}` |
+| `claude` | A question line followed by numbered options (`❯ 1. Yes`, `2. …`) at the bottom of the screen, with the cursor (`❯` or `>`) on one option; a numbered list with no cursor is not a menu. Multi-select menus (check boxes) are not understood. | `{keys = {'<n>'}}`: a number key alone answers (R4, confirmed in dogfooding) | Only when an option reads like "Type something" ("Other …" is an ordinary choice): `{keys={'<n>'}}`, `{text=…}`, `{keys={'Enter'}}` |
 
 The presets are best-effort (FR-012). A screen they do not recognize gives `understood = false`. Each is tested with synthetic screens in `tests/inbox.lua`.

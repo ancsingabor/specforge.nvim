@@ -708,6 +708,11 @@ test('I4: changes between opening and confirming refuse the send, with a notice 
   eq(outcome, 'sent', 'the answer completes')
   eq(taken, false, 'a feature action cannot start while an answer is sent')
   check(not herdr.action_running(), 'the token is released afterwards')
+  -- Closing cancels in-flight requests, which never call back: the token
+  -- must not stay held (Review 2 R-L1).
+  check(herdr.begin_action('start'), 'an action starts')
+  herdr.stop()
+  check(not herdr.action_running(), 'stopping releases the token')
 end)
 
 ---------------------------------------------------------------------------

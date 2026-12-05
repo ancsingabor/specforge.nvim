@@ -132,7 +132,9 @@ Date: 2026-12-03. Every Herdr finding below was checked against **Herdr 0.9.5** 
   - Well-known token prefixes: `sk-`, `ghp_`, `gho_`, `ghs_`, `github_pat_`, `glpat-`, `xox[abpr]-`, `AKIA`, `AIza`.
   - JWT-like `eyJ….eyJ…` strings.
   - PEM `-----BEGIN … KEY-----` blocks.
-  - `key=value` and `key: value`, where the key contains `password`, `passwd`, `secret`, `token` or `api_key`/`apikey`.
+  - `key=value` and `key: value`, where the key contains `password`, `passwd`, `secret`, `token`, `api_key`/`apikey`/`api-key` or `authorization`, or is the word `pass` (`pass`, `db_pass`, not `passed`).
+  - `Bearer` and `Basic` credentials of at least 8 characters that contain a digit, `=+/` or mixed case (added after Review 1, L3).
+  - Passwords in URLs: `scheme://user:[masked]@host` (added after Review 1, L3).
   - Any run of 32 or more characters from `[A-Za-z0-9+/_=-]` that mixes letters and digits.
 - **Expected limitation:** secrets with no recognizable shape (a short password in plain words) are not detected. The inbox stores only the question and the answer, which keeps the exposure small. The spec states this: FR-010 marks masking as best-effort.
 

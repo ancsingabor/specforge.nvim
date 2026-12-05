@@ -744,6 +744,9 @@ function M.stop()
   for cancel in pairs(inflight) do
     cancel()
   end
+  -- A cancelled request never calls back, so the action it belonged to
+  -- never ends: release its token here (006 Review 2 R-L1).
+  live_action = nil
   if c then
     close_subs(c)
     stop_timer(c, 'read_timer')
