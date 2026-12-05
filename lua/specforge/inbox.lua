@@ -1538,7 +1538,17 @@ function M.accept_selected(on_done)
   end
   local d = it.type == 'waiting' and require('specforge.policy').proposal(it) or nil
   if not d then
-    notice(it, 'no proposal to accept')
+    -- Say why and what to press instead (dogfooding finding D4).
+    local text
+    if it.type ~= 'waiting' then
+      text = 'Nothing to accept: answer with a number or press t.'
+    elseif type(it.decision) == 'table' and it.decision.outcome == 'asked' then
+      text = 'Nothing to accept: the policy leaves this one to you ('
+        .. require('specforge.audit').reason_text(it.decision.reason_code) .. '). Press t to reply.'
+    else
+      text = 'Nothing to accept: the continue policy proposes no reply here. Press t to reply.'
+    end
+    notice(it, text)
     return on_done and on_done('no_proposal')
   end
   M.reply(it, d.reply, { proposal = d.id }, on_done)

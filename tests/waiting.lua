@@ -809,7 +809,8 @@ case('W5: show-only mode marks what the policy would do; nothing is sent; y acce
   check(view_has('Policy (show only): asks you — tasks.md has no unchecked task'), 'asks line')
   check(not view_has('y accept proposal'), 'no y without a proposal')
   key('y')
-  check(noted('no proposal to accept') == 1, 'y without a proposal')
+  check(noted('Nothing to accept: the policy leaves this one to you (tasks.md has no unchecked task). Press t to reply.') == 1,
+    'y without a proposal says why')
   -- Nothing sent by the policy; one decision record per case.
   eq(#F.all_inputs(), 0, 'nothing sent')
   local decisions = records({ type = 'decision' })
