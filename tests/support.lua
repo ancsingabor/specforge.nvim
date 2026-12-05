@@ -1,5 +1,5 @@
 -- Shared code for the headless suites that use the fake Herdr server
--- (tests/agents.lua, tests/workspaces.lua). Load it with dofile AFTER the
+-- (tests/agents.lua, tests/workspaces.lua, tests/inbox.lua). Load it with dofile AFTER the
 -- test file has set the isolated HERDR_SOCKET_PATH, XDG_STATE_HOME and
 -- HERDR_PANE_ID (constitution V); it derives its folders from them:
 --   SOCK = $HERDR_SOCKET_PATH, TMP = dirname(SOCK), STATE = $XDG_STATE_HOME.
@@ -49,6 +49,11 @@ local function wait_until(pred, ms, msg)
 end
 
 local function test(name, fn)
+  -- SPECFORGE_ONLY=<text> runs only the cases whose name contains it.
+  local only = vim.env.SPECFORGE_ONLY
+  if only and only ~= '' and not name:find(only, 1, true) then
+    return
+  end
   dashboard._reset()
   herdr.stop()
   vim.env.HERDR_PANE_ID = nil
@@ -140,6 +145,24 @@ local function fake_herdr(opts)
         send(client, { id = req.id, result = { type = 'ok' } })
       else
         send(client, { id = req.id, error = { code = 'pane_not_found', message = 'pane not found' } })
+      end
+    elseif m == 'pane.read' then
+      -- Feature 006: scripted screens per pane and source.
+      local params = req.params or {}
+      local p = fs.find_pane(params.pane_id)
+      if not p then
+        send(client, { id = req.id, error = { code = 'pane_not_found', message = 'pane not found' } })
+      else
+        local screens = fs.screens[params.pane_id] or {}
+        local source = params.source or 'visible'
+        local text = screens[source] or screens.visible or ''
+        if source ~= 'visible' and type(params.lines) == 'number' then
+          local all = vim.split(text, '\n', { plain = true })
+          text = table.concat(vim.list_slice(all, math.max(1, #all - params.lines + 1)), '\n')
+        end
+        send(client, { id = req.id, result = { type = 'pane_read', read = {
+          pane_id = p.pane_id, workspace_id = p.workspace_id, tab_id = p.tab_id, source = source, format = 'text',
+          text = text, revision = 0, truncated = false } } })
       end
     elseif fs.actions[m] then
       local code = fs.fail_next[m]
@@ -270,6 +293,43 @@ local function fake_herdr(opts)
   -- Feature 005 action methods (contracts/herdr.md). worktree.* run real
   -- git in the scratch repository named by params.cwd (or the workspace).
   ---------------------------------------------------------------------------
+
+  ---------------------------------------------------------------------------
+  -- Feature 006: pane.read screens and the pane.send_input log
+  ---------------------------------------------------------------------------
+
+  fs.screens = opts.screens or {} -- pane_id -> { visible = text, recent = text }
+  fs.inputs = {} -- pane_id -> list of { text, keys } received through pane.send_input
+  fs.input_hooks = {} -- pane_id -> fn(params) run when input arrives
+
+  function fs.set_screen(pane_id, source, text)
+    fs.screens[pane_id] = fs.screens[pane_id] or {}
+    fs.screens[pane_id][source] = text
+  end
+
+  function fs.on_input(pane_id, fn)
+    fs.input_hooks[pane_id] = fn
+  end
+
+  --- Every pane.send_input received, in order, as { pane_id, text, keys }.
+  function fs.all_inputs()
+    local out = {}
+    for _, r in ipairs(fs.requests) do
+      if r.method == 'pane.send_input' then
+        out[#out + 1] = r.params
+      end
+    end
+    return out
+  end
+
+  -- Herdr's key names (a subset of `herdr api schema`): enough to tell a
+  -- known key from an unknown one.
+  local HERDR_KEYS = {}
+  for _, k in ipairs({ 'Enter', 'Esc', 'Tab', 'BackTab', 'Up', 'Down', 'Left', 'Right', 'Space', 'Backspace',
+    'Delete', 'Home', 'End', 'PageUp', 'PageDown', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10',
+    'F11', 'F12' }) do
+    HERDR_KEYS[k] = true
+  end
 
   fs.fail_next = {}
   fs.lose_reply_next = {} -- method -> true: run the action, then answer an error
@@ -447,6 +507,23 @@ local function fake_herdr(opts)
       table.insert(snap().panes, p)
       return { type = 'tab_created', tab = { tab_id = p.tab_id }, root_pane = { pane_id = p.pane_id } }
     end,
+    ['pane.send_input'] = function(params)
+      if not find_pane(params.pane_id) then
+        return nil, { code = 'pane_not_found', message = 'pane not found' }
+      end
+      for _, k in ipairs(params.keys or {}) do
+        if not HERDR_KEYS[k] and not (type(k) == 'string' and #k == 1) then
+          return nil, { code = 'invalid_key', message = 'unknown key: ' .. tostring(k) }
+        end
+      end
+      fs.inputs[params.pane_id] = fs.inputs[params.pane_id] or {}
+      table.insert(fs.inputs[params.pane_id], { text = params.text, keys = params.keys })
+      local hook = fs.input_hooks[params.pane_id]
+      if hook then
+        hook(params)
+      end
+      return { type = 'ok' }
+    end,
     ['agent.start'] = function(params)
       if vim.tbl_contains(fs.unsupported_kinds, params.kind) then
         return nil, { code = 'unsupported_agent_kind', message = 'unsupported agent kind: ' .. tostring(params.kind) }
@@ -481,6 +558,10 @@ local function fake_herdr(opts)
 
   function fs.find_ws(id)
     return find_ws(id)
+  end
+
+  function fs.find_pane(id)
+    return find_pane(id)
   end
 
   function fs.count(method)

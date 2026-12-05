@@ -1,0 +1,187 @@
+-- Claude Code adapter preset (Feature 006, research R4, contracts/
+-- adapter.md). On by default for agent kind "claude"; turn it off with
+-- vim.g.specforge = { inbox = { adapters = { claude = false } } }.
+-- Best-effort (FR-012): it reads a numbered choice menu at the bottom of
+-- the screen (a permission prompt or a multiple-choice question) and the
+-- question above it. Anything else is not understood, and the item falls
+-- back to "open the pane". Pure Lua, no I/O.
+local M = { name = 'claude' }
+
+M.BOTTOM = 12 -- the menu's last option must be within this many lines of the bottom
+M.MAX_QUESTION = 6
+
+local BOX = { '│', '╭', '╮', '╰', '╯', '─', '┃', '━', '┌', '┐', '└', '┘' }
+
+local function strip_box(s)
+  for _, ch in ipairs(BOX) do
+    s = s:gsub(vim.pesc(ch), ' ')
+  end
+  return vim.trim(s)
+end
+
+local function is_border(raw)
+  return raw:find('╭', 1, true) or raw:find('╰', 1, true) or raw:find('───', 1, true) or raw:find('━━━', 1, true)
+end
+
+-- Characters a horizontal rule is drawn with.
+local RULE = { '─', '━', '╌', '╍', '┄', '┅', '┈', '┉', '═', '-', '=', '_', '·', ' ' }
+
+--- Whether a line is only a rule.
+local function is_rule(s)
+  for _, ch in ipairs(RULE) do
+    s = s:gsub(vim.pesc(ch), '')
+  end
+  return s == ''
+end
+
+--- The number and label of an option line ("❯ 1. Yes", "  2. No"), or nil.
+local function option(raw)
+  local s = strip_box(raw)
+  local cursor = false
+  if s:sub(1, #'❯') == '❯' then
+    s, cursor = s:sub(#'❯' + 1), true
+  elseif s:sub(1, 1) == '>' then
+    s, cursor = s:sub(2), true
+  end
+  local n, label = s:match('^%s*(%d)%.%s+(.+)$')
+  if n then
+    return n, vim.trim(label), cursor
+  end
+end
+
+local CHECKBOX = { '[ ]', '[x]', '[X]', '[✓]', '[✔]', '☐', '☑', '☒', '◻', '◼' }
+
+--- Whether an option label starts with a check box.
+local function is_checkbox(label)
+  for _, b in ipairs(CHECKBOX) do
+    if label:sub(1, #b) == b then
+      return true
+    end
+  end
+  return false
+end
+
+local function not_understood()
+  return { understood = false, question = '', choices = {}, free_text = false }
+end
+
+function M.read(screen)
+  local bottom = #screen
+  while bottom > 0 and vim.trim(screen[bottom]) == '' do
+    bottom = bottom - 1
+  end
+  -- The last option line near the bottom.
+  local last
+  for i = bottom, math.max(1, bottom - M.BOTTOM + 1), -1 do
+    if option(screen[i]) then
+      last = i
+      break
+    end
+  end
+  if not last then
+    return not_understood()
+  end
+  -- Walk up through options n, n-1, …, 1 (description lines may sit between).
+  local n = tonumber((option(screen[last])))
+  local found, first = {}, nil
+  local want = n
+  local i = last
+  local gap = 0
+  local has_cursor = false
+  while i >= 1 and want >= 1 do
+    local num, label, cursor = option(screen[i])
+    if num then
+      if tonumber(num) ~= want then
+        return not_understood()
+      end
+      has_cursor = has_cursor or cursor
+      found[want] = { id = num, label = label }
+      first = i
+      want = want - 1
+      gap = 0
+    else
+      gap = gap + 1
+      if gap > 2 or vim.trim(screen[i]) == '' then
+        break
+      end
+    end
+    i = i - 1
+  end
+  -- A menu has its cursor (❯) on one option; a plain numbered list in the
+  -- output does not (Review 1 L1).
+  if want ~= 0 or not first or not has_cursor then
+    return not_understood()
+  end
+  -- The question: non-empty lines above the menu, up to a blank line or a
+  -- box border, at most 6. Rule lines and "Tip:" lines are left out. A
+  -- permission prompt ("Do you want to …?") reads on past blank lines up to
+  -- its border, so the command it asks about is part of the question
+  -- (dogfooding 006 F2).
+  local q = {}
+  local permission = false
+  for j = first - 1, 1, -1 do
+    local raw = screen[j]
+    if is_border(raw) then
+      break
+    end
+    local s = strip_box(raw)
+    if s == '' then
+      if #q > 0 and not permission then
+        break
+      end
+    elseif not is_rule(s) and not s:match('^Tip:') then
+      table.insert(q, 1, s)
+      if #q == 1 and s:match('^Do you want to .*%?$') then
+        permission = true
+      end
+      if #q == M.MAX_QUESTION then
+        break
+      end
+    end
+  end
+  if #q == 0 then
+    return not_understood()
+  end
+  -- A multi-select menu ("[ ] Apple"): a number key only ticks a box, so
+  -- the inbox does not answer it; the developer opens the pane
+  -- (dogfooding 006 F5).
+  for k = 1, n do
+    if is_checkbox(found[k].label) then
+      return not_understood()
+    end
+  end
+  local choices, free = {}, false
+  for k = 1, n do
+    choices[k] = found[k]
+    local l = found[k].label
+    -- Only "Type something": an option such as "Other approach" answers
+    -- at once when its number is pressed (Review 1 L2).
+    if l:match('[Tt]ype something') then
+      free = { multiline = false }
+    end
+  end
+  return { understood = true, question = table.concat(q, '\n'), choices = choices, free_text = free }
+end
+
+local function free_option(parse)
+  for _, c in ipairs(parse.choices or {}) do
+    if c.label:match('[Tt]ype something') then
+      return c.id
+    end
+  end
+end
+
+function M.deliver(parse, answer)
+  -- R4, confirmed in dogfooding (T032, Claude Code 2.1.335): a number key
+  -- alone answers; "Type something" takes its number, the text, then Enter.
+  if answer.kind == 'choice' then
+    return { { keys = { answer.id } } }
+  end
+  local id = free_option(parse)
+  if not id then
+    return nil, 'this menu takes no free text'
+  end
+  return { { keys = { id } }, { text = answer.text }, { keys = { 'Enter' } } }
+end
+
+return M

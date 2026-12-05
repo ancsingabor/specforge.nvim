@@ -1,0 +1,473 @@
+-- The inbox's audit trail (Feature 006, research R7 and R9; data model:
+-- Audit entry). One append-only JSON Lines file per project under the
+-- user's state folder. Records are only ever appended: this module has no
+-- function that deletes, truncates or rewrites a file. The only agent text
+-- stored is the question and its choice labels, cleaned, masked and cut to
+-- 500 characters; the developer's typed answer is masked the same way.
+-- Also the read-only audit view (specforge://audit).
+local uv = vim.uv
+local registry = require('specforge.registry')
+
+local M = {}
+
+M.MAX_AGENT_TEXT = 500
+local DIR_MODE = 448 -- 0700
+local FILE_MODE = 384 -- 0600
+
+---------------------------------------------------------------------------
+-- Files
+---------------------------------------------------------------------------
+
+--- The audit folder, created with mode 0700 when missing.
+function M.dir()
+  local dir = vim.fn.stdpath('state') .. '/specforge/audit'
+  if not uv.fs_stat(dir) then
+    vim.fn.mkdir(dir, 'p', DIR_MODE)
+  end
+  return dir
+end
+
+--- The file of one project; agents outside every project share one file.
+function M.file_for(project_path)
+  local name = project_path and registry.key(project_path) or 'unregistered'
+  return M.dir() .. '/' .. name .. '.jsonl'
+end
+
+---------------------------------------------------------------------------
+-- Cleaning, masking and the 500-character cut (R9)
+---------------------------------------------------------------------------
+
+--- Remove escape sequences and control characters; keep \n.
+function M.clean(s)
+  if type(s) ~= 'string' then
+    return ''
+  end
+  s = s:gsub('\27%[[0-?]*[ -/]*[@-~]', '') -- CSI
+    :gsub('\27%][^\7\27]*\7', '') -- OSC ended by BEL
+    :gsub('\27%][^\7\27]*\27\\', '') -- OSC ended by ST
+    :gsub('\27.?', '') -- any other escape
+    :gsub('\194[\128-\159]', '') -- C1 controls (UTF-8)
+    :gsub('\r\n', '\n')
+    :gsub('\t', ' ')
+    :gsub('[%z\1-\9\11-\31\127]', '')
+  return s
+end
+
+local MASK = '[masked]'
+local PREFIXES = { 'sk%-', 'ghp_', 'gho_', 'ghs_', 'github_pat_', 'glpat%-', 'xox[abpr]%-', 'AKIA', 'AIza' }
+local SECRET_KEYS = { 'password', 'passwd', 'secret', 'token', 'api_key', 'apikey', 'api-key',
+  'authorization' }
+
+local function secret_key(k)
+  k = k:lower()
+  for _, w in ipairs(SECRET_KEYS) do
+    if k:find(w, 1, true) then
+      return true
+    end
+  end
+  -- "pass" only as a word of its own (not "passed" or "compass").
+  return k == 'pass' or k:match('[_%.%-]pass$') ~= nil or k:match('^pass[_%.%-]') ~= nil
+end
+
+--- Replace text that looks like a secret with [masked] (best-effort, R9).
+function M.mask(s)
+  if type(s) ~= 'string' then
+    return ''
+  end
+  -- PEM blocks, also one cut off before its END line.
+  s = s:gsub('%-%-%-%-%-BEGIN[^\n]-KEY%-%-%-%-%-.-%-%-%-%-%-END[^\n]-KEY%-%-%-%-%-', MASK)
+  s = s:gsub('%-%-%-%-%-BEGIN[^\n]-KEY%-%-%-%-%-.*$', MASK)
+  -- JWT-like strings.
+  s = s:gsub('eyJ[%w_%-]+%.eyJ[%w_%-]+%.?[%w_%-]*', MASK)
+  -- Well-known token prefixes, followed by their token characters.
+  for _, pre in ipairs(PREFIXES) do
+    s = s:gsub('%f[%w]' .. pre .. '[%w_%-]+', MASK)
+  end
+  -- Bearer and Basic credentials, and passwords in URLs (Review 1 L3).
+  -- A credential is at least 8 characters, so "bearer token" or "basic
+  -- setup" stay as they are unless the word after looks like one.
+  local function cred(pre, v)
+    if #v >= 8 and (v:find('%d') or v:find('[=%+/]') or (v:find('%l') and v:find('%u'))) then
+      return pre .. MASK
+    end
+  end
+  s = s:gsub('([Bb]earer%s+)([%w%._~%+/=%-]+)', cred)
+  s = s:gsub('([Bb]asic%s+)([%w%+/=]+)', cred)
+  s = s:gsub('(%a[%w%+%.%-]*://[^%s/:@]+:)[^%s/@]+@', '%1' .. MASK .. '@')
+  -- key=value and key: value, where the key names a secret.
+  s = s:gsub('([%w_%.%-]+)(["\']?%s*[=:]%s*)(["\']?)([^%s"\',;]+)', function(k, sep, q, v)
+    if secret_key(k) and v ~= MASK then
+      return k .. sep .. q .. MASK
+    end
+  end)
+  -- Long runs that mix letters and digits.
+  s = s:gsub('[%w%+/_=%-]+', function(run)
+    if #run >= 32 and run:find('%a') and run:find('%d') then
+      return MASK
+    end
+  end)
+  return s
+end
+
+local function chars(s)
+  return vim.fn.strchars(s)
+end
+
+local function cut(s, n)
+  if n <= 0 then
+    return ''
+  end
+  if chars(s) <= n then
+    return s
+  end
+  return vim.fn.strcharpart(s, 0, n - 1) .. '…'
+end
+
+--- Clean and mask the question and choices, then cut them so that both
+--- together are at most 500 characters: the question first, then the
+--- choice labels from the last one. choices = list of {id, label}.
+--- Returns question, choices, shortened.
+function M.fit(question, choices)
+  local q = M.mask(M.clean(question))
+  local cs, labels = {}, 0
+  for i, c in ipairs(choices or {}) do
+    local label = M.mask(M.clean(c.label)):gsub('\n', ' ')
+    cs[i] = { id = M.mask(M.clean(tostring(c.id or ''))), label = label }
+    labels = labels + chars(label)
+  end
+  local shortened = false
+  if chars(q) + labels > M.MAX_AGENT_TEXT then
+    shortened = true
+    q = cut(q, math.max(0, M.MAX_AGENT_TEXT - labels))
+    local total = chars(q) + labels
+    for i = #cs, 1, -1 do
+      if total <= M.MAX_AGENT_TEXT then
+        break
+      end
+      local len = chars(cs[i].label)
+      local keep = math.max(0, len - (total - M.MAX_AGENT_TEXT))
+      cs[i].label = cut(cs[i].label, keep)
+      total = total - len + chars(cs[i].label)
+    end
+  end
+  return q, cs, shortened
+end
+
+---------------------------------------------------------------------------
+-- Appending
+---------------------------------------------------------------------------
+
+--- 16 random hex digits.
+function M.new_id()
+  local ok, bytes = pcall(uv.random, 8)
+  if not ok or type(bytes) ~= 'string' then
+    bytes = ''
+    for _ = 1, 8 do
+      bytes = bytes .. string.char(math.random(0, 255))
+    end
+  end
+  return (bytes:gsub('.', function(c)
+    return string.format('%02x', c:byte())
+  end))
+end
+
+--- Append one record (with v = 1 and the time) to the project's file, then
+--- fsync it. Returns true, or nil and a reason.
+function M.append(project_path, record)
+  local rec = vim.deepcopy(record)
+  rec.v = 1
+  rec.time = os.date('!%Y-%m-%dT%H:%M:%SZ')
+  local ok_dir, path = pcall(M.file_for, project_path)
+  if not ok_dir then
+    return nil, tostring(path)
+  end
+  local ok_enc, line = pcall(vim.json.encode, rec)
+  if not ok_enc then
+    return nil, 'cannot encode the record'
+  end
+  local flags = bit.bor(uv.constants.O_WRONLY, uv.constants.O_APPEND, uv.constants.O_CREAT)
+  local fd, err = uv.fs_open(path, flags, FILE_MODE)
+  if not fd then
+    return nil, tostring(err)
+  end
+  local n, werr = uv.fs_write(fd, line .. '\n', -1)
+  local synced, serr = uv.fs_fsync(fd)
+  uv.fs_close(fd)
+  if not n then
+    return nil, tostring(werr)
+  end
+  if not synced then
+    return nil, tostring(serr)
+  end
+  return true
+end
+
+---------------------------------------------------------------------------
+-- Reading entries (T021)
+---------------------------------------------------------------------------
+
+local OUTCOMES = { sent = true, send_failed = true, confirmed = true, not_confirmed = true }
+
+local function outcome_text(e)
+  if e.head and e.head.type == 'refused' then
+    return 'refused: ' .. tostring(e.head.reason)
+  end
+  local last = e.outcome
+  if not last then
+    return 'outcome unknown'
+  end
+  if last.type == 'confirmed' then
+    return 'confirmed'
+  elseif last.type == 'not_confirmed' then
+    return 'not confirmed'
+  elseif last.type == 'send_failed' then
+    if last.error == 'transport' or last.error == 'unknown_reply' then
+      return 'outcome unknown: ' .. tostring(last.error)
+    end
+    return 'send failed: ' .. tostring(last.error)
+  end
+  return 'sent'
+end
+
+--- Every entry (records grouped by id), newest first, optionally filtered
+--- by {project = path, feature = id}. Returns entries, unreadable lines.
+function M.entries(filter)
+  filter = filter or {}
+  local dir = vim.fn.stdpath('state') .. '/specforge/audit'
+  local by_id, list, unreadable = {}, {}, 0
+  local names = {}
+  if uv.fs_stat(dir) then
+    for name, typ in vim.fs.dir(dir) do
+      if typ == 'file' and name:match('%.jsonl$') then
+        names[#names + 1] = name
+      end
+    end
+  end
+  table.sort(names)
+  for _, name in ipairs(names) do
+    local f = io.open(dir .. '/' .. name, 'rb')
+    if f then
+      for line in f:lines() do
+        if line ~= '' then
+          local ok, rec = pcall(vim.json.decode, line, { luanil = { object = true, array = true } })
+          if not ok or type(rec) ~= 'table' or type(rec.id) ~= 'string' or type(rec.type) ~= 'string' then
+            unreadable = unreadable + 1
+          else
+            local e = by_id[rec.id]
+            if not e then
+              e = { id = rec.id, records = {}, order = #list + 1 }
+              by_id[rec.id] = e
+              list[#list + 1] = e
+            end
+            e.records[#e.records + 1] = rec
+            if rec.type == 'authorized' or rec.type == 'refused' then
+              e.head = e.head or rec
+            elseif OUTCOMES[rec.type] then
+              e.outcome = rec
+            end
+          end
+        end
+      end
+      f:close()
+    end
+  end
+  local out = {}
+  for _, e in ipairs(list) do
+    if e.head then
+      e.outcome_text = outcome_text(e)
+      e.time = e.head.time or ''
+      local keep = (not filter.project or e.head.project == filter.project)
+        and (not filter.feature or e.head.feature == filter.feature)
+      if keep then
+        out[#out + 1] = e
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.time ~= b.time then
+      return a.time > b.time
+    end
+    return a.order > b.order -- the same second: later in the file is newer
+  end)
+  return out, unreadable
+end
+
+---------------------------------------------------------------------------
+-- The audit view (T022)
+---------------------------------------------------------------------------
+
+local V = { buf = nil, filter = {} }
+M._view = V
+
+local function one_line(s)
+  s = tostring(s or ''):gsub('[%z\1-\31\127]', ' '):gsub('%s+', ' ')
+  return vim.trim(s)
+end
+
+local function local_time(iso)
+  local y, mo, d, h, mi, sec = tostring(iso):match('^(%d+)%-(%d+)%-(%d+)T(%d+):(%d+):(%d+)Z$')
+  if not y then
+    return one_line(iso)
+  end
+  local t = os.time({ year = tonumber(y), month = tonumber(mo), day = tonumber(d), hour = tonumber(h),
+    min = tonumber(mi), sec = tonumber(sec), isdst = false })
+  -- os.time read the fields as local time; correct by the UTC offset.
+  local utc = os.time(os.date('!*t', t))
+  return os.date('%Y-%m-%d %H:%M', t + (t - utc))
+end
+
+local function project_label(path)
+  return path and vim.fs.basename(path) or '(unregistered)'
+end
+
+local function filter_text(f)
+  if not f.project then
+    return 'all'
+  end
+  return project_label(f.project) .. (f.feature and (' / ' .. f.feature) or '')
+end
+
+local function short(s, n)
+  s = one_line(s)
+  if vim.fn.strchars(s) > n then
+    return vim.fn.strcharpart(s, 0, n - 1) .. '…'
+  end
+  return s
+end
+
+function M.row_text(e)
+  local h = e.head
+  local agent = type(h.agent) == 'table' and h.agent or {}
+  local ans = type(h.answer) == 'table' and h.answer or {}
+  local answer = (ans.id and ans.kind == 'choice') and (tostring(ans.id) .. ' ' .. tostring(ans.value or ''))
+    or tostring(ans.value or '')
+  return string.format('%s  %s / %s  %s  "%s" → "%s"  %s', local_time(h.time), project_label(h.project),
+    one_line(h.feature or 'feature unknown'), one_line(agent.name or '?'), short(h.question, 40), short(answer, 40),
+    e.outcome_text)
+end
+
+local function view_open()
+  return V.buf ~= nil and vim.api.nvim_buf_is_valid(V.buf)
+end
+
+local function render()
+  if not view_open() then
+    return
+  end
+  local entries, unreadable = M.entries(V.filter)
+  local win = vim.fn.bufwinid(V.buf)
+  local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
+  local lines = {
+    'Audit trail — filter: ' .. filter_text(V.filter) .. (unreadable > 0 and ('  · unreadable lines: ' .. unreadable) or ''),
+    '[p] next project  [a] all  [q] close',
+    '',
+  }
+  if #entries == 0 then
+    lines[#lines + 1] = 'No entries.'
+  end
+  for _, e in ipairs(entries) do
+    local l = M.row_text(e)
+    if vim.fn.strdisplaywidth(l) > width then
+      l = vim.fn.strcharpart(l, 0, math.max(1, width - 1)) .. '…'
+    end
+    lines[#lines + 1] = l
+  end
+  vim.bo[V.buf].modifiable = true
+  vim.api.nvim_buf_set_lines(V.buf, 0, -1, false, lines)
+  vim.bo[V.buf].modifiable = false
+  vim.bo[V.buf].modified = false
+end
+M._render = render
+
+--- The projects that have entries, sorted (nil = unregistered last).
+local function projects_with_entries()
+  local seen, out, unreg = {}, {}, false
+  for _, e in ipairs((M.entries({}))) do
+    local p = e.head.project
+    if p == nil then
+      unreg = true
+    elseif not seen[p] then
+      seen[p] = true
+      out[#out + 1] = p
+    end
+  end
+  table.sort(out)
+  return out, unreg
+end
+
+--- p: cycle the filter through the projects that have entries.
+function M.next_project()
+  local list = projects_with_entries()
+  if #list == 0 then
+    V.filter = {}
+    return render()
+  end
+  local idx = 0
+  for i, p in ipairs(list) do
+    if p == V.filter.project then
+      idx = i
+    end
+  end
+  V.filter = { project = list[idx % #list + 1] }
+  render()
+end
+
+function M.show_all()
+  V.filter = {}
+  render()
+end
+
+function M.close_view()
+  if view_open() then
+    pcall(vim.api.nvim_buf_delete, V.buf, { force = true })
+  end
+  V.buf = nil
+end
+
+--- Open the audit view below `anchor_win` (the dashboard window), or reuse
+--- it. filter = {project?, feature?}.
+function M.open_view(filter, anchor_win)
+  V.filter = filter or {}
+  if view_open() then
+    local win = vim.fn.bufwinid(V.buf)
+    if win == -1 then
+      win = vim.api.nvim_open_win(V.buf, true, { split = 'below', win = anchor_win or -1 })
+      vim.w[win].specforge_aux = true
+    end
+    vim.api.nvim_set_current_win(win)
+    render()
+    return V.buf
+  end
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].buftype = 'nofile'
+  vim.bo[buf].bufhidden = 'wipe'
+  vim.bo[buf].swapfile = false
+  vim.bo[buf].filetype = 'specforge'
+  vim.bo[buf].modifiable = false
+  pcall(vim.api.nvim_buf_set_name, buf, 'specforge://audit')
+  local function map(lhs, fn, desc)
+    vim.keymap.set('n', lhs, fn, { buffer = buf, nowait = true, silent = true, desc = desc })
+  end
+  map('p', M.next_project, 'Filter by the next project')
+  map('a', M.show_all, 'Show all entries')
+  map('q', M.close_view, 'Close the audit view')
+  vim.api.nvim_create_autocmd('BufWipeout', {
+    buffer = buf,
+    once = true,
+    callback = function()
+      if V.buf == buf then
+        V.buf = nil
+      end
+    end,
+  })
+  V.buf = buf
+  local win = vim.api.nvim_open_win(buf, true, { split = 'below', win = anchor_win or -1 })
+  vim.w[win].specforge_aux = true
+  for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no', list = false }) do
+    vim.api.nvim_set_option_value(opt, val, { scope = 'local', win = win })
+  end
+  render()
+  return buf
+end
+
+return M
