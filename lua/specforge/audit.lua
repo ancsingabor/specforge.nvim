@@ -5,6 +5,10 @@
 -- stored is the question and its choice labels, cleaned, masked and cut to
 -- 500 characters; the developer's typed answer is masked the same way.
 -- Also the read-only audit view (specforge://audit).
+-- Feature 007 (research R8, R10) adds optional fields on waiting items'
+-- records (item, agent.completion, policy, proposal), a `decision` record
+-- for the continue policy, history() for the policy's limits, and the
+-- view's "automatic replies only" filter (A). 006 records read as before.
 local uv = vim.uv
 local registry = require('specforge.registry')
 
@@ -203,12 +207,95 @@ function M.append(project_path, record)
 end
 
 ---------------------------------------------------------------------------
+-- The continue policy's history (Feature 007, research R8)
+---------------------------------------------------------------------------
+
+--- One agent's records in a project's file (agent = {terminal_id,
+--- session}): auto_since_dev, the automatic replies since the developer's
+--- last reply; auto_tasks, the tasks automatic replies were sent for; and
+--- decided, the completion markers that already had a policy decision.
+function M.history(project_path, agent)
+  local h = { auto_since_dev = 0, auto_tasks = {}, decided = {} }
+  local ok, path = pcall(M.file_for, project_path)
+  local f = ok and io.open(path, 'rb') or nil
+  if not f then
+    return h
+  end
+  local function norm(x)
+    return x == nil and vim.NIL or x
+  end
+  local tid, session = norm(agent.terminal_id), norm(agent.session)
+  for line in f:lines() do
+    local okj, r = pcall(vim.json.decode, line)
+    if okj and type(r) == 'table' and type(r.agent) == 'table' and norm(r.agent.terminal_id) == tid
+      and norm(r.agent.session) == session then
+      local by_policy = r.authorized_by == 'policy'
+      if r.type == 'authorized' then
+        if by_policy then
+          h.auto_since_dev = h.auto_since_dev + 1
+          local facts = type(r.policy) == 'table' and r.policy.facts or nil
+          local task = type(facts) == 'table' and facts.next_task or nil
+          if type(task) == 'table' then
+            local k = type(task.id) == 'string' and task.id or task.text
+            if type(k) == 'string' then
+              h.auto_tasks[k] = true
+            end
+          end
+        elseif r.authorized_by == 'developer' then
+          h.auto_since_dev = 0
+        end
+      end
+      if r.agent.completion ~= nil and r.agent.completion ~= vim.NIL
+        and (r.type == 'decision' or ((r.type == 'authorized' or r.type == 'refused') and by_policy)) then
+        h.decided[r.agent.completion] = true
+      end
+    end
+  end
+  f:close()
+  return h
+end
+
+---------------------------------------------------------------------------
 -- Reading entries (T021)
 ---------------------------------------------------------------------------
 
 local OUTCOMES = { sent = true, send_failed = true, confirmed = true, not_confirmed = true }
 
+--- Short texts for the policy's reason codes (Feature 007).
+M.REASON_TEXT = {
+  label_decision = 'the labeller sees a real decision',
+  label_unknown = 'the labeller gave no valid label',
+  labeller_error = 'the labeller failed',
+  labeller_timeout = 'labeller timed out',
+  feature_unknown = 'the feature is unknown',
+  not_implementing = 'the feature is not in its implementation phase',
+  no_next_task = 'tasks.md has no unchecked task',
+  task_already_replied = 'the policy already replied for this task',
+  consecutive_limit = 'too many automatic replies in a row',
+  action_busy = 'another action was running',
+  settings_invalid = 'the policy settings are invalid',
+  audit_unwritable = 'the audit trail cannot be written',
+}
+
+function M.reason_text(code)
+  return M.REASON_TEXT[code] or tostring(code)
+end
+
+local outcome_text_006 -- below
+
 local function outcome_text(e)
+  if e.head and e.head.type == 'decision' then
+    local pol = type(e.head.policy) == 'table' and e.head.policy or {}
+    if pol.outcome == 'proposed' then
+      return 'proposed'
+    end
+    return 'asked: ' .. M.reason_text(pol.reason_code)
+  end
+  local prefix = e.head and e.head.authorized_by == 'policy' and 'auto · ' or ''
+  return prefix .. outcome_text_006(e)
+end
+
+outcome_text_006 = function(e)
   if e.head and e.head.type == 'refused' then
     return 'refused: ' .. tostring(e.head.reason)
   end
@@ -230,7 +317,8 @@ local function outcome_text(e)
 end
 
 --- Every entry (records grouped by id), newest first, optionally filtered
---- by {project = path, feature = id}. Returns entries, unreadable lines.
+--- by {project = path, feature = id, auto = true (Feature 007: automatic
+--- replies only)}. Returns entries, unreadable lines.
 function M.entries(filter)
   filter = filter or {}
   local dir = vim.fn.stdpath('state') .. '/specforge/audit'
@@ -260,7 +348,7 @@ function M.entries(filter)
               list[#list + 1] = e
             end
             e.records[#e.records + 1] = rec
-            if rec.type == 'authorized' or rec.type == 'refused' then
+            if rec.type == 'authorized' or rec.type == 'refused' or rec.type == 'decision' then
               e.head = e.head or rec
             elseif OUTCOMES[rec.type] then
               e.outcome = rec
@@ -278,6 +366,7 @@ function M.entries(filter)
       e.time = e.head.time or ''
       local keep = (not filter.project or e.head.project == filter.project)
         and (not filter.feature or e.head.feature == filter.feature)
+        and (not filter.auto or (e.head.type == 'authorized' and e.head.authorized_by == 'policy'))
       if keep then
         out[#out + 1] = e
       end
@@ -321,10 +410,11 @@ local function project_label(path)
 end
 
 local function filter_text(f)
-  if not f.project then
-    return 'all'
+  local t = 'all'
+  if f.project then
+    t = project_label(f.project) .. (f.feature and (' / ' .. f.feature) or '')
   end
-  return project_label(f.project) .. (f.feature and (' / ' .. f.feature) or '')
+  return t .. (f.auto and ' · auto only' or '')
 end
 
 local function short(s, n)
@@ -341,9 +431,19 @@ function M.row_text(e)
   local ans = type(h.answer) == 'table' and h.answer or {}
   local answer = (ans.id and ans.kind == 'choice') and (tostring(ans.id) .. ' ' .. tostring(ans.value or ''))
     or tostring(ans.value or '')
-  return string.format('%s  %s / %s  %s  "%s" → "%s"  %s', local_time(h.time), project_label(h.project),
+  local row = string.format('%s  %s / %s  %s  "%s" → "%s"  %s', local_time(h.time), project_label(h.project),
     one_line(h.feature or 'feature unknown'), one_line(agent.name or '?'), short(h.question, 40), short(answer, 40),
     e.outcome_text)
+  if h.item == 'waiting' then
+    if h.type == 'decision' then
+      local pol = type(h.policy) == 'table' and h.policy or {}
+      row = string.format('%s  %s / %s  %s  "%s" → policy (%s)  %s', local_time(h.time), project_label(h.project),
+        one_line(h.feature or 'feature unknown'), one_line(agent.name or '?'), short(h.question, 40),
+        one_line(pol.mode or '?'), e.outcome_text)
+    end
+    return '? ' .. row -- Feature 007: a waiting item's reply or decision
+  end
+  return row
 end
 
 local function view_open()
@@ -359,7 +459,7 @@ local function render()
   local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
   local lines = {
     'Audit trail — filter: ' .. filter_text(V.filter) .. (unreadable > 0 and ('  · unreadable lines: ' .. unreadable) or ''),
-    '[p] next project  [a] all  [q] close',
+    '[p] next project  [a] all  [A] auto only  [q] close',
     '',
   }
   if #entries == 0 then
@@ -408,12 +508,18 @@ function M.next_project()
       idx = i
     end
   end
-  V.filter = { project = list[idx % #list + 1] }
+  V.filter = { project = list[idx % #list + 1], auto = V.filter.auto }
   render()
 end
 
 function M.show_all()
   V.filter = {}
+  render()
+end
+
+--- A: toggle "automatic replies only" (Feature 007).
+function M.toggle_auto()
+  V.filter.auto = not V.filter.auto or nil
   render()
 end
 
@@ -450,6 +556,7 @@ function M.open_view(filter, anchor_win)
   end
   map('p', M.next_project, 'Filter by the next project')
   map('a', M.show_all, 'Show all entries')
+  map('A', M.toggle_auto, 'Show only automatic replies, or all again')
   map('q', M.close_view, 'Close the audit view')
   vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = buf,

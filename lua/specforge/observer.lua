@@ -613,6 +613,72 @@ function M.read_project(stored, cb)
   end, cb)
 end
 
+---------------------------------------------------------------------------
+-- Artifact facts for the continue policy (Feature 007, research R6)
+---------------------------------------------------------------------------
+
+M.MAX_TASKS_BYTES = 1048576
+M.MAX_TASK_TEXT = 200
+
+--- The first unchecked task of a tasks.md text: {id?, text} or nil.
+function M.next_task(content)
+  for line in (content or ''):gmatch('[^\n]*') do
+    local rest = line:match('^%s*[-*] %[ %]%s*(.*)$')
+    if rest then
+      local text = require('specforge.agents').sanitize(rest)
+      if vim.fn.strchars(text) > M.MAX_TASK_TEXT then
+        text = vim.fn.strcharpart(text, 0, M.MAX_TASK_TEXT - 1) .. '…'
+      end
+      return { id = rest:match('%f[%w](T%d+)%f[%W]'), text = text }
+    end
+  end
+  return nil
+end
+
+--- The facts of one feature, read from its files in `checkout` (the
+--- worktree or checkout the agent runs in). Only reads. cb(facts) with
+--- {feature, workspace, phase, tasks_path, next_task}, {feature = nil} for
+--- an unknown feature, or cb(nil, err) when the folder cannot be read.
+function M.feature_facts(checkout, feature_id, cb)
+  if type(feature_id) ~= 'string' or not checkout then
+    return vim.schedule(function()
+      cb({ feature = nil, workspace = checkout })
+    end)
+  end
+  spawn(function()
+    local specs_real, why = resolve_within(checkout, M.join(checkout, 'specs'))
+    if not specs_real then
+      return { err = 'specs folder: ' .. why }
+    end
+    local f = read_feature(checkout, specs_real, feature_id)
+    if not f.ok then
+      return { err = f.error }
+    end
+    local facts = { feature = feature_id, workspace = checkout, phase = f.phase,
+      tasks_path = 'specs/' .. feature_id .. '/tasks.md' }
+    local real = resolve_within(checkout, M.join(M.join(specs_real, feature_id), 'tasks.md'))
+    local st = real and stat(real)
+    if st and st.type == 'file' and st.size <= M.MAX_TASKS_BYTES then
+      local fd = afs(uv.fs_open, real, bit.bor(uv.constants.O_RDONLY, uv.constants.O_NONBLOCK or 0), 0)
+      if fd then
+        local data = afs(uv.fs_read, fd, st.size, 0)
+        afs(uv.fs_close, fd)
+        facts.raw_tasks = data -- parsed on the main loop (vim.fn)
+      end
+    end
+    return facts
+  end, function(r)
+    vim.schedule(function()
+      if r.err or r.ok == false then
+        cb(nil, r.err or r.error)
+      else
+        r.next_task, r.raw_tasks = M.next_task(r.raw_tasks), nil
+        cb(r)
+      end
+    end)
+  end)
+end
+
 --- Revalidate an artifact before opening it (async).
 --- cb({ok, path} | {ok=false, error}). path is the literal original path.
 function M.validate_source(stored, rel, cb)

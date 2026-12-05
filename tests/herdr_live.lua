@@ -3,7 +3,8 @@
 -- folder). Re-verifies the contract: ping, snapshot shape, cwd, tokens,
 -- agent events, events_lost and pane.focus (004), the action methods of
 -- Feature 005 (Q-live-005), and pane.read and pane.send_input with a
--- line-reading fake agent (Q-live-006). Exits nonzero on failure.
+-- line-reading fake agent (Q-live-006), and a finished turn that asks
+-- something, read and replied to (Q-live-007). Exits nonzero on failure.
 local uv = vim.uv
 local script = debug.getinfo(1, 'S').source:sub(2)
 local ROOT = uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(vim.fn.fnamemodify(script, ':p')))))
@@ -460,6 +461,100 @@ wait(function()
   return pp and (pp.agent_status == 'idle' or pp.agent_status == 'done') and a and a.state_change_seq > seq_blocked
 end, 5000, 'the agent idle (or done) with a higher state_change_seq')
 io.stdout:write('herdr_live: Q-live-006 ok\n')
+
+-- Q-live-007 (Feature 007): a finished turn that asks something; its
+-- completion_seq, its question on screen, agent.prompt refused, and the
+-- reply through pane.send_input.
+local dir7 = LIVE_TMP .. '/q7'
+vim.fn.mkdir(dir7, 'p')
+dir7 = uv.fs_realpath(dir7)
+sh({ 'herdr', 'workspace', 'create', '--cwd', dir7, '--no-focus' })
+local p7
+wait(function()
+  for _, pp in ipairs(snapshot().panes) do
+    local cwd = pp.foreground_cwd or pp.cwd
+    if cwd and (uv.fs_realpath(cwd) or cwd) == dir7 then
+      p7 = pp.pane_id
+      return true
+    end
+  end
+end, 5000, 'a pane in the Q-live-007 workspace')
+local serr7 = act('pane.send_input', { pane_id = p7, text = ROOT .. '/tests/fixtures/fake_waiting_agent.sh',
+  keys = { 'Enter' } })
+if serr7 then
+  die('pane.send_input (start the fake waiting agent): ' .. serr7.code .. ': ' .. serr7.message)
+end
+local function agent7(snap)
+  local pane, agent
+  for _, pp in ipairs(snap.panes) do
+    if pp.pane_id == p7 then
+      pane = pp
+    end
+  end
+  for _, a in ipairs(snap.agents) do
+    if a.pane_id == p7 then
+      agent = a
+    end
+  end
+  return pane, agent
+end
+local seq_idle
+wait(function()
+  local pp, a = agent7(snapshot())
+  -- An idle agent whose pane is not focused shows as done (Q-live-006).
+  if pp and (pp.agent_status == 'idle' or pp.agent_status == 'done') and a and type(a.completion_seq) == 'number' then
+    seq_idle = a.state_change_seq
+    -- A later idle -> done keeps the turn's completion_seq (R2), so only
+    -- an idle agent must show them equal.
+    if pp.agent_status == 'idle' and a.completion_seq ~= a.state_change_seq then
+      die('completion_seq ' .. a.completion_seq .. ' differs from state_change_seq ' .. seq_idle)
+    end
+    return true
+  end
+end, 10000, 'the fake agent finishes its turn with a completion_seq')
+local text7
+wait(function()
+  local done, e, t
+  herdr.read_pane(p7, 'visible', nil, function(err, tx)
+    done, e, t = true, err, tx
+  end)
+  wait(function()
+    return done
+  end, 5000, 'pane.read')
+  if e then
+    die('pane.read: ' .. e)
+  end
+  text7 = t
+  return t:find('Should I start with the tests?', 1, true) ~= nil
+end, 5000, 'the question in pane.read (visible)')
+local wp = require('specforge.adapters.generic').read_waiting(vim.split(text7, '\n', { plain = true }))
+if not wp.waiting or not wp.question:find('Should I start with the tests?', 1, true) then
+  die('the generic adapter does not read the question as waiting: ' .. vim.inspect(wp))
+end
+local prompt7 = raw_sync('agent.prompt', { target = p7, text = 'hello' })
+if error_code(prompt7) ~= 'agent_not_ready' then
+  die('agent.prompt on a waiting agent: expected agent_not_ready, got ' .. vim.inspect(prompt7))
+end
+local REPLY7 = 'Yes, continue with the next task in tasks.md.'
+local rerr7 = act('pane.send_input', { pane_id = p7, text = REPLY7, keys = { 'Enter' } })
+if rerr7 then
+  die('pane.send_input (reply): ' .. rerr7.code .. ': ' .. rerr7.message)
+end
+wait(function()
+  local done, t
+  herdr.read_pane(p7, 'visible', nil, function(_, tx)
+    done, t = true, tx
+  end)
+  wait(function()
+    return done
+  end, 5000, 'pane.read')
+  return t and t:find('GOT:[' .. REPLY7 .. ']', 1, true) ~= nil
+end, 5000, 'the reply on the screen')
+wait(function()
+  local _, a = agent7(snapshot())
+  return a and a.state_change_seq > seq_idle
+end, 5000, 'the agent works again (state_change_seq up)')
+io.stdout:write('herdr_live: Q-live-007 ok\n')
 
 io.stdout:write('herdr_live: ok (' .. version .. ')\n')
 os.exit(0)

@@ -18,31 +18,31 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
 
 ## Phase 1 — Setup
 
-- [ ] T001 Create `tests/waiting.lua`. It loads `tests/support.lua` with `dofile`, and sets the isolated `HOME`, `XDG_STATE_HOME`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` before any `require('specforge.…')`. It starts with `vim.g.specforge = { watch = false }` and an empty case list. Add it to `tests/offline.sh` after the inbox suite, and update that file's header comment.
-- [ ] T002 [P] Extend `fake_herdr` in `tests/support.lua` ([research](research.md) R2, R12):
+- [X] T001 Create `tests/waiting.lua`. It loads `tests/support.lua` with `dofile`, and sets the isolated `HOME`, `XDG_STATE_HOME`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` before any `require('specforge.…')`. It starts with `vim.g.specforge = { watch = false }` and an empty case list. Add it to `tests/offline.sh` after the inbox suite, and update that file's header comment.
+- [X] T002 [P] Extend `fake_herdr` in `tests/support.lua` ([research](research.md) R2, R12):
   - **`completion_seq`:** scripted agent entries take an optional `completion_seq`, an integer or `vim.NIL` (encoded as JSON `null`).
   - **`fs.finish(pane_id, state, screen, opts)`:** `state` is `'idle'` or `'done'`. It bumps that agent's `state_change_seq`, sets `agent_status`, and sets `completion_seq` to the new `state_change_seq`, or to `opts.completion_seq` when it is given (`opts.completion_seq = false` leaves the field out, to test the fallback). It sets the `visible` screen to `screen`, unless `opts.paint_after_ms` is given, in which case the screen is set that many milliseconds after the state event. Then it emits the state event exactly as for 006's blocked changes.
   - **`fs.work(pane_id)`:** sets `working`, bumps `state_change_seq`, sets `completion_seq` to `vim.NIL`, and emits the event.
   - **`fs.flip(pane_id, state)`:** changes `idle` ↔ `done`, bumps `state_change_seq`, keeps `completion_seq`, and emits the event.
   - Existing handlers, `set_screen`, `on_input` and `fail_once` are unchanged.
-- [ ] T003 [P] Create `tests/fixtures/fake_labeller.lua` ([labeller contract](contracts/labeller.md)). It has `name = 'fake'` and `label(input, cb)`:
+- [X] T003 [P] Create `tests/fixtures/fake_labeller.lua` ([labeller contract](contracts/labeller.md)). It has `name = 'fake'` and `label(input, cb)`:
   - **Calls:** it appends each `input` to `M.calls`.
   - **Script:** `M.script` is a list of rules `{match = <plain substring of input.question>, result = <any>, raise = <string>?, err = <string>?, delay_ms = <n>?, never = <bool>?}`. The first rule whose `match` appears in the question applies. With no matching rule, the result is `{label = 'real_decision', reason = 'fake default'}`.
   - **Behaviour:** `raise` errors inside `label`. `err` calls `cb(nil, err)`. `never` never calls `cb`. `delay_ms` calls `cb` from `vim.defer_fn`. Otherwise `cb(result)` is called at once.
   - **Handle:** it returns `{cancel = function() M.cancelled = M.cancelled + 1 end}`.
   - **Reset:** `M.reset()` clears `calls`, `script` and `cancelled`.
-- [ ] T004 [P] Create `tests/fixtures/fake_waiting_agent.sh` (executable, POSIX `sh`, modelled on `tests/fixtures/fake_agent.sh`). Through `herdr pane report-agent "$HERDR_PANE_ID" --source sfprobe --agent fakeagent`, it reports `working`, prints `I finished the implementation. Should I start with the tests?` and `> `, then reports `idle`. It reads one line, prints `GOT:[<line>]`, reports `working`, sleeps 1 s, reports `idle`, and then sleeps 30 s ([quickstart](quickstart.md#q-live-007-testsherdr_livelua)).
+- [X] T004 [P] Create `tests/fixtures/fake_waiting_agent.sh` (executable, POSIX `sh`, modelled on `tests/fixtures/fake_agent.sh`). Through `herdr pane report-agent "$HERDR_PANE_ID" --source sfprobe --agent fakeagent`, it reports `working`, prints `I finished the implementation. Should I start with the tests?` and `> `, then reports `idle`. It reads one line, prints `GOT:[<line>]`, reports `working`, sleeps 1 s, reports `idle`, and then sleeps 30 s ([quickstart](quickstart.md#q-live-007-testsherdr_livelua)).
 
 ## Phase 2 — Foundations (block every user story)
 
-- [ ] T005 In `lua/specforge/herdr.lua`, extend `validate_snapshot` with the optional `agents[].completion_seq`: an integer, `vim.NIL` or absent. Any other type returns the field path, which makes the snapshot `incompatible`, as for the 006 fields. Mention the 007 contract in the header comment. Add no method to `ALLOWED` or `ACTIONS` ([Herdr contract](contracts/herdr.md)).
-- [ ] T006 [P] In `lua/specforge/agents.lua`, add `completion` to each agent view, but not to `ended` views. It is the matching `agents[].completion_seq` when that is an integer, and nil otherwise (including `vim.NIL`). Existing fields and the sorting are unchanged.
-- [ ] T007 Create the waiting helpers in `lua/specforge/inbox.lua` ([adapter contract](contracts/adapter.md); [research](research.md) R4):
+- [X] T005 In `lua/specforge/herdr.lua`, extend `validate_snapshot` with the optional `agents[].completion_seq`: an integer, `vim.NIL` or absent. Any other type returns the field path, which makes the snapshot `incompatible`, as for the 006 fields. Mention the 007 contract in the header comment. Add no method to `ALLOWED` or `ACTIONS` ([Herdr contract](contracts/herdr.md)).
+- [X] T006 [P] In `lua/specforge/agents.lua`, add `completion` to each agent view, but not to `ended` views. It is the matching `agents[].completion_seq` when that is an integer, and nil otherwise (including `vim.NIL`). Existing fields and the sorting are unchanged.
+- [X] T007 Create the waiting helpers in `lua/specforge/inbox.lua` ([adapter contract](contracts/adapter.md); [research](research.md) R4):
   - **`adapter_shape`:** unchanged. `read_waiting` and `deliver_reply` stay optional, so a 006 adapter still loads.
   - **`M.safe_read_waiting(adapter, lines)`:** use `adapter.read_waiting` when it is a function, and `require('specforge.adapters.generic').read_waiting` otherwise. Call it under `pcall`. An error, a non-table result, a non-boolean `waiting`, or `waiting = true` with an empty or non-string `question` gives `{waiting = false, question = ''}`. When waiting, sanitize the question per line with `agents.sanitize`, keep at most 6 lines, and cut it to 500 characters.
   - **`M.reply_steps(adapter, wparse, text)`:** use `adapter.deliver_reply`, or the generic one when it is missing. Call it under `pcall`. An error or a nil result returns `nil, 'adapter_error'`. Otherwise run `M.check_steps(steps)`, and if that fails return `nil, 'unsafe_input'`.
   - **`M.waiting_fingerprint(wparse)`:** `vim.fn.sha256` of the question with whitespace collapsed.
-- [ ] T008 In `lua/specforge/adapters/generic.lua`, add the waiting functions ([adapter contract](contracts/adapter.md#presets)):
+- [X] T008 In `lua/specforge/adapters/generic.lua`, add the waiting functions ([adapter contract](contracts/adapter.md#presets)):
   - **`read_waiting(screen)`:**
     - Drop lines made only of box-drawing or rule characters (`─━│┃╭╮╰╯┌┐└┘├┤=-_` and spaces).
     - Drop lines that are only a prompt marker (`>`, `❯`, `›`, `$`, `%`, `#`), with optional spaces.
@@ -61,8 +61,8 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
 
 **Independent test:** W1, W2 and A2.
 
-- [ ] T009 [P] [US1] In `lua/specforge/adapters/line.lua`, add `read_waiting` and `deliver_reply`, both delegating to `specforge.adapters.generic` ([adapter contract](contracts/adapter.md#presets)).
-- [ ] T010 [P] [US1] In `lua/specforge/adapters/claude.lua`, add the best-effort waiting functions ([research](research.md) R4):
+- [X] T009 [P] [US1] In `lua/specforge/adapters/line.lua`, add `read_waiting` and `deliver_reply`, both delegating to `specforge.adapters.generic` ([adapter contract](contracts/adapter.md#presets)).
+- [X] T010 [P] [US1] In `lua/specforge/adapters/claude.lua`, add the best-effort waiting functions ([research](research.md) R4):
   - **`read_waiting(screen)`:**
     - If the screen contains a numbered choice block that the existing `read` recognizes, return not waiting, because that is a blocked prompt (006).
     - Find the input box: within the last 12 lines, the last block bounded by rule or box lines (`─` or `╭…╰`) that contains a line starting with `>` or `❯` after optional `│` and spaces. With no input box, return not waiting.
@@ -70,7 +70,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
     - Take the last paragraph of that message: the non-empty lines after the last blank line. Remove the `⏺` marker and box characters.
     - It is waiting when a line of that paragraph ends in `?`, after trailing quotes and brackets. The question is the paragraph, keeping its last 6 lines.
   - **`deliver_reply(wparse, text)`:** returns `{ {text = text}, {keys = {'Enter'}} }`. Mark it `-- R4: confirm the two-step delivery in dogfooding (T046)`.
-- [ ] T011 [US1] In `lua/specforge/inbox.lua`, build waiting items in `M.update(views, placement)` ([data model](data-model.md#waiting-episode); [research](research.md) R2, R3):
+- [X] T011 [US1] In `lua/specforge/inbox.lua`, build waiting items in `M.update(views, placement)` ([data model](data-model.md#waiting-episode); [research](research.md) R2, R3):
   - **Candidates:** views with `state == 'idle'` or `state == 'done'`. Ended views never count.
   - **Completion marker:** the view's `completion` when it is set. Otherwise, keep `I.last_state[pane_id] = {state, seq}` across updates. The marker is the `seq` of the first update in which the pane was seen idle or done after any other state, or after no earlier state.
   - **Key:** `pane_id|terminal_id|kind|session|c<marker>`, with `session` written as `none` when nil. Blocked items keep 006's key.
@@ -87,7 +87,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
     - `workspace`: the checkout the agent runs in, which is its 005 worktree from the placement, or the project checkout.
   - **`M.items()`:** unchanged ordering: items that are not skipped first, then the oldest `first_seen`, then the pane ID, with blocked and waiting items mixed. Hidden records are never returned.
   - **No timer:** the 006 1-second tick re-reads only blocked items (R3).
-- [ ] T012 [US1] In `lua/specforge/inbox.lua`, show waiting items ([dashboard contract](contracts/dashboard.md#inbox-view-a-waiting-item)):
+- [X] T012 [US1] In `lua/specforge/inbox.lua`, show waiting items ([dashboard contract](contracts/dashboard.md#inbox-view-a-waiting-item)):
   - **`M.line_for(it)`:** starts with `?` for a waiting item, `!` for a blocked one and `~` for a skipped one.
   - **`M.question_start(it)`:** the first line of `wparse.question` for a waiting item.
   - **Details of a waiting item in `M._render_view()`:**
@@ -96,12 +96,12 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
     - the key line `Keys: t reply · s skip · f open pane` (T031 adds `y`);
     - `Recent output (not stored)`: the lines of the `visible` screen above the question, cut to `context_lines`, sanitized, read each time the item is selected, and never written anywhere.
   - **Keys `1`–`9` on a waiting item:** show the notice `this agent is waiting for a reply; press t`, and send nothing.
-- [ ] T013 [US1] In `lua/specforge/dashboard.lua`, the `Inbox (N)` section counts and lists blocked and waiting items together, using `inbox.line_for` (so the markers `!`, `?` and `~` follow) ([dashboard contract](contracts/dashboard.md#dashboard-inbox-section)). `<CR>` on a waiting line opens the inbox view on it, as for blocked lines.
-- [ ] T014 [US1] In `lua/specforge/inbox.lua`, split the life cycle ([research](research.md) R5):
+- [X] T013 [US1] In `lua/specforge/dashboard.lua`, the `Inbox (N)` section counts and lists blocked and waiting items together, using `inbox.line_for` (so the markers `!`, `?` and `~` follow) ([dashboard contract](contracts/dashboard.md#dashboard-inbox-section)). `<CR>` on a waiting line opens the inbox view on it, as for blocked lines.
+- [X] T014 [US1] In `lua/specforge/inbox.lua`, split the life cycle ([research](research.md) R5):
   - **`M.close_views()`:** closes the inbox view and the audit view, and stops the 1-second tick. It keeps `I.items`, the hidden records, `I.first_seen`, `I.last_state` and the pending delivery watches (T020), which keep their timers.
   - **`M.stop()`:** as in 006, plus clearing every new state field (`I.last_state`, the hidden records, and the policy state of T030).
   - **`M.update` without an open view** works the same way, so `watch.lua` can feed it.
-- [ ] T015 [US1] Create `lua/specforge/watch.lua`, the headless feeder ([research](research.md) R5; [Herdr contract](contracts/herdr.md#who-holds-the-connection)):
+- [X] T015 [US1] Create `lua/specforge/watch.lua`, the headless feeder ([research](research.md) R5; [Herdr contract](contracts/herdr.md#who-holds-the-connection)):
   - **`M.enabled()`:** false when `vim.g.specforge` has `watch == false`, or when `registry` lists no project.
   - **`M.start()`:** does nothing when it is not enabled, when it is already running, or when the dashboard is open (`require('specforge.dashboard').is_open()`; add that function if it is missing). Otherwise:
     - read the registry;
@@ -111,7 +111,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
   - **`M.stop()`:** stops the timer and calls `herdr.stop()`. It does not touch the inbox state.
   - **`M.running()`:** for tests.
   - When Herdr is unavailable, it shows nothing, and the 004 reconnect timer keeps running.
-- [ ] T016 [US1] Wire the handover and the start ([research](research.md) R5):
+- [X] T016 [US1] Wire the handover and the start ([research](research.md) R5):
   - **`lua/specforge/dashboard.lua`:**
     - In `open`, call `require('specforge.watch').stop()` before `herdr.start`.
     - In the `BufWipeout` handler, replace `stop_herdr()` with: `herdr.stop()`, then `inbox.close_views()`, then `watch.start()`. If `watch.running()` is then false (because watching is off or no project is registered), call `inbox.stop()`, so the 006 behaviour is unchanged when watching is off.
@@ -120,7 +120,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
     - Add a `VimEnter` autocommand that, after `vim.defer_fn(…, 2000)`, requires `specforge.watch` and calls `start()` under `pcall`. `start()` itself checks `watch == false` and the registry.
     - Add a `VimLeavePre` autocommand that stops the watcher when the module is loaded (`package.loaded['specforge.watch']`).
     - Keep everything else lazily loaded.
-- [ ] T017 [US1] In `tests/waiting.lua`, add:
+- [X] T017 [US1] In `tests/waiting.lua`, add:
   - **A2:** the `generic`, `line` and `claude` `read_waiting` and `deliver_reply` on synthetic screens:
     - a question at the end;
     - a summary only;
@@ -149,7 +149,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
 
 **Independent test:** W3 and W4.
 
-- [ ] T018 [US2] In `lua/specforge/inbox.lua`, add the shared send path `send_reply(it, text, auth, cb)`. `auth` is `{by = 'developer'|'policy', via = 'inbox'|'policy', proposal = <id>?, policy = <table>?, action = 'inbox.reply'|'policy.reply'}`. It follows the data model's life cycle exactly ([research](research.md) R1, R2; 006 T015):
+- [X] T018 [US2] In `lua/specforge/inbox.lua`, add the shared send path `send_reply(it, text, auth, cb)`. `auth` is `{by = 'developer'|'policy', via = 'inbox'|'policy', proposal = <id>?, policy = <table>?, action = 'inbox.reply'|'policy.reply'}`. It follows the data model's life cycle exactly ([research](research.md) R1, R2; 006 T015):
   1. **Text:** if `text` contains `\n` or `\r`, stop with `this agent takes one line`. Control characters are refused by `check_steps`.
   2. **Fresh checks:** take `herdr.fresh_snapshot`.
      - The pane is missing, or its agent is gone: `ended`.
@@ -172,17 +172,17 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
      If the append fails, end the action, notify `Not sent: could not write the audit trail (<reason>).`, and stop.
   7. **Sending:** `herdr.act('pane.send_input', {pane_id, text, keys}, token, …)` for each step in order. Stop at the first error, then `end_action(token)`.
   8. **Outcome:** `audit.append` a `sent` record with `steps_sent`, or `send_failed` with `steps_sent` and `error`. Show the notice and start the watch (T020) after `sent`. Never retry.
-- [ ] T019 [US2] In `lua/specforge/inbox.lua`, add `M.reply(it, text, opts, on_done)` for the developer:
+- [X] T019 [US2] In `lua/specforge/inbox.lua`, add `M.reply(it, text, opts, on_done)` for the developer:
   - It runs only for `it.type == 'waiting'`. A multi-line `text` is refused before the confirmation with `this agent takes one line`.
   - **Confirmation:** `vim.ui.select({'Send', 'Cancel'}, {prompt = 'Send to <agent> (<feature>): <reply>?'})`, cut from the left to fit, as in 006. Anything but `Send` returns with nothing sent and nothing recorded.
   - Then `send_reply(it, text, {by = 'developer', via = 'inbox', proposal = opts.proposal, action = 'inbox.reply'}, …)`.
-- [ ] T020 [US2] In `lua/specforge/inbox.lua`, extend the delivery watch for waiting items ([research](research.md) R2):
+- [X] T020 [US2] In `lua/specforge/inbox.lua`, extend the delivery watch for waiting items ([research](research.md) R2):
   - After `sent`, keep `{entry_id, key, deadline = now + confirm_ms}`.
   - On each `update`, append `confirmed` if that pane is now `working` or `blocked`, has a new completion marker, or has ended.
   - At the deadline, append `not_confirmed`, set the notice `<agent> may not have taken the reply — press f to open its pane.`, and keep the item.
   - The watch survives `M.close_views()` and the handover to `watch.lua`. Only `M.stop()` cancels it, and then it writes nothing.
-- [ ] T021 [US2] In the inbox view, map `t` on a waiting item to `vim.ui.input({prompt = 'Reply to <agent>: '})`, then `M.reply(item, input, {})`. An empty or cancelled input does nothing. `t` on a blocked item keeps its 006 meaning. Show the item's `notice` under its details.
-- [ ] T022 [US2] In `tests/waiting.lua`, add:
+- [X] T021 [US2] In the inbox view, map `t` on a waiting item to `vim.ui.input({prompt = 'Reply to <agent>: '})`, then `M.reply(item, input, {})`. An empty or cancelled input does nothing. `t` on a blocked item keeps its 006 meaning. Show the item's `notice` under its details.
+- [X] T022 [US2] In `tests/waiting.lua`, add:
   - **W3:** two waiting agents. Reply to one with `t`, the text, `<CR>` and Send, 10 times, making the agent finish again between runs (a new `completion_seq`). Check that only that pane's `server.inputs` holds the adapter's steps in every run, that the `authorized` record (`authorized_by = 'developer'`, `item = 'waiting'`, `agent.completion`) is written before the `pane.send_input` call (use `fs.on_input` to read the audit file at the moment of input), and that the keystrokes are ≤ 3 plus the text. Cancel once: nothing is sent or recorded. A two-line reply is refused before sending.
   - **W4:** between opening and confirming, script in turn: `fs.work`; a new `completion_seq` while idle; a changed `terminal_id`; a closed pane; another question on screen; a stopped server. Each case gives nothing sent, the right notice and a `refused` record with its reason. A spinner-only screen change (outside the question) does send. Then, with `confirm_ms = 300`: an agent that works on input (`fs.on_input` calls `fs.work`) gives `confirmed`. An agent that stays idle gives `not_confirmed`, the "open the pane" notice, and no resend.
 
@@ -194,25 +194,25 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
 
 **Independent test:** W5, W7 and W8.
 
-- [ ] T023 [P] [US3] In `lua/specforge/observer.lua`, add `M.feature_facts(checkout, feature_id, cb)` ([research](research.md) R6; [data model](data-model.md#artifact-facts)):
+- [X] T023 [P] [US3] In `lua/specforge/observer.lua`, add `M.feature_facts(checkout, feature_id, cb)` ([research](research.md) R6; [data model](data-model.md#artifact-facts)):
   - With `feature_id` nil, call `cb({feature = nil})`.
   - Otherwise, resolve `specs/<feature_id>` inside `checkout` with the existing boundary helpers, classify the three `PHASE_FILES` with `classify_file`, and apply `M.infer_phase`.
   - Read `tasks.md`, and find the first line matching `^%s*[-*] %[ %]`. `next_task` is `{id = <first T%d+ in the line, or nil>, text = <the line after the checkbox, sanitized with agents.sanitize and cut to 200 characters>}`, or nil when no line matches.
   - Call `cb({feature, workspace = checkout, phase, tasks_path = 'specs/<id>/tasks.md', next_task})`, or `cb(nil, err)` on a read error. It writes nothing.
-- [ ] T024 [P] [US3] Create `lua/specforge/labellers/rules.lua` ([labeller contract](contracts/labeller.md#rules)):
+- [X] T024 [P] [US3] Create `lua/specforge/labellers/rules.lua` ([labeller contract](contracts/labeller.md#rules)):
   - `name = 'rules'`.
   - `label(input, cb)` lower-cases `input.question` and calls `cb` at once.
   - **Decision markers** are checked first: ` or `, `which`, `prefer`, `option`, a numbered or lettered list line (`^%s*%d+[%.%)]` or `^%s*%a[%.%)]%s`), more than one `?`, and the words delete, remove, drop, reset, force, overwrite, push, deploy, release, migrate, production, credential and secret (as whole words). A match gives `{label = 'real_decision', reason = 'contains "<marker>": <a choice | destructive or out-of-plan>'}`.
   - **Continue patterns:** `should i (continue|proceed|go on|move on|go ahead|start with)`, `shall i`, `do you want me to (continue|proceed)`, `ready to proceed`, `next task` and `next phase`. A match gives `{label = 'continuation', reason = 'asks to continue; no choice or destructive word'}`.
   - Anything else gives `{label = 'real_decision', reason = 'no continue pattern'}`.
   - It returns nil (no handle).
-- [ ] T025 [P] [US3] In `lua/specforge/provider.lua` ([research](research.md) R7):
+- [X] T025 [P] [US3] In `lua/specforge/provider.lua` ([research](research.md) R7):
   - **Schema:** add `M.SCHEMAS.label = {type = 'object', properties = {label = {type = 'string', enum = {'continuation', 'real_decision'}}, reason = {type = 'string', maxLength = 200}}, required = {'label', 'reason'}, additionalProperties = false}`.
   - **Validation:** extend `M.validate('label', obj)`. It accepts only a table with exactly the keys `label` and `reason`, where `label` is in the enum and `reason` is a non-empty string of at most 200 characters. Anything else is invalid.
   - **Prompt:** add `M.label_prompt(question, next_task)`. It contains the task definition (continuation means the question only asks whether to go on with the planned work; real decision means an unclear requirement, a choice between approaches, or anything destructive or outside the plan), a `data_rule` for each block, then `block(tag, 'QUESTION (reported by an agent)', question)` and `block(tag, 'NEXT TASK (from tasks.md)', next_task or '(none)')`, with `tag = marker(question, next_task or '')`. Nothing else goes in it.
   - **Exports:** expose `M.block = block`, `M.data_rule = data_rule` and `M.marker = marker`.
-- [ ] T026 [US3] Create `lua/specforge/labellers/ai.lua` ([labeller contract](contracts/labeller.md#ai)): `name = 'ai'`. `label(input, cb)` calls `provider.run('label', provider.label_prompt(input.question, input.next_task), function(err, obj) … end)`. On an error it calls `cb(nil, err)`, and otherwise `cb(obj)`. It returns the provider handle, so the core can call `cancel()`. Check `provider.run`'s callback signature and match it.
-- [ ] T027 [US3] Create `lua/specforge/policy.lua` with the settings ([research](research.md) R9; [data model](data-model.md#continue-policy-settings)):
+- [X] T026 [US3] Create `lua/specforge/labellers/ai.lua` ([labeller contract](contracts/labeller.md#ai)): `name = 'ai'`. `label(input, cb)` calls `provider.run('label', provider.label_prompt(input.question, input.next_task), function(err, obj) … end)`. On an error it calls `cb(nil, err)`, and otherwise `cb(obj)`. It returns the provider handle, so the core can call `cancel()`. Check `provider.run`'s callback signature and match it.
+- [X] T027 [US3] Create `lua/specforge/policy.lua` with the settings ([research](research.md) R9; [data model](data-model.md#continue-policy-settings)):
   - **`M.DEFAULT_REPLY = 'Yes, continue with the next task in tasks.md.'`** and **`M.RULE = 'continue-v1'`**.
   - **`M.settings(project_path)`:** read `vim.g.specforge.policy` on every call, never from a file. Match `projects` keys after `vim.fn.expand` and `vim.fn.resolve`, and compare them with the registered project path that the item's placement gives. Return `{mode, reply, labeller, label_timeout_ms, max_consecutive, notify}` or `{mode = 'off', invalid = <why>}`.
   - **Validation, quoted from the data model:**
@@ -222,7 +222,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
     - `label_timeout_ms` and `max_consecutive`: "A positive integer", with the defaults `10000` and `5`.
     - `notify`: "A boolean", with the default `true`.
   - **Notice:** an invalid setting notifies `Continue policy off for <project>: <why>` once per project per session (`vim.notify`, `WARN`).
-- [ ] T028 [US3] In `lua/specforge/policy.lua`, add the labeller call ([labeller contract](contracts/labeller.md#what-the-core-accepts)):
+- [X] T028 [US3] In `lua/specforge/policy.lua`, add the labeller call ([labeller contract](contracts/labeller.md#what-the-core-accepts)):
   - **`load_labeller(name)`:** `rules` gives `specforge.labellers.rules`, `ai` gives `specforge.labellers.ai`, and any other string is a module name. It uses `pcall(require)`. A module without a string `name` and a function `label` is invalid: the policy acts as off for the project, with the T027 notice.
   - **`M.run_label(labeller, input, timeout_ms, cb)`:** `input = {question = <sanitized, masked with audit.mask, at most 500 characters>, next_task = <masked, at most 200 characters, or nil>, kind}`. Call `labeller.label(input, once)` under `pcall`. Start a timer of `timeout_ms`.
     - A result of exactly `{label = 'continuation'|'real_decision', reason = <non-empty string>}`, with no other key, gives that label. The reason is cleaned and masked with `audit.clean` and `audit.mask`, and cut to 200 characters.
@@ -231,14 +231,14 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
     - The timer firing first calls `handle.cancel()` when a handle was returned, and gives `error` with `labeller_timeout`.
     - Only the first outcome counts, and later calls are ignored.
   - The returned label is `{label, reason, labeller = labeller.name}`.
-- [ ] T029 [US3] In `lua/specforge/audit.lua`, add `M.history(project_path, agent)` ([research](research.md) R8):
+- [X] T029 [US3] In `lua/specforge/audit.lua`, add `M.history(project_path, agent)` ([research](research.md) R8):
   - Read the project's audit file (`M.file_for(project_path)`), skipping lines that are not valid JSON.
   - Keep the records whose `agent.terminal_id` and `agent.session` equal the given ones.
   - Return:
     - `auto_since_dev`: the number of `authorized` records with `authorized_by = 'policy'` after the last `authorized` record with `authorized_by = 'developer'`;
     - `auto_tasks`: a set of the `policy.facts.next_task` IDs (or texts, when there is no ID) of all `authorized` records by the policy;
     - `decided`: a set of `agent.completion` values that have a `decision` record, or an `authorized` or `refused` record by the policy (`authorized_by = 'policy'`). This gives at most one decision per episode, also across restarts, including an automatic send that the fresh checks refused (FR-012).
-- [ ] T030 [US3] In `lua/specforge/policy.lua`, add the rule and the show-only flow ([research](research.md) R8; [data model](data-model.md#policy-decision)):
+- [X] T030 [US3] In `lua/specforge/policy.lua`, add the rule and the show-only flow ([research](research.md) R8; [data model](data-model.md#policy-decision)):
   - **`M.decide(settings, label, facts, history)`:** pure, with no I/O. It returns `{outcome = 'send', reply}` or `{outcome = 'ask', reason_code}`, checking in this order:
     1. invalid settings: `settings_invalid`;
     2. `label.label` is `real_decision`: `label_decision`; `unknown`: `label_unknown`; `error`: the label's `labeller_error` or `labeller_timeout`;
@@ -258,7 +258,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
     8. **Auto mode** is handled by T033.
   - **State:** keep the per-item decision on the item, so it survives the handover. `inbox.stop()` clears it.
   - The policy text that can be sent is only `settings.reply`. Write no code path that puts any labeller, provider or agent text into `reply`.
-- [ ] T031 [US3] Connect the policy to the inbox ([dashboard contract](contracts/dashboard.md)):
+- [X] T031 [US3] Connect the policy to the inbox ([dashboard contract](contracts/dashboard.md)):
   - **`lua/specforge/inbox.lua`:** when a waiting item becomes visible (T011 step 4), call `require('specforge.policy').on_item(it)` under `pcall`.
   - **Policy lines in the waiting details:**
     - none when the mode is off;
@@ -270,7 +270,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
     Map each `reason_code` to a short text (for example `no_next_task` → "tasks.md has no unchecked task", `labeller_timeout` → "labeller timed out").
   - **`y`:** only when `it.decision.outcome == 'proposed'`, call `M.reply(it, it.decision.reply, {proposal = it.decision.id})`, which confirms and records `proposal`. Otherwise show `no proposal to accept`. Add `y accept proposal` to the key line only when there is a proposal.
   - **`M.line_for`:** add ` → would send` or ` → would ask` for show-mode decisions.
-- [ ] T032 [US3] In `tests/waiting.lua`, add:
+- [X] T032 [US3] In `tests/waiting.lua`, add:
   - **W5:** show mode with `labeller = 'tests.fixtures.fake_labeller'` (add `tests/` to `package.path` as needed), and feature checkouts made with `support.make_checkout`. The cases are:
     - a continuation with a next unchecked task;
     - a continuation with all tasks checked;
@@ -302,7 +302,7 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
 
 **Independent test:** W6, and the auto parts of W7.
 
-- [ ] T033 [US4] In `lua/specforge/policy.lua`, add the auto-mode flow to `M.on_item` (FR-011, FR-012; [research](research.md) R8):
+- [X] T033 [US4] In `lua/specforge/policy.lua`, add the auto-mode flow to `M.on_item` (FR-011, FR-012; [research](research.md) R8):
   - **Outcome `ask`:** append a `decision` record with `outcome = 'asked'` and the `reason_code`, store it on the item (marked `→ asked you`), and notify (T034).
   - **Outcome `send`:**
     1. Read `M.settings` again. If the mode is no longer `auto`, drop it, as in T030 step 5.
@@ -311,14 +311,14 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
     4. If `cb` reports `action_busy`, append an `asked` decision with `action_busy`. Never retry.
     5. A refused fresh check is already recorded by `send_reply` (as `refused` with the `policy` table). Mark the item `→ asked you` with that reason.
   - **Mode switched off:** read the settings again just before calling `send_reply`, so turning auto mode off stops sends at once, including for items already listed.
-- [ ] T034 [US4] Add the auto-mode notices ([dashboard contract](contracts/dashboard.md); [research](research.md) R11):
+- [X] T034 [US4] Add the auto-mode notices ([dashboard contract](contracts/dashboard.md); [research](research.md) R11):
   - **`lua/specforge/policy.lua`:** keep `M.recent = { {agent, feature, time} }` for automatic replies sent in the last 10 minutes. It survives the handover, and `inbox.stop()` clears it.
     - After a `sent` by the policy, notify `Policy replied to <agent>: <reply>` with `vim.notify` when `notify = true`.
     - After an auto-mode `asked`, notify `Policy asks you about <agent>: <reason text>` when `notify = true`.
     - There are no notifications in show mode.
   - **`lua/specforge/dashboard.lua`:** under the `Inbox (N)` section, render up to 3 lines `Policy replied to <agent> (<feature>) <age> ago` from `M.recent` entries younger than 10 minutes, also when N is 0 and Herdr is live.
   - **`lua/specforge/inbox.lua`:** `M.line_for` adds ` → asked you` for auto-mode `asked` decisions.
-- [ ] T035 [US4] In `tests/waiting.lua`, add **W6**: auto mode with the fake labeller and `reply = 'Go on with the next task.'`. The cases are:
+- [X] T035 [US4] In `tests/waiting.lua`, add **W6**: auto mode with the fake labeller and `reply = 'Go on with the next task.'`. The cases are:
   - a continuation with a next task: exactly that reply in that pane only, and an `authorized` record with `authorized_by = 'policy'`, `via = 'policy'` and the `policy` table, written before the input (`fs.on_input`);
   - a `real_decision`;
   - a second continuation from the same agent with the same next task;
@@ -340,16 +340,16 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
 
 **Independent test:** W9.
 
-- [ ] T036 [US5] In `lua/specforge/audit.lua`, extend `entries(filter)` and `outcome_text` ([research](research.md) R10):
+- [X] T036 [US5] In `lua/specforge/audit.lua`, extend `entries(filter)` and `outcome_text` ([research](research.md) R10):
   - A `decision` record heads its own entry. Its outcome is `proposed`, or `asked: <reason text>`.
   - An entry whose `authorized` (or `refused`) record has `authorized_by = 'policy'` prefixes its 006 outcome with `auto · `.
   - `filter.auto = true` keeps only the entries whose `authorized` record has `authorized_by == 'policy'`. It combines with `project` and `feature`.
   - 006 entries (no `item` field) are read and shown exactly as before.
-- [ ] T037 [US5] In the audit view of `lua/specforge/audit.lua`:
+- [X] T037 [US5] In the audit view of `lua/specforge/audit.lua`:
   - **Rows:** a row starts with `?` when the entry's `item` is `waiting`, and its answer column shows the reply.
   - **`A`:** toggles `filter.auto` and re-renders. The header adds ` · auto only` while it is on.
   - `p`, `a` and `q` keep their 006 meaning, and `a` also clears `auto`.
-- [ ] T038 [US5] In `tests/waiting.lua`, add **W9**:
+- [X] T038 [US5] In `tests/waiting.lua`, add **W9**:
   - **006 entries:** before the first 007 case, write a few 006-style lines (copied from a run of `tests/inbox.lua`'s helpers) and keep their bytes.
   - **Entries:** after the W3–W6 records, each reply, refused send and decision has exactly one entry with every FR-013 field (`item`, `authorized_by`, and for decisions `policy.mode`, `rule`, `outcome`, `label`, `reason`, `labeller` and `facts`).
   - **Filter:** `A` shows only the automatic replies, and combined with `p`, only that project's.
@@ -359,25 +359,25 @@ Paths are relative to the repository root. Run with Neovim 0.12.2 on macOS.
 
 ## Phase 8 — Polish and cross-cutting
 
-- [ ] T039 [P] In `tests/herdr_live.lua`, add **Q-live-007** ([quickstart](quickstart.md#q-live-007-testsherdr_livelua)). In a new workspace, run `tests/fixtures/fake_waiting_agent.sh` with `pane.send_input {text = <abs path>, keys = {'Enter'}}`, and wait for `idle`. Check:
+- [X] T039 [P] In `tests/herdr_live.lua`, add **Q-live-007** ([quickstart](quickstart.md#q-live-007-testsherdr_livelua)). In a new workspace, run `tests/fixtures/fake_waiting_agent.sh` with `pane.send_input {text = <abs path>, keys = {'Enter'}}`, and wait for `idle`. Check:
   - **Snapshot:** `completion_seq` equals `state_change_seq`.
   - **Read:** `pane.read` (`visible`) contains the question, and `require('specforge.adapters.generic').read_waiting` reads it as waiting.
   - **Refusal:** `agent.prompt` gives `agent_not_ready`, sent through a raw test-only request.
   - **Reply:** `pane.send_input {text = 'Yes, continue with the next task in tasks.md.', keys = {'Enter'}}` gives `ok`. Then the screen shows `GOT:[Yes, continue with the next task in tasks.md.]`, the agent reports `working`, and `state_change_seq` has gone up.
-- [ ] T040 [P] Update `VISION.md` (plan, Source code):
+- [X] T040 [P] Update `VISION.md` (plan, Source code):
   - Slice 007 becomes "Waiting Agents & Continue Policy": waiting items, replies, the continue policy, and the audit additions.
   - The permission-prompt risk classifier is noted as deferred.
   - Capability 6 now mentions that the continue policy may send the developer's fixed reply.
   - Mark nothing as done.
-- [ ] T041 [P] Update the hint lines: the inbox view's own hint line gains `[t] reply  [y] accept` (keeping the 006 keys), and the audit view's gains `[A] auto only`. The dashboard `HINTS` table (`lua/specforge/dashboard.lua`, line 25) is unchanged.
-- [ ] T042 Create `specs/007-waiting-agents/verification.md`, following the 006 layout:
+- [X] T041 [P] Update the hint lines: the inbox view's own hint line gains `[t] reply  [y] accept` (keeping the 006 keys), and the audit view's gains `[A] auto only`. The dashboard `HINTS` table (`lua/specforge/dashboard.lua`, line 25) is unchanged.
+- [X] T042 Create `specs/007-waiting-agents/verification.md`, following the 006 layout:
   - the tested commit;
   - the suite results;
   - a table mapping each FR-001–FR-017 and SC-001–SC-007 to W1–W9, A2, Q-live-007 or dogfooding;
   - the stated limitations: R2 (`completion_seq` across idle ↔ done), R4 (recognition and the `claude` markers), R7 (`ai` latency), R9 (`.nvim.lua`), and FR-003 and FR-009 best-effort;
   - empty sections for dogfooding, Review 1, Review 2 and the decision.
-- [ ] T043 Run `tests/offline.sh` and `tests/herdr_live.sh`, and record the results and the commit in `specs/007-waiting-agents/verification.md`.
-- [ ] T044 Check constitution V and VII:
+- [X] T043 Run `tests/offline.sh` and `tests/herdr_live.sh`, and record the results and the commit in `specs/007-waiting-agents/verification.md`.
+- [X] T044 Check constitution V and VII:
   - No file in the repository contains a real agent screen.
   - `git grep -n -i "claude" -- lua/ ':!lua/specforge/provider.lua'` shows only the default mapping table in `lua/specforge/inbox.lua` and `lua/specforge/adapters/claude.lua`.
   - `git grep -n "reply" lua/specforge/policy.lua` shows that the sent text comes only from `settings.reply`.

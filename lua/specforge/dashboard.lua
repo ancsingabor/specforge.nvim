@@ -10,6 +10,9 @@
 -- Feature 006 adds the Human Inbox: an "Inbox (N)" section at the top while
 -- agents are blocked, and the keys i (inbox view) and L (audit trail). Both
 -- views open in a split below the dashboard and close with it.
+-- Feature 007 lists waiting agents (?) in the same section, with the
+-- continue policy's marks and its "Policy replied" lines, and hands the
+-- Herdr connection to specforge.watch while the dashboard is closed.
 local observer = require('specforge.observer')
 local registry = require('specforge.registry')
 local reader = require('specforge.reader')
@@ -118,6 +121,7 @@ end
 local function is_open()
   return S.buf ~= nil and vim.api.nvim_buf_is_valid(S.buf)
 end
+M.is_open = is_open
 
 local function expand_input(input)
   local p = vim.trim(input)
@@ -337,17 +341,31 @@ local function build()
     add('')
   end
   -- Feature 006: the inbox section, only while Herdr is live.
+  -- Feature 007: blocked (!) and waiting (?) items together, then the
+  -- continue policy's automatic replies of the last 10 minutes.
   local waiting = herdr_live() and inbox.items() or {}
-  if #waiting > 0 then
-    local win = S.buf and vim.fn.bufwinid(S.buf) or -1
-    local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
+  local policy = package.loaded['specforge.policy']
+  local replied = herdr_live() and policy and policy.recent_replies() or {}
+  local win = S.buf and vim.fn.bufwinid(S.buf) or -1
+  local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
+  local function fit(l)
+    if vim.fn.strdisplaywidth(l) > width then
+      return vim.fn.strcharpart(l, 0, math.max(1, width - 1)) .. '…'
+    end
+    return l
+  end
+  if #waiting > 0 or #replied > 0 then
     add(string.format('Inbox (%d)', #waiting))
     for _, it in ipairs(waiting) do
-      local l = '  ' .. inbox.line_for(it)
-      if vim.fn.strdisplaywidth(l) > width then
-        l = vim.fn.strcharpart(l, 0, math.max(1, width - 1)) .. '…'
+      add(fit('  ' .. inbox.line_for(it)), { kind = 'inbox', id = 'i:' .. it.pane_id, pane_id = it.pane_id })
+    end
+    for i, r in ipairs(replied) do
+      if i > 3 then
+        break
       end
-      add(l, { kind = 'inbox', id = 'i:' .. it.pane_id, pane_id = it.pane_id })
+      local secs = math.floor((vim.uv.now() - r.time) / 1000)
+      local age = secs < 60 and (secs .. 's') or (math.floor(secs / 60) .. 'm')
+      add(fit(string.format('  Policy replied to %s (%s) %s ago', r.agent or 'agent', agents.sanitize(r.feature), age)))
     end
     add('')
   end
@@ -542,18 +560,24 @@ M._rebuild_agents = rebuild_agents
 --- is the checkout, the feature as placed by FR-002 of Feature 004.
 function M._feed_inbox(result)
   local views, placement = {}, {}
+  -- Feature 007: the main checkout, so a worktree's agents use the
+  -- project's continue policy.
+  local function main_of(path)
+    local repo = S.repos[path]
+    return type(repo) == 'table' and repo.main_checkout or nil
+  end
   for path, t in pairs(result.by_feature) do
     for fid, list in pairs(t) do
       for _, v in ipairs(list) do
         views[#views + 1] = v
-        placement[v.pane_id] = { project = path, feature = fid }
+        placement[v.pane_id] = { project = path, feature = fid, main = main_of(path) }
       end
     end
   end
   for path, list in pairs(result.unknown) do
     for _, v in ipairs(list) do
       views[#views + 1] = v
-      placement[v.pane_id] = { project = path }
+      placement[v.pane_id] = { project = path, main = main_of(path) }
     end
   end
   for _, v in ipairs(result.outside_views or {}) do
@@ -1672,13 +1696,24 @@ local function create_buffer()
     once = true,
     callback = function()
       S.session = S.session + 1 -- invalidate in-flight work
-      -- stop_herdr also stops the inbox and closes the inbox and audit
-      -- views (Feature 006).
-      stop_herdr()
+      -- Feature 007 (R5): the watcher takes over the connection and the
+      -- inbox keeps its items; the inbox and audit views close. Without
+      -- watching, the inbox stops as in 006. Closing releases the action
+      -- token (herdr.stop).
+      herdr.stop()
+      S.herdr, S.agents, S.seen, S.stale = nil, nil, {}, true
+      S.build_token = S.build_token + 1
       S.buf = nil
       S.rows = {}
       for _, p in pairs(S.projects) do
         p.refreshing = false
+      end
+      inbox.close_views()
+      inbox.handover()
+      local watch = require('specforge.watch')
+      watch.start()
+      if not watch.running() then
+        inbox.stop()
       end
     end,
   })
@@ -1714,6 +1749,8 @@ function M.open(on_done)
   show_in_current_window()
   reload_membership()
   S.herdr, S.agents, S.seen, S.stale = nil, nil, {}, true
+  -- Feature 007 (R5): one connection at a time.
+  require('specforge.watch').stop()
   herdr.start(on_herdr_change(S.session))
   M.refresh(function()
     if on_done then
@@ -1726,6 +1763,7 @@ end
 --- Reset module state (tests only).
 function M._reset()
   M.close()
+  require('specforge.watch').stop()
   stop_herdr()
   S.session = S.session + 1
   S.members, S.order, S.registry_errors = {}, {}, {}

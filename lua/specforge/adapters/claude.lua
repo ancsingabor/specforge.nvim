@@ -5,6 +5,9 @@
 -- the screen (a permission prompt or a multiple-choice question) and the
 -- question above it. Anything else is not understood, and the item falls
 -- back to "open the pane". Pure Lua, no I/O.
+-- Feature 007 (research R4) adds the waiting functions: the assistant
+-- message (from its ⏺ marker) above the input box at the bottom is waiting
+-- when its last paragraph asks something. Best-effort (FR-003).
 local M = { name = 'claude' }
 
 M.BOTTOM = 12 -- the menu's last option must be within this many lines of the bottom
@@ -182,6 +185,121 @@ function M.deliver(parse, answer)
     return nil, 'this menu takes no free text'
   end
   return { { keys = { id } }, { text = answer.text }, { keys = { 'Enter' } } }
+end
+
+---------------------------------------------------------------------------
+-- Waiting (Feature 007)
+---------------------------------------------------------------------------
+
+local MESSAGE = '⏺'
+-- Status lines Claude Code prints between a message and the input box.
+local STATUS = { '✻', '✽', '✶', '✳', '✢', '⎿' }
+
+local function starts(s, prefix)
+  return s:sub(1, #prefix) == prefix
+end
+
+local function is_box_line(raw)
+  local s = vim.trim(raw)
+  return s ~= '' and (is_border(raw) ~= nil or is_rule(s))
+end
+
+--- A prompt line of the input box: "> …" or "❯ …", inside │ borders or not.
+local function is_prompt(raw)
+  local s = vim.trim(raw)
+  if starts(s, '│') then
+    s = vim.trim(s:sub(#'│' + 1))
+  end
+  return starts(s, '>') or starts(s, '❯')
+end
+
+local function asks(s)
+  s = vim.trim(s):gsub('["\'%)%]]+$', '')
+  return s:sub(-1) == '?'
+end
+
+function M.read_waiting(screen)
+  local no = { waiting = false, question = '' }
+  -- A numbered choice menu is a blocked prompt (006), never waiting.
+  if M.read(screen).understood then
+    return no
+  end
+  local bottom = #screen
+  while bottom > 0 and vim.trim(screen[bottom]) == '' do
+    bottom = bottom - 1
+  end
+  -- The input box: its prompt line within the last lines, a rule or box
+  -- border just above it.
+  local prompt
+  for i = bottom, math.max(1, bottom - M.BOTTOM + 1), -1 do
+    if is_prompt(screen[i]) then
+      prompt = i
+      break
+    end
+  end
+  if not prompt then
+    return no
+  end
+  local top
+  for i = prompt - 1, math.max(1, prompt - 3), -1 do
+    if is_box_line(screen[i]) then
+      top = i
+      break
+    end
+  end
+  if not top then
+    return no
+  end
+  -- The assistant message above the box, from its last ⏺ marker.
+  local start
+  for i = top - 1, 1, -1 do
+    if starts(vim.trim(screen[i]), MESSAGE) then
+      start = i
+      break
+    end
+  end
+  if not start then
+    return no
+  end
+  local msg = {}
+  for i = start, top - 1 do
+    local s = strip_box(screen[i])
+    if i == start then
+      s = vim.trim(s:sub(#MESSAGE + 1))
+    end
+    local status = false
+    for _, g in ipairs(STATUS) do
+      status = status or starts(s, g)
+    end
+    if not status and not (s ~= '' and is_rule(s)) then
+      msg[#msg + 1] = s
+    end
+  end
+  while #msg > 0 and msg[#msg] == '' do
+    table.remove(msg)
+  end
+  -- The last paragraph: the non-empty lines after the last blank line.
+  local para = {}
+  for i = #msg, 1, -1 do
+    if msg[i] == '' then
+      break
+    end
+    table.insert(para, 1, msg[i])
+  end
+  local waiting = false
+  for _, l in ipairs(para) do
+    waiting = waiting or asks(l)
+  end
+  if not waiting then
+    return no
+  end
+  para = vim.list_slice(para, math.max(1, #para - M.MAX_QUESTION + 1))
+  return { waiting = true, question = table.concat(para, '\n') }
+end
+
+-- R4: confirm the two-step delivery in dogfooding (T046)
+function M.deliver_reply(_, text)
+  return { { text = text }, { keys = { 'Enter' } } }
 end
 
 return M

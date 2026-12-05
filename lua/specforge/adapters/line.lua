@@ -4,6 +4,8 @@
 -- input marker (>, :, ?, or a bracket with a slash such as [y/n]); a line that is only a marker takes its
 -- question from up to 3 non-empty lines above it. [y/n], (y/N) and
 -- (yes/no) in the question give the choices yes and no. Pure Lua, no I/O.
+-- Feature 007: waiting agents are read and answered as by the generic
+-- preset.
 local M = { name = 'line' }
 
 local function rtrim(s)
@@ -60,6 +62,15 @@ function M.deliver(_, answer)
     return { { text = answer.id, keys = { 'Enter' } } }
   end
   return { { text = answer.text, keys = { 'Enter' } } }
+end
+
+-- Feature 007 (contracts/adapter.md): as the generic preset.
+function M.read_waiting(screen)
+  return require('specforge.adapters.generic').read_waiting(screen)
+end
+
+function M.deliver_reply(wparse, text)
+  return require('specforge.adapters.generic').deliver_reply(wparse, text)
 end
 
 return M
