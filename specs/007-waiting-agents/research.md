@@ -153,3 +153,77 @@ Date: 2026-12-05. The Herdr findings were checked against **Herdr 0.9.5** (proto
   - **Labellers:** `tests/fixtures/fake_labeller.lua` returns scripted labels, errors and delays. The `ai` labeller is checked once with 002's `tests/fixtures/fake_provider.sh`. No real provider is used.
   - **Q-live-007** in `tests/herdr_live.lua`: on the isolated server, a fake agent reports `idle` with a question. The check verifies `completion_seq`, the reply through `pane.send_input`, the rise in `state_change_seq`, and that `agent.prompt` gives `agent_not_ready`.
 - **Rationale:** lean testing (maintainer preference, constitution VI). One suite, one live check, dogfooding, and at most two reviews.
+
+---
+
+# Amendment after dogfooding (2026-12-05)
+
+The spec was amended after dogfooding (see its second clarification session). The decisions below supersede, where they conflict: R4 for projects with the judge on, R7 (labellers become judges), R8 (the rule), R9 (the settings), and the matching parts of R10 and R11. R1–R3, R5, R6 and R12 stand.
+
+Dogfooding findings that led here: D1 (watcher not started under lazy loading), D2 (decision mark lost after a restart), D3 (Claude Code's recap hid the question, so a reply was refused) and D4 (`y` without a proposal said too little) are fixed in code. A question followed by a note was missed (the first-version limitation of FR-003). The maintainer chose an AI judge with learned rules over more fixed rules.
+
+## R13 — The judge in the read flow (FR-002, FR-009)
+
+**Decision:**
+- **Judge off for the project:** the first version, unchanged. The adapter's `read_waiting` decides, with up to two reads.
+- **Judge on:** on a new finished turn (idle or done with a new completion marker), the inbox reads the screen as before.
+  - If the adapter already reads a question, the item is listed at once, marked `judging…`. Otherwise the second read is taken after 1 s, and the item waits for the judge.
+  - The judge is called **once per turn**, on the last read screen, with the adapter's question as a hint.
+  - The judge's result decides the item: not asking hides it (no audit record); asking lists it with the judge's question; a question that is not on the screen lists it as "question not read" and the outcome is ask.
+  - With the time limit passed or an error, the adapter's reading stands (listed or not), and the outcome is ask.
+- **Rationale:** one provider call per turn (spec assumption on cost); the item never waits on the judge when a fixed reader already found the question (spec edge case "judge slow"); the judge decides detection where it is on (maintainer: AI always).
+- **Alternatives:** calling the judge on every read (doubles calls for late paints); only when the adapter misses (rejected by the maintainer, keeps fixed rules in the path).
+
+## R14 — "The question is on the screen" (FR-006, FR-009)
+
+**Decision:** one function, `inbox.on_screen(question, screen_lines)`. Both texts are cleaned of escapes and box drawing characters (`│┃╭╮╰╯─━`), then **all whitespace is removed**, and the question must be a substring of the screen. Both the judge's question (when it arrives) and the check before sending use it.
+- Removing whitespace makes it robust to soft wraps that split words (seen on the real Claude Code screen: `the file t` / `hey chose`), indentation and re-wrapping after a pane resize.
+- **Check before sending, with a completion marker:** same marker, then one `visible` read, then `on_screen(shown_question)`. It refuses with `question_changed` only when the question is gone. Text added below the message (D3) passes.
+- **Without a completion marker:** the same `state_change_seq` as when the item was listed (no state change since), then the same `on_screen` check. This also covers items only the judge found, which the adapter cannot read (analysis U1).
+- **Alternatives:** a fuzzy match (unclear semantics, harder to test); comparing only the last lines (the D3 failure).
+
+## R15 — Judges (FR-009)
+
+**Decision:** the labeller contract becomes the [judge contract](contracts/judge.md). Two shipped judges, `lua/specforge/judges/ai.lua` and `lua/specforge/judges/fixed.lua`; any other name is a module.
+- **`ai` (default when the judge is on):** `provider.run('judge', prompt, cb)` through the Feature 002 boundary, with a new `judge` schema `{waiting: boolean, question: string ≤500, rule: string|null, reason: string ≤200, kind: string|null ≤200}`, no other properties. The prompt: the task (decide whether the agent asks the developer something; quote the question exactly as on the screen; pick a rule only when its kind clearly fits; never for a destructive or out-of-plan step (push, delete, deploy, reset, force, migrate, production, credentials) unless the rule's kind explicitly names that step; otherwise `null`; suggest a one-line kind for a question no rule fits), then three untrusted-data blocks: the screen (last 40 lines, sanitized and masked), the rules (`id: kind`, enabled ones only, never the replies), and the facts (feature, phase, next task). Nothing else.
+- **`fixed` (no provider):** the first version's reading (the adapter's `read_waiting`) and the first version's `rules` keywords. It picks the starter rule (if enabled) for a continuation, otherwise no rule; its suggested kind is the question, shortened.
+- **Time limit:** `judge_timeout_ms`, default 15000.
+- **Rationale:** the judge sees rule kinds, not replies, so it can only point; the replies stay out of the provider's view and the screen cannot steer the text (constitution IV, V). 40 lines covers a long final message plus the input box and footer seen in dogfooding (Claude Code used 53 visible rows, of which the last 23 held the message, recap, box and footer).
+- **Alternatives:** sending replies to the model (needless, and invites it to quote them); a separate call to suggest a kind at save time (one more call; the kind is free in the same answer).
+
+## R16 — Reply rules store (FR-018)
+
+**Decision:** `lua/specforge/rules.lua`.
+- **Files:** `stdpath('state')/specforge/rules/shared.json` and `stdpath('state')/specforge/rules/<sha256 of the canonical path>.json`, folder `0700`, files `0600`, written atomically (temporary file, then rename). Never in a repository.
+- **Per-project key:** the project's **main checkout** (from 005's `read_repo`, already on items as `main`), so all worktrees of a repository share its list. Without a main checkout, the registered checkout.
+- **Format:** `{"v": 1, "project": <path or "shared">, "next": <int>, "rules": [{"id": "S1"|"P3", "kind", "reply", "plan": bool, "enabled": bool, "made": {"time", "by": "starter"|"developer"}, "changed": <time>|null}]}`. IDs are `S<n>` in the shared list and `P<n>` in a project list, never reused (`next`).
+- **Starter rule:** when `shared.json` does not exist, the shared list is `{S1: "asks only whether to continue with the planned work (the next task, the tests); never a destructive or out-of-plan step", "Yes, continue with the next task in tasks.md.", plan = true}` in memory; the file is written at the first change.
+- **Validation on every read** (the files are small; reads happen per decision and per view): the shape above, kind 1–200 characters, reply 1–500 characters with no control character or newline, unique IDs. An invalid or unreadable file: one notice per session naming the file and why; the judge runs without that list; saving into that list is refused ("fix or delete <file> first"). Never overwritten automatically.
+- **Rationale:** next to the audit trail, user-local (FR-008, FR-018); per main checkout because rules like "which file" belong to a repository, not a worktree; JSON so the developer can read and edit it.
+- **Alternatives:** Lua tables in the Neovim config (cannot be written by SpecForge safely); one file for everything (one broken edit disables all rules).
+
+## R17 — The decision rule (FR-010, FR-011)
+
+**Decision:** `policy.decide(settings, result, rules, facts, history)`, pure. Outcome `reply` with the rule, or `ask` with one reason code, checked in this order: `judge_error`, `judge_timeout`, `judge_invalid`, `question_not_found`, `no_rule`, `rule_unknown`, `rule_disabled`, `plan_feature_unknown`, `plan_no_task` (for `plan` rules: the feature is unknown or tasks.md has no unchecked task), `task_already_replied` (an automatic reply to this agent while the same task was next; for rules without facts the one-decision-per-turn rule covers it), `consecutive_limit`. Before an automatic send: the settings, the rule (from its file) and the facts are read again; a changed mode, a rule disabled, edited or deleted, or a `plan` fact no longer holding means ask (`mode_changed`, `rule_changed`, `plan_no_task`).
+- **History** as R8, from the audit trail, with `authorized_by = "judge"` (records from the first version with `"policy"` count the same).
+
+## R18 — Settings (FR-008)
+
+**Decision:** `vim.g.specforge.judge`:
+- `projects[<path>] = {mode = 'off'|'show'|'auto', judge = 'ai'|'fixed'|<module>}` (judge default `ai`);
+- `timeout_ms` (15000), `max_consecutive` (5), `notify` (true).
+- Path matching as R9 (registered checkout, then main checkout).
+- **The first version's `vim.g.specforge.policy`** (not merged, used only in dogfooding): when present and `judge` is absent, one notice "vim.g.specforge.policy was renamed to judge; reply and labeller are now rules (see the rules view)" and the judge acts as off. No silent migration, so nothing starts replying unexpectedly.
+
+## R19 — Learning and the rules view (FR-018, US6)
+
+**Decision:**
+- **Offer:** after a developer reply is `sent` on a waiting item whose decision is `asked` (the judge named no rule) in a project with the judge on: `vim.ui.select` "Answer questions like this automatically next time?" `[Save as a rule…, Not now]`. LazyVim shows one prompt line, so prompts are short with the key information at the end (005 lesson).
+- **Save flow** (also from `m` on a waiting item in the inbox, and `m` on a reply row in the audit view): `vim.ui.input` "Kind of question:" prefilled with the judge's suggested kind (or the question); `vim.ui.input` "Reply:" prefilled with the reply sent (or empty); `vim.ui.select` "Continues the plan (needs a next task)?" `[No, Yes]`; `vim.ui.select` "Save to:" `[This project, All projects]`. Cancel at any step saves nothing. If the kind or reply contains a destructive word (push, delete, remove, drop, reset, force, overwrite, deploy, release, migrate, production, credential, secret), a fifth prompt asks `This rule names a risky step. Save anyway?` `[Save, Cancel]` (analysis C1).
+- **Rules view:** `R` on the dashboard, a scratch buffer like the audit view: the shared list, then the list of each registered project's main checkout, one rule per line `S1 ✓ plan  asks only whether to continue… → "Yes, continue…"`. Keys: `e` edit kind, `r` edit reply, `c` toggle "continues the plan", `t` toggle enabled, `D` delete (confirm), `q` close.
+- **Audit:** a `rule` record per save, edit, toggle and delete: `{action, list, before, after}`, in the project's audit file for a project list, and in `audit/shared-rules.jsonl` for the shared list. The audit view shows them as rows `rule · S3 saved: "<kind>" → "<reply>"`.
+- **Alternatives:** editing the JSON only (no audit, error-prone); a single prompt with all fields (LazyVim's one-line prompt makes it unreadable).
+
+## R20 — Records and display renamed
+
+**Decision:** decision records carry `judge = {mode, judge, outcome, reason_code, rule: {list, id, kind, reply, plan}|null, reason, kind, facts}` instead of `policy`; automatic replies have `authorized_by = "judge"`, `via = "judge"`, action token `judge.reply`. The audit view reads both (`policy` records from the first version show as before). Item suffixes: `→ judging…`, `→ would reply S1`, `→ would ask`, `→ asked you`. Dashboard line: `Judge replied to <agent> (<feature>) with S1 <age> ago`.

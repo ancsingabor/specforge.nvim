@@ -1,4 +1,6 @@
-# Labeller contract (slice 007)
+# Labeller contract (slice 007, first version — superseded)
+
+> **Superseded** by the [judge contract](judge.md) after dogfooding (2026-12-05, [research](../research.md) R15). Kept because the first version's tasks and records refer to it.
 
 A labeller proposes a label for one waiting question. It never permits anything, and it never writes text that is sent (constitution IV, FR-009, FR-012). The core calls it, enforces the time limit, validates the result, and applies the rule ([research](../research.md) R7, R8).
 

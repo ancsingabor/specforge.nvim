@@ -37,3 +37,7 @@ As in 006. In addition:
 ## Re-verification
 
 `tests/herdr_live.sh` adds Q-live-007 ([quickstart](../quickstart.md)).
+
+## Amendment after dogfooding (2026-12-05)
+
+No new method. The check before sending a waiting reply, when the snapshot gives a `completion_seq`: the same `completion_seq` as the item, then one `pane.read` (`visible`), then `inbox.on_screen(question, lines)` ([research](../research.md) R14). Without `completion_seq`: the same `state_change_seq` as when the item was listed, then the same read and `on_screen`. Q-live-007 also checks that `on_screen` finds the question in the real `pane.read` text.

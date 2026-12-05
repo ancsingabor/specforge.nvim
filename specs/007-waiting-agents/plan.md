@@ -1,6 +1,8 @@
-# Implementation Plan: Waiting Agents & Continue Policy
+# Implementation Plan: Waiting Agents & Reply Rules
 
-**Feature** 007-waiting-agents · **Date** 2026-12-05 · [Specification](spec.md)
+**Feature** 007-waiting-agents · **Date** 2026-12-05, amended after dogfooding the same day · [Specification](spec.md)
+
+> **Amendment.** The first version below (continue policy, labellers) is implemented and dogfooded (commits `28db052`…`298a892`). The section [Amendment after dogfooding](#amendment-after-dogfooding) at the end is the plan for the amended spec: it replaces the labeller and the continue policy with a judge and reply rules, and relaxes the check before sending. Where they conflict, the amendment wins.
 
 ## Summary
 
@@ -115,3 +117,63 @@ There are no violations, so Complexity Tracking is omitted.
 7. `watch.lua`, the handover and the plugin start (W2).
 8. Q-live-007, the offline suite and VISION.md.
 9. Dogfooding (SC-007).
+
+---
+
+## Amendment after dogfooding
+
+### Summary
+
+Where the judge is on for a project (`show` or `auto`), an **AI judge** reads each finished turn once and returns whether the agent asks something, the question (which must be on the screen), the reply rule that applies or none, a reason, and a suggested kind. A pure `decide()` turns that into **reply** (only an enabled rule's reply, within the limits, with "continues the plan" rules needing a next task) or **ask**. The developer's **reply rules** live in a shared list and per-project lists under Neovim's state folder; after the developer answers a question the judge left to them, SpecForge offers to save it as a rule. The check before sending compares the completion marker and looks for the question anywhere on the screen, so UI text added below a message no longer refuses a send. Where the judge is off, the first version's reading stands, and no provider is contacted. [Research](research.md) R13–R20.
+
+### Technical Context (changes)
+
+| Topic | Design |
+| --- | --- |
+| Model provider | Only through 002's `provider.run`, new `judge` schema; one call per finished turn in projects with the judge on, bounded by `timeout_ms` (15 s) (R15) |
+| Storage | The 006 audit files (new `judge` field, `rule` records, `audit/shared-rules.jsonl`) and the rules files `stdpath('state')/specforge/rules/*.json`, `0600`, atomic writes (R16) |
+| Configuration | `vim.g.specforge.judge` (R18); `vim.g.specforge.policy` gets a rename notice and acts as off |
+| Herdr | Unchanged: no new method; `pane.read` (`visible`) for the check before sending, as before |
+| Validation | `tests/waiting.lua`: W1–W4, A2 unchanged; W5–W9 reworked; W10 (learning, rules view) and W11 (relaxed check) new; `tests/fixtures/fake_judge.lua`. Q-live-007 adds the `on_screen` check. Dogfooding as in the [validation guide](quickstart.md#dogfooding-after-the-amendment-sc-007). |
+| Performance | A judged item is listed at once when the adapter already read the question, else when the judge answers (≤ 15 s). The rules files are read per decision and per view (a few KB). |
+
+### Constitution Check (after the amended design)
+
+| Principle | Result |
+| --- | --- |
+| I — artifact integrity | Pass. tasks.md and phase files are only read. The judge's reason and suggested kind are labelled derived; the question is labelled as reported by the agent. |
+| II — local-first | Pass. The provider is contacted only for projects with the judge on, through 002's boundary. With the judge off, nothing changes from the first version. Rules and audit stay local. |
+| III — deterministic coordination | Pass. Agent state still comes only from Herdr. The judge's output is validated against a schema and the screen (`on_screen`), and a pure `decide()` makes every transition. Episodes and limits come from `completion_seq` and the audit trail, also after a restart. |
+| IV — bounded autonomy | Pass. The judge only points at a rule; the rule's reply is text the developer approved, recorded with the rule (the authorizing policy, by the person who made it). Unknown results, errors, time-outs, missing facts for plan rules and limits all escalate. Note: a developer may save a rule for a consequential kind of question (for example "push"); that rule is their explicit, recorded authorization, the limits apply, and the agent's own permission mode still guards the action. |
+| V — isolation and security | Pass. The screen reaches the judge masked, in untrusted-data blocks; the judge never sees the replies; the question must be found on the screen; settings and rules come only from user-local state, never the repository. Tests use an isolated `HOME`, `XDG_STATE_HOME`, the fake server and the fake judge. |
+| VI — evidence-based completion | Pass. Judging is marked best-effort (FR-003, FR-009). W1–W11, A2, Q-live-007 and dogfooding map every FR and SC. Two reviews at most. |
+| VII — replaceable integrations | Pass. No new Herdr method. Judges are pluggable modules. New abstractions serve current requirements: the judge contract (FR-009) and the rules store (FR-018). |
+| VIII — incremental delivery | Pass. The changes reuse the first version's inbox, reply path, watcher, audit and limits; the labellers and the fixed reply are removed. |
+
+No violations; Complexity Tracking is omitted.
+
+### Project Structure (changes)
+
+Documentation: [research](research.md) R13–R20, [data model](data-model.md#amendment-after-dogfooding-2026-12-05), [judge contract](contracts/judge.md) (replaces the labeller contract), [rules contract](contracts/rules.md), [dashboard and views](contracts/dashboard.md#amendment-after-dogfooding-2026-12-05), [validation guide](quickstart.md#amendment-after-dogfooding-testswaitinglua-changes).
+
+- **`lua/specforge/rules.lua`** (new): the store (R16) and the rules view (R19).
+- **`lua/specforge/judges/ai.lua`, `fixed.lua`** (new) replace `lua/specforge/labellers/` (removed).
+- **`lua/specforge/policy.lua`:** settings from `vim.g.specforge.judge` (R18); judge loading and calls with the time limit; `decide()` per R17; the show and auto flows with the rule; learning offer state; the D2 restore with `judge` records.
+- **`lua/specforge/inbox.lua`:** `on_screen()` (R14); the judged read flow (R13: list at once with the adapter's question, or after the judge; one judge call per turn; `judging…`); the check before sending with a completion marker (R14); `m` (save as rule); the learning offer after a sent reply; judge lines in the view.
+- **`lua/specforge/provider.lua`:** the `judge` schema and `judge_prompt()`; the `label` schema removed.
+- **`lua/specforge/audit.lua`:** `judge` fields, `authorized_by = "judge"` (and `"policy"` read the same), `rule` records and rows, `shared-rules.jsonl`, `m` on reply rows.
+- **`lua/specforge/dashboard.lua`:** `R` opens the rules view; the "Judge replied" lines and suffixes.
+- **`tests/fixtures/fake_judge.lua`** (new) replaces `fake_labeller.lua`. **`tests/waiting.lua`:** W5–W11 as in the validation guide. **`tests/herdr_live.lua`:** the `on_screen` check in Q-live-007.
+- **`VISION.md`:** slice 007 becomes "Waiting Agents & Reply Rules"; capability 6 mentions the judge and learned rules.
+- **`specs/007-waiting-agents/verification.md`:** the dogfooding findings D1–D4 and the amendment.
+
+### Order
+
+1. `inbox.on_screen()` and the check before sending (W11); this alone fixes the D3 class for every agent.
+2. `rules.lua` store, starter rule, validation and `rule` audit records (W8 rules part).
+3. The judge contract: `fake_judge.lua`, `judges/fixed.lua`, `judges/ai.lua`, the provider `judge` schema and prompt (W7).
+4. `policy.lua`: settings, `decide()`, show and auto flows with rules (W5, W6, W8).
+5. The judged read flow in `inbox.lua` (R13) and the view lines (W5).
+6. Learning: the offer, `m`, the save flow; the rules view and `R` (W10).
+7. Audit view changes (W9), the dashboard lines, VISION.md, Q-live-007, the offline suite.
+8. Dogfooding after the amendment (SC-007), then the reviews.

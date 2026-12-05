@@ -57,3 +57,29 @@ Recent output (not stored)
 
 - **Rows:** a waiting item's row starts with `?`. An automatic reply's outcome is prefixed `auto ·`. A `decision` entry shows `proposed` or `asked: <reason>`.
 - **Keys:** `A` toggles "automatic replies only". It combines with the project and feature filter, and the header shows it (`… · auto only`). `p`, `a` and `q` are as in 006.
+
+---
+
+## Amendment after dogfooding (2026-12-05)
+
+Replaces the policy wording above ([research](../research.md) R19, R20; [rules contract](rules.md)).
+
+- **Suffixes:** `→ judging…`, `→ would reply S1`, `→ would ask`, `→ asked you` (auto). Dashboard line: `Judge replied to <agent> (<feature>) with S1 <age> ago`, at most 3, last 10 minutes.
+- **Dashboard keys:** `R` opens the rules view. The hint line gains `[R] rules`.
+- **Inbox view, judge lines:**
+
+```text
+Waiting for a reply (reported by the agent, read by: ai judge)
+  Done with T002. Should I continue with the next task?
+Judge (show only): would reply with S1 "Yes, continue with the next task in tasks.md."
+  rule S1: asks only whether to continue with the planned work …
+  reason (from ai, derived): asks only whether to go on with T003
+  facts: phase Task list present · next task T003 Ask the developer whether …
+Keys: t reply · y accept · m save as rule · s skip · f open pane
+```
+
+  Asked: `Judge (<mode>): asks you — <reason text>`, and `suggested kind (derived): <kind>` when given. Judge off: no judge lines, `read by: <adapter> adapter`.
+- **Inbox keys:** `m` starts the save flow on a waiting item. `y` as before, with the D4 notices.
+- **After a reply the judge left to the developer:** the learning offer (rules contract).
+- **Notices added:** `Judge replied to <agent> with S1: <reply>`; `Judge asks you about <agent>: <reason>`; `Judge off for <project>: <why>` (once); `Rules: <file> is not valid (<why>); its rules are not used.` (once); `Rule P3 saved: <kind> → <reply>`.
+- **Audit view:** `rule` rows (`rule · P3 saved: "<kind>" → "<reply>"`); `m` on a reply row starts the save flow; `A` shows replies by the judge (and by the first version's policy).
