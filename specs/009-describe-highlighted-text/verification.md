@@ -80,3 +80,19 @@ No SpecForge findings. SC-003 is met.
 - **N1.** `validate_passage` now treats a missing `notes` and any extra field inside a note as `invalid result`, as the closed schema says.
 - **Follow-up for L1:** split list items into sentences when deciding whether a highlight is a passage, without changing the Feature 002 word identity.
 - **Tests:** P7 now also highlights from decision 1 to column 0 of decision 2 and expects the request `catalog within 5 s.`. Without the fix this case fails. P8 now also checks a missing `notes` and an extra note field. Runs: reader 54 passed; `tests/offline.sh` 29 + 54 + 18 + 14 + 10 + 13 passed.
+
+## Independent Review 2
+
+**Reviewer:** an independent agent, doing a confirmation-only review (constitution VI): it checked only the Review 1 fixes. Its probes ran on a scratch copy of `be2f38b` with isolated HOME and XDG folders, a nonexistent Herdr socket and the fake provider only. There was no network access and the repository was left unchanged.
+
+**State reviewed:** `be2f38b`, clean tree. Runners, 2026-12-07:
+- `tests/reader.lua`: 54 passed.
+- `tests/offline.sh`: deny profile active; 29 + 54 + 18 + 14 + 10 + 13 passed.
+
+**Fixes checked:**
+- **L2: confirmed.** `brief_explain` moves the end of a multi-line highlight that stops in the last line's number prefix to the end of the previous item's text. The reference-list refusal still applies. The P7 regression check fails against the `1dab54e` `reader.lua`.
+- **N1: confirmed.** A missing `notes` field and an extra note field are now `invalid result`. The P8 regression check fails against the `1dab54e` `provider.lua`.
+
+**New problems caused by a fix:** none. In the brief window, a single-line `v` highlight, `V` over two decisions and a highlight that ends in a reference list all behave as before. Only the L2 case changed.
+
+**Verdict:** accept.
