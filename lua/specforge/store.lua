@@ -277,7 +277,7 @@ function Artifact:get_explanation(heading_path, occurrence, origin, selection, l
   local group = explanation_group(probe)
   local stale
   for _, e in ipairs(rec.explanations) do
-    if pcall(explanation_group, e) and explanation_group(e) == group then
+    if type(e) == 'table' and e.kind ~= 'passage' and pcall(explanation_group, e) and explanation_group(e) == group then
       if e.sentence_hash == sentence_hash then
         return 'saved', e
       end
@@ -292,6 +292,41 @@ function Artifact:get_explanation(heading_path, occurrence, origin, selection, l
         if not stale or (e.generated_at or '') > (stale.generated_at or '') then
           stale = e
         end
+      end
+    end
+  end
+  if stale then
+    return 'outdated', stale
+  end
+  return 'missing'
+end
+
+--- Passage explanation (Feature 009, data-model.md): returns state
+--- ('saved'|'outdated'|'missing'), entry, error. `sentence_hash` is the
+--- passage identity hash; `current` maps the hash of every unit now in the
+--- section to its text. Outdated: the newest same-group passage with another
+--- identity hash, one of whose sentences is no longer in the section.
+function Artifact:get_passage(heading_path, occurrence, origin, selection, language, sentence_hash, current)
+  local rec, err = self:load()
+  if not rec then
+    return 'missing', nil, err
+  end
+  local group = explanation_group({ heading_path = heading_path, occurrence = occurrence, origin = origin,
+    selection = selection, language = language })
+  local stale
+  for _, e in ipairs(rec.explanations) do
+    if type(e) == 'table' and e.kind == 'passage' and pcall(explanation_group, e) and explanation_group(e) == group then
+      if e.sentence_hash == sentence_hash then
+        return 'saved', e
+      end
+      local gone = false
+      for _, h in ipairs(type(e.sentence_hashes) == 'table' and e.sentence_hashes or {}) do
+        if not (current and current[h]) then
+          gone = true
+        end
+      end
+      if gone and (not stale or (e.generated_at or '') > (stale.generated_at or '')) then
+        stale = e
       end
     end
   end
@@ -353,7 +388,7 @@ function M.all_explanations(language)
       errors[#errors + 1] = { file = file, error = tostring(err) }
     else
       for _, e in ipairs(rec.explanations) do
-        if type(e) == 'table' and e.language == language and type(e.selection) == 'string' then
+        if type(e) == 'table' and e.kind ~= 'passage' and e.language == language and type(e.selection) == 'string' then
           local copy = vim.deepcopy(e)
           copy.project, copy.path = rec.project, rec.path
           entries[#entries + 1] = copy
