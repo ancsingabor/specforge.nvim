@@ -96,3 +96,13 @@ No SpecForge findings. SC-003 is met.
 **New problems caused by a fix:** none. In the brief window, a single-line `v` highlight, `V` over two decisions and a highlight that ends in a reference list all behave as before. Only the L2 case changed.
 
 **Verdict:** accept.
+
+## Maintainer decision
+
+**Accepted** by the maintainer on 2026-12-07, after dogfooding (T022), Review 1 and Review 2. The final tested state is the commit that records this decision. These limitations and notes are approved:
+- **Review 1 L1:** a multi-sentence list item, table row or code block is one unit. A highlight inside one item takes the word path. Follow-up: split items when deciding whether a highlight is a passage.
+- **Review 1 L3:** markup inside a multi-line `V` passage stays in the selection text, because only the edges are clipped. This is cosmetic.
+- **Review 1 N2 and N3:** an undetermined reply's fields are not type-checked, and the cross-section check runs before the empty check. Neither is a problem.
+- **Dogfooding:** which-key's popup on `v` is editor configuration, not SpecForge.
+
+VISION.md now lists 009 as done. Evidence Hooks is renumbered 010, and the 008 UX line is added to match the 008 branch. No third review. The branch is merged into `main`.
