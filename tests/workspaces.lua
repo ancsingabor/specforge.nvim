@@ -573,6 +573,14 @@ test('W7: X refuses changes and busy agents, removes a clean worktree, keeps the
   eq(out.result, 'refused', 'untracked file')
   check(has('1 changed file: notes.txt'), 'file listed\n' .. text())
   os.remove(W .. '/notes.txt')
+  -- A changed tracked file (" M path"): the path keeps its first letter.
+  local tracked = vim.fn.systemlist({ 'git', '-C', W, 'ls-files' })[1]
+  local orig = table.concat(vim.fn.readfile(W .. '/' .. tracked, 'b'), '\n')
+  write(W .. '/' .. tracked, orig .. '\nchanged\n')
+  out = key('close_workspace', frow(W, name))
+  eq(out.result, 'refused', 'changed tracked file')
+  check(has('1 changed file: ' .. tracked), 'tracked file listed whole\n' .. text())
+  vim.fn.system({ 'git', '-C', W, 'checkout', '--', tracked })
   table.insert(F.snapshot.panes, pane(ws.workspace_id .. ':p9', ws.workspace_id,
     { agent = 'claude', status = 'blocked', cwd = W }))
   out = key('close_workspace', frow(W, name))

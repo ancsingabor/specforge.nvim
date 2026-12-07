@@ -121,7 +121,8 @@ local function git(dir, ...)
       k({ code = -1, stdout = '', stderr = 'git could not be run' })
     end
   end)
-  return res.code, vim.trim(res.stdout or ''), vim.trim(res.stderr or '')
+  -- Trim only the end: `git status --porcelain` lines start with a space (" M path").
+  return res.code, ((res.stdout or ''):gsub('%s+$', '')), vim.trim(res.stderr or '')
 end
 
 local function act(token, method, params)
