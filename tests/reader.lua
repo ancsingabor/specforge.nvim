@@ -299,6 +299,15 @@ local function explanation(meaning, equivalent)
   return { meaning = meaning, equivalent = equivalent, undetermined = false }
 end
 
+--- A canned passage reply (Feature 009); notes is a list of {term, note}.
+local function passage(meaning, notes)
+  local list = {}
+  for _, n in ipairs(notes or {}) do
+    list[#list + 1] = { term = n[1], note = n[2] }
+  end
+  return { meaning = meaning, notes = list, undetermined = false }
+end
+
 --- A canned brief reply for SPEC; fields override the defaults. Outline
 --- tokens of SPEC: S3 Session 2026-01-01, S7 Functional Requirements,
 --- S8/S9 the two Notes sections, S11 Success Criteria.
@@ -987,16 +996,10 @@ test('US1: characterwise phrase, refused selections without requests, undetermin
   contains(tip_text(view), 'db migrations', 'phrase selection')
   contains(requests()[1].stdin, ' selection\ndb migrations\n', 'phrase sent as a whole')
   vim.fn.delete(LOG)
+  -- Feature 009: linewise and multi-sentence highlights are passages (P2, P3)
   cursor_on(buf, 'Provisioning')
-  press('VK')
-  contains(tip_text(view), 'Linewise', 'linewise refused')
   press('<C-v>K')
   contains(tip_text(view), 'Blockwise', 'blockwise refused')
-  cursor_on(buf, 'migrations.')
-  press('v')
-  cursor_on(buf, 'team keeps')
-  press('K')
-  contains(tip_text(view), 'more than one sentence', 'multi-sentence refused')
   local row = find(buf, 'Provisioning')
   vim.api.nvim_win_set_cursor(0, { row - 1, 0 })
   press('K')
@@ -1969,6 +1972,241 @@ test('Boundary: Ex metacharacter path; control-character output sanitized in the
     check(not l:find('[%z\1-\31\127]'), 'no control characters in the tooltip: ' .. vim.inspect(l))
   end
   eq(#store.all_explanations('hu'), 1, 'saved under the metacharacter project')
+end)
+
+---------------------------------------------------------------------------
+-- Feature 009: explain highlighted text (P1–P8)
+---------------------------------------------------------------------------
+
+local LONG_A = 'Lorem ' .. string.rep('ipsum ', 60) .. 'stop.'
+local LONG_B = 'Dolor ' .. string.rep('amet ', 60) .. 'stop.'
+local PASSAGES = table.concat({
+  '# Passage Fixture',
+  '',
+  '## Sync',
+  '',
+  'Owners edit widgets on phones and desktops. The service copies each change to the remote catalog',
+  'within five seconds. Conflicts are resolved by the newest edit. The owner sees a note in the',
+  'Sync Status label.',
+  '',
+  '## Limits',
+  '',
+  'One. Two. Three. Four. Five. Six.',
+  '',
+  '## Long',
+  '',
+  LONG_A .. ' ' .. LONG_B,
+  '',
+  '## Other',
+  '',
+  'The other section has its own words.',
+  '',
+}, '\n')
+local PREL = 'specs/001-widgets/spec.md'
+
+local function passage_project()
+  return make_project(fixture_dir('passages'), { ['001-widgets'] = { ['spec.md'] = PASSAGES } })
+end
+
+--- Highlight from needle a (+offset) to needle b (+offset) with mode
+--- ('v' or 'V') and press key; waits for the request to finish.
+local function highlight(buf, mode, a, a_off, b, b_off, key)
+  cursor_on(buf, a, 1, a_off)
+  press(mode)
+  local row, col = find(buf, b)
+  vim.api.nvim_win_set_cursor(0, { row, col + (b_off or 0) })
+  press(key or 'K')
+  local view = view_of(buf)
+  idle(view)
+  return view
+end
+
+local function block_of(stdin, label)
+  return stdin:match(' ' .. label .. '\n(.-)\nSPECFORGE%-DATA%-%x+>>>')
+end
+
+local function passages_in(p, rel)
+  local rec = assert(store.artifact(p, rel):load())
+  return vim.tbl_filter(function(e) return e.kind == 'passage' end, rec.explanations)
+end
+
+test('P1/SC-001: a multi-word v highlight sends the whole phrase, never the cursor word; word tooltip format', function()
+  local p = std_project()
+  local buf = open_source(p, 'specs/001-widgets/spec.md')
+  fake('reply', explanation('további adatbázis-migrációk', 'további migrációk'))
+  local view = highlight(buf, 'v', 'further db', 0, 'migrations.', 9)
+  eq(block_of(requests()[1].stdin, 'selection'), 'further db migrations', 'whole phrase sent')
+  contains(tip_text(view), 'further db migrations', 'tooltip selection')
+  contains(tip_text(view), 'Meaning in this sentence: további adatbázis-migrációk', 'word format')
+  contains(tip_text(view), 'Equivalent: további migrációk', 'equivalent kept')
+end)
+
+test('P2: a v highlight across two sentences on two lines is one passage request with exactly the highlighted text', function()
+  local p = passage_project()
+  local buf = open_source(p, PREL)
+  fake('reply', passage('A szolgáltatás öt másodpercen belül továbbítja a változást; ütközéskor a legújabb nyer.',
+    { { 'remote catalog', 'távoli katalógus' }, { 'Conflicts', 'ütközések' } }))
+  local view = highlight(buf, 'v', 'copies each', 0, 'resolved by', 7)
+  local reqs = requests()
+  eq(#reqs, 1, 'one request')
+  local stdin = reqs[1].stdin
+  eq(block_of(stdin, 'selection'), 'copies each change to the remote catalog within five seconds. Conflicts are resolved',
+    'highlighted text only, not widened')
+  eq(block_of(stdin, 'sentences'), 'The service copies each change to the remote catalog within five seconds.\n'
+    .. 'Conflicts are resolved by the newest edit.', 'both touched sentences in order')
+  contains(block_of(stdin, 'section'), 'Sync Status label.', 'section sent')
+  lacks(stdin, 'own words', 'other sections not sent')
+  contains(stdin, 'Do not translate the passage', 'passage instructions')
+  contains(stdin, '"notes"', 'passage schema')
+  local tip = tip_text(view)
+  contains(tip, 'copies each change to the remote catalog within five seconds. Conflicts are resolved', 'tooltip text')
+  contains(tip, 'Explanation: A szolgáltatás öt másodpercen belül', 'explanation')
+  contains(tip, '• remote catalog — távoli katalógus', 'note line')
+  contains(tip, '• Conflicts — ütközések', 'second note')
+  contains(tip, 'derived passage · hu · ', 'passage label')
+  local saved = passages_in(p, PREL)
+  eq(#saved, 1, 'saved as a passage')
+  eq(#saved[1].sentence_hashes, 2, 'two sentence hashes')
+end)
+
+test('P3: a V highlight starting on the heading line clips the heading out', function()
+  local p = passage_project()
+  local buf = open_source(p, PREL)
+  fake('reply', passage('Magyarázat.', {}))
+  highlight(buf, 'V', '## Sync', 0, 'Owners edit', 0)
+  local stdin = requests()[1].stdin
+  eq(block_of(stdin, 'selection'),
+    'Owners edit widgets on phones and desktops. The service copies each change to the remote catalog',
+    'body sentences only, heading clipped')
+end)
+
+test('P4/SC-002: cross-section, over-limit, blockwise and heading-only highlights are refused without a request', function()
+  local p = passage_project()
+  local buf = open_source(p, PREL)
+  local view = view_of(buf)
+  local cases = {
+    { 'v', 'Sync Status', 0, 'One.', 2, reader.TEXT.sections },
+    { 'V', 'One.', 0, 'One.', 0, reader.TEXT.too_long },
+    { 'V', 'Lorem', 0, 'Lorem', 0, reader.TEXT.too_long },
+    { '<C-v>', 'Owners', 0, 'within', 3, reader.TEXT.blockwise },
+    { 'V', '## Other', 0, '## Other', 0, reader.TEXT.empty },
+  }
+  for _, c in ipairs(cases) do
+    if c[1] == 'V' and c[2] == '## Other' then
+      cursor_on(buf, '## Other')
+      press('VjK')
+    else
+      highlight(buf, c[1], c[2], c[3], c[4], c[5])
+    end
+    eq(tip_text(view), 'Cannot explain: ' .. c[6], 'refusal for ' .. c[2])
+    eq(vim.fn.mode(), 'n', 'back in normal mode')
+  end
+  eq(#requests(), 0, 'refusals made no request')
+  fake('reply', explanation('tulajdonosok', 'tulajdonosok'))
+  explain_word(buf, 'Owners')
+  contains(tip_text(view), 'Equivalent: tulajdonosok', 'view still usable')
+end)
+
+test('P5/SC-004: a saved passage returns offline after a restart; an edited sentence marks it outdated; gK replaces it', function()
+  local p = passage_project()
+  local buf = open_source(p, PREL)
+  fake('reply', passage('Első magyarázat.', {}))
+  highlight(buf, 'v', 'copies each', 0, 'resolved by', 7)
+  -- restart: fresh reader state; any request now fails loudly
+  reader._reset()
+  vim.cmd('silent! %bwipeout!')
+  vim.fn.delete(LOG)
+  fake('fail')
+  buf = reopen(p, PREL)
+  local view = highlight(buf, 'v', 'copies each', 0, 'resolved by', 7)
+  contains(tip_text(view), 'Explanation: Első magyarázat.', 'saved passage shown')
+  lacks(tip_text(view), 'Error', 'no failure')
+  eq(#requests(), 0, 'no request for a saved passage')
+  -- edit the second sentence on disk
+  write(p .. '/' .. PREL, (PASSAGES:gsub('by the newest edit', 'by the oldest edit')))
+  buf = reopen(p, PREL)
+  view = highlight(buf, 'v', 'copies each', 0, 'resolved by', 7)
+  contains(tip_text(view), reader.TEXT.outdated_passage, 'outdated label')
+  contains(tip_text(view), 'Első magyarázat.', 'old explanation still shown')
+  eq(#requests(), 0, 'outdated shown without a request')
+  fake('reply', passage('Új magyarázat.', {}))
+  view = highlight(buf, 'v', 'copies each', 0, 'resolved by', 7, 'gK')
+  contains(tip_text(view), 'Explanation: Új magyarázat.', 'regenerated')
+  lacks(tip_text(view), 'outdated', 'no longer outdated')
+  local saved = passages_in(p, PREL)
+  eq(#saved, 1, 'the outdated entry was replaced')
+  eq(saved[1].meaning, 'Új magyarázat.', 'new entry kept')
+end)
+
+test('P6/FR-007: the vocabulary list shows words, never passages', function()
+  local p = passage_project()
+  registry.add(p)
+  local buf = open_source(p, PREL)
+  fake('reply', explanation('tulajdonosok', 'tulajdonosok'))
+  explain_word(buf, 'Owners')
+  fake('reply', passage('Passzus magyarázat.', {}))
+  highlight(buf, 'v', 'copies each', 0, 'resolved by', 7)
+  eq(#passages_in(p, PREL), 1, 'passage saved')
+  local all = store.all_explanations('hu')
+  eq(vim.tbl_map(function(e) return e.selection end, all), { 'Owners' }, 'only the word')
+  reader._reset()
+  vim.cmd('silent! %bwipeout!')
+  open_dashboard()
+  press('v')
+  contains(vocab_text(), 'Owners', 'word listed')
+  lacks(vocab_text(), 'copies each', 'passage not listed')
+end)
+
+test('P7: a brief highlight across two content lines is a passage; reaching into the reference list is refused', function()
+  local p = std_project()
+  local buf = open_source(p, REL)
+  fake('reply', brief_reply(), 'BRIEF')
+  local view = brief_at(buf)
+  fake('reply', passage('Törlés csak megerősítéssel; az eredmény a naplóba kerül.', {}), 'EXPLAIN')
+  brief_cursor(view, 'deleted remotely')
+  press('v')
+  local row, col = find(view.brief_buf, 'Results go')
+  vim.api.nvim_win_set_cursor(0, { row, col + 9 })
+  press('K')
+  idle(view)
+  local stdin = requests()[2].stdin
+  eq(block_of(stdin, 'selection'), 'deleted remotely unless the owner confirms it. Results go', 'item text only')
+  eq(block_of(stdin, 'sentences'), 'Nothing is deleted remotely unless the owner confirms it.\n'
+    .. 'Results go to `sync.log` and the "Sync Status" label.', 'brief sentences')
+  contains(block_of(stdin, 'section'), 'Widget Sync keeps an owner', 'brief text is the section')
+  lacks(stdin, 'Provisioning needs', 'source not sent')
+  contains(tip_text(view), 'derived passage · hu · ', 'passage tooltip')
+  local saved = passages_in(p, REL)
+  eq({ saved[1].origin, saved[1].heading_path }, { 'brief', reader.BRIEF_HEADING }, 'brief origin')
+  -- into the reference list of the last line
+  brief_cursor(view, 'deleted remotely')
+  press('v')
+  row, col = find(view.brief_buf, '→ FR-003')
+  vim.api.nvim_win_set_cursor(0, { row, col + 5 })
+  press('K')
+  contains(tip_text(view), 'reference list', 'refused')
+  eq(#requests(), 2, 'no request for the refusal')
+end)
+
+test('P8: passage validation: undetermined, empty meaning, empty notes dropped, at most 8 notes, extra fields', function()
+  eq(provider.validate('passage', { meaning = 'x', notes = { { term = 'a', note = 'b' } }, undetermined = true }),
+    { meaning = '', notes = {}, undetermined = true }, 'undetermined')
+  local r, err = provider.validate('passage', { meaning = '  ', notes = {}, undetermined = false })
+  check(not r and err:find("'meaning' is empty", 1, true), 'empty meaning invalid')
+  r = provider.validate('passage', { meaning = 'ok', undetermined = false,
+    notes = { { term = '', note = 'x' }, { term = 'y', note = ' ' }, { term = 'z', note = 'w' } } })
+  eq(r.notes, { { term = 'z', note = 'w' } }, 'notes with empty fields dropped')
+  local ten = {}
+  for i = 1, 10 do
+    ten[i] = { term = 't' .. i, note = 'n' .. i }
+  end
+  r = provider.validate('passage', { meaning = 'ok', notes = ten, undetermined = false })
+  eq(#r.notes, 8, 'trimmed to 8')
+  eq(r.notes[8].term, 't8', 'first 8 kept')
+  r, err = provider.validate('passage', { meaning = 'ok', notes = {}, undetermined = false, extra = 1 })
+  check(not r and err:find('unexpected field', 1, true), 'extra field invalid')
+  r, err = provider.validate('passage', { meaning = 'ok', notes = 'x', undetermined = false })
+  check(not r and err:find('invalid result', 1, true), 'non-list notes invalid')
 end)
 
 ---------------------------------------------------------------------------
