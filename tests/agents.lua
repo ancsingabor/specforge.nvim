@@ -640,12 +640,17 @@ test('A8/A9: f focuses the agent pane; gone pane; non-agent row; allow-list', fu
   wait_until(function()
     return F.count('session.snapshot') > reads and not has('(pane w1:p2)')
   end, 2000, 're-read after gone pane')
-  local n = #F.requests
+  -- The inbox re-reads a blocked agent's screen once a second (006 R5), so
+  -- pane.read may land in this window; every other request counts.
+  local function not_reads()
+    return #F.requests - F.count('pane.read')
+  end
+  local n = not_reads()
   goto_row('f:' .. P .. SEP .. '004-b')
   press('f')
   check(has('Put the cursor on an agent to focus it'), 'hint message')
   vim.wait(200)
-  eq(#F.requests, n, 'no request for a non-agent row')
+  eq(not_reads(), n, 'no request for a non-agent row')
 end)
 
 test('A9: every request any fake server received was on the allow-list', function()

@@ -1,37 +1,42 @@
--- The continue policy (Feature 007, specs/007-waiting-agents/research.md
--- R7–R9; data model: Continue policy settings, Policy decision). Optional
--- and per project, with modes off (the default), show and auto, read only
--- from vim.g.specforge.policy, never from a file in a repository.
+-- The judge and its decisions (Feature 007, amended after dogfooding:
+-- specs/007-waiting-agents/research.md R13–R20; data model: Judge settings,
+-- Judge result, Judge decision). Optional and per project, with modes off
+-- (the default), show and auto, read only from vim.g.specforge.judge,
+-- never from a file in a repository.
 --
--- For each new waiting item: a swappable labeller proposes "continuation"
--- or "real decision" (it only proposes, constitution IV); the facts come
--- from the feature's Spec Kit files (observer.feature_facts); the history
--- comes from the audit trail (audit.history); and the pure rule decide()
--- gives "send" or "ask". Show mode records and shows what it would do. Auto
--- mode sends, after fresh checks and through the inbox's send path, the
--- one text the policy can ever send: the developer's own reply,
--- settings.reply. No labeller, provider or agent text ever goes into it.
+-- For each finished turn of a project with the judge on, a swappable judge
+-- (contracts/judge.md) reads the end of the screen and says whether the
+-- agent asks something, what, and which of the developer's reply rules
+-- fits (specforge.rules), or none. It only points (constitution IV): the
+-- pure rule decide() checks the result against the rules, the artifact
+-- facts (observer.feature_facts) and the history from the audit trail
+-- (audit.history), and gives "reply" or "ask". Show mode records and shows
+-- what it would do. Auto mode sends, after fresh checks and through the
+-- inbox's send path, the one text it can ever send: the reply of the rule,
+-- read again from its file. No judge, provider or agent text goes into it.
 local uv = vim.uv
 local audit = require('specforge.audit')
 local agents = require('specforge.agents')
 local observer = require('specforge.observer')
 local inbox = require('specforge.inbox')
+local rules = require('specforge.rules')
 
 local M = {}
 
-M.DEFAULT_REPLY = 'Yes, continue with the next task in tasks.md.'
-M.RULE = 'continue-v1'
-M.MAX_REPLY = 500
 M.MAX_QUESTION = 500
-M.MAX_TASK = 200
 M.MAX_REASON = 200
-M.RECENT_MS = 600000 -- "Policy replied" lines stay 10 minutes
-M.LABELLERS = { rules = 'specforge.labellers.rules', ai = 'specforge.labellers.ai' }
+M.MAX_KIND = 200
+M.SCREEN_LINES = 40
+M.RECENT_MS = 600000 -- "Judge replied" lines stay 10 minutes
+M.JUDGES = { ai = 'specforge.judges.ai', fixed = 'specforge.judges.fixed' }
+M.RENAMED = 'vim.g.specforge.policy was renamed to judge; reply and labeller are now rules (see the rules view, R '
+  .. 'on the dashboard).'
 
 local P = {
-  warned = {}, -- project -> true: the "policy off" notice was shown (once per session)
+  warned = {}, -- project -> true: the "judge off" notice was shown (once per session)
+  renamed_warned = false, -- the "policy was renamed" notice was shown
   audit_warned = false, -- the "could not write the audit trail" notice was shown
-  recent = {}, -- automatic replies of the last 10 minutes: {agent, feature, time}
+  recent = {}, -- automatic replies of the last 10 minutes: {agent, feature, rule, time}
 }
 M._state = P
 M.recent = P.recent
@@ -45,17 +50,17 @@ end
 
 --- Tests only: forget everything.
 function M._reset()
-  P.warned, P.audit_warned = {}, false
+  P.warned, P.renamed_warned, P.audit_warned = {}, false, false
+  rules._reset()
   M.clear()
 end
 
 ---------------------------------------------------------------------------
--- Settings (T027, R9)
+-- Settings (T054, R18)
 ---------------------------------------------------------------------------
 
-local function g_policy()
-  local g = type(vim.g.specforge) == 'table' and vim.g.specforge.policy or nil
-  return type(g) == 'table' and g or {}
+local function g_all()
+  return type(vim.g.specforge) == 'table' and vim.g.specforge or {}
 end
 
 local function canonical(path)
@@ -71,18 +76,16 @@ local function positive_int(v)
   return type(v) == 'number' and v > 0 and v == math.floor(v)
 end
 
---- A reply the policy may send: one line of 1–500 characters with no
---- control character.
-local function valid_reply(r)
-  return type(r) == 'string' and r ~= '' and vim.fn.strchars(r) <= M.MAX_REPLY and not r:find('%c')
-    and not r:find('\194[\128-\159]') and not r:find('\226\128[\168\169]')
-end
-
---- The settings of the project at `project` (or its main checkout `main`):
---- {mode, reply, labeller, label_timeout_ms, max_consecutive, notify}, or
---- {mode = 'off', invalid = why} when a setting is invalid.
+--- The judge settings of the project at `project` (or its main checkout
+--- `main`): {mode, judge, timeout_ms, max_consecutive, notify}, or
+--- {mode = 'off', invalid = why} when a setting is invalid, or {mode =
+--- 'off', renamed = true} when only the first version's `policy` is set.
 function M.settings(project, main)
-  local g = g_policy()
+  local all = g_all()
+  if all.judge == nil and all.policy ~= nil then
+    return { mode = 'off', renamed = true }
+  end
+  local g = type(all.judge) == 'table' and all.judge or {}
   local function invalid(why)
     return { mode = 'off', invalid = why }
   end
@@ -110,17 +113,11 @@ function M.settings(project, main)
   if mode == 'off' then
     return { mode = 'off' }
   end
-  if entry.reply ~= nil and not valid_reply(entry.reply) then
-    return invalid('the reply must be one line of 1–500 characters')
+  local judge = entry.judge == nil and 'ai' or entry.judge
+  if type(judge) ~= 'string' or judge == '' then
+    return invalid('the judge must be ai, fixed or a module name')
   end
-  if mode == 'auto' and entry.reply == nil then
-    return invalid('auto mode needs your own reply')
-  end
-  local labeller = entry.labeller == nil and 'rules' or entry.labeller
-  if type(labeller) ~= 'string' or labeller == '' then
-    return invalid('the labeller must be rules, ai or a module name')
-  end
-  for _, k in ipairs({ 'label_timeout_ms', 'max_consecutive' }) do
+  for _, k in ipairs({ 'timeout_ms', 'max_consecutive' }) do
     if g[k] ~= nil and not positive_int(g[k]) then
       return invalid(k .. ' must be a positive integer')
     end
@@ -128,14 +125,11 @@ function M.settings(project, main)
   if g.notify ~= nil and type(g.notify) ~= 'boolean' then
     return invalid('notify must be true or false')
   end
-  return {
-    mode = mode, reply = entry.reply or M.DEFAULT_REPLY, labeller = labeller,
-    label_timeout_ms = g.label_timeout_ms or 10000, max_consecutive = g.max_consecutive or 5,
-    notify = g.notify ~= false,
-  }
+  return { mode = mode, judge = judge, timeout_ms = g.timeout_ms or 15000, max_consecutive = g.max_consecutive or 5,
+    notify = g.notify ~= false }
 end
 
---- "Continue policy off for <project>: <why>", once per project per session.
+--- "Judge off for <project>: <why>", once per project per session.
 local function warn_off(project, why)
   local key = project or '(unregistered)'
   if P.warned[key] then
@@ -143,25 +137,56 @@ local function warn_off(project, why)
   end
   P.warned[key] = true
   local name = project and vim.fs.basename(project) or '(unregistered)'
-  vim.notify('SpecForge: Continue policy off for ' .. name .. ': ' .. why, vim.log.levels.WARN)
+  vim.notify('SpecForge: Judge off for ' .. name .. ': ' .. why, vim.log.levels.WARN)
 end
 
----------------------------------------------------------------------------
--- Labellers (T028, contracts/labeller.md)
----------------------------------------------------------------------------
-
---- The labeller module, or nil and why it is invalid.
-function M.load_labeller(name)
-  local mod = M.LABELLERS[name] or name
-  local ok, l = pcall(require, mod)
+--- The judge module, or nil and why it is invalid.
+function M.load_judge(name)
+  local mod = M.JUDGES[name] or name
+  local ok, j = pcall(require, mod)
   if not ok then
-    return nil, 'labeller ' .. agents.sanitize(name) .. ' could not be loaded'
+    return nil, 'judge ' .. agents.sanitize(name) .. ' could not be loaded'
   end
-  if type(l) ~= 'table' or type(l.name) ~= 'string' or type(l.label) ~= 'function' then
-    return nil, 'labeller ' .. agents.sanitize(name) .. ' does not have the labeller shape'
+  if type(j) ~= 'table' or type(j.name) ~= 'string' or type(j.judge) ~= 'function' then
+    return nil, 'judge ' .. agents.sanitize(name) .. ' does not have the judge shape'
   end
-  return l
+  return j
 end
+
+--- The effective mode of a project: 'off', 'show' or 'auto'. Any invalid
+--- setting (also a judge that cannot be loaded) means off, with a notice.
+function M.mode_for(project, main)
+  local s = M.settings(project, main)
+  if s.renamed then
+    if not P.renamed_warned then
+      P.renamed_warned = true
+      vim.notify('SpecForge: ' .. M.RENAMED, vim.log.levels.WARN)
+    end
+    return 'off'
+  end
+  if s.invalid then
+    warn_off(project, s.invalid)
+    return 'off'
+  end
+  if s.mode == 'off' then
+    return 'off'
+  end
+  local j, why = M.load_judge(s.judge)
+  if not j then
+    warn_off(project, why)
+    return 'off'
+  end
+  return s.mode
+end
+
+--- The rules list key of an item: its main checkout, or its checkout.
+function M.list_main(it)
+  return it.main or it.project
+end
+
+---------------------------------------------------------------------------
+-- Running a judge (T055, contracts/judge.md#what-the-core-accepts)
+---------------------------------------------------------------------------
 
 local function cut(s, n)
   if vim.fn.strchars(s) > n then
@@ -170,18 +195,52 @@ local function cut(s, n)
   return s
 end
 
+--- Derived or agent text as stored and shown: one line, no escape or
+--- control character, secrets masked, cut to n characters.
 local function clean_text(s, n)
-  return cut(audit.mask(audit.clean(s)), n)
+  return cut(audit.mask(agents.sanitize(s, n)), n)
 end
 
---- Run a labeller with a time limit. input = {question, next_task, kind}
---- (masked here). cb({label, reason, labeller}): label is continuation,
---- real_decision, unknown (an invalid result) or error, with the error's
---- code labeller_error or labeller_timeout. Only the first outcome counts.
-function M.run_label(labeller, input, timeout_ms, cb)
-  local name = agents.sanitize(labeller.name)
+local ALLOWED = { waiting = true, question = true, rule = true, reason = true, kind = true }
+
+--- Why a judge's result is not acceptable, or nil.
+local function invalid_result(r)
+  if type(r) ~= 'table' then
+    return 'not a table'
+  end
+  for k in pairs(r) do
+    if not ALLOWED[k] then
+      return 'unexpected field ' .. tostring(k)
+    end
+  end
+  if type(r.waiting) ~= 'boolean' then
+    return 'waiting is not a boolean'
+  end
+  if type(r.reason) ~= 'string' or vim.trim(r.reason) == '' then
+    return 'reason is empty'
+  end
+  if r.waiting then
+    if type(r.question) ~= 'string' or vim.trim(r.question) == '' then
+      return 'question is empty'
+    end
+    if r.rule ~= nil and type(r.rule) ~= 'string' then
+      return 'rule is not a string'
+    end
+    if r.kind ~= nil and type(r.kind) ~= 'string' then
+      return 'kind is not a string'
+    end
+  elseif r.question ~= nil or r.rule ~= nil or r.kind ~= nil then
+    return 'a turn that does not ask has a question, rule or kind'
+  end
+end
+
+--- Run a judge with a time limit. cb({status = 'ok'|'invalid'|'error'|
+--- 'timeout', waiting, question, rule, reason, kind, judge}). Only the
+--- first outcome counts; late and repeated callbacks are ignored.
+function M.run_judge(judge, input, timeout_ms, cb)
+  local name = agents.sanitize(judge.name)
   local done, timer, handle = false, nil, nil
-  local function finish(label, reason, code)
+  local function finish(r)
     if done then
       return
     end
@@ -190,33 +249,31 @@ function M.run_label(labeller, input, timeout_ms, cb)
       timer:stop()
       timer:close()
     end
-    cb({ label = label, reason = reason, labeller = name, code = code })
+    r.judge = name
+    cb(r)
   end
   local function once(result, err)
     vim.schedule(function()
+      if done then
+        return
+      end
       if result == nil and err ~= nil then
-        return finish('error', 'the labeller failed: ' .. clean_text(tostring(err), M.MAX_REASON), 'labeller_error')
+        return finish({ status = 'error', reason = 'the judge failed: ' .. clean_text(tostring(err), M.MAX_REASON) })
       end
-      local valid = type(result) == 'table' and (result.label == 'continuation' or result.label == 'real_decision')
-        and type(result.reason) == 'string' and vim.trim(result.reason) ~= ''
-      if valid then
-        for k in pairs(result) do
-          if k ~= 'label' and k ~= 'reason' then
-            valid = false
-          end
-        end
+      local why = invalid_result(result)
+      if why then
+        return finish({ status = 'invalid', reason = 'the judge gave an invalid answer (' .. why .. ')' })
       end
-      if not valid then
-        return finish('unknown', 'the labeller gave an invalid result')
-      end
-      finish(result.label, (clean_text(result.reason, M.MAX_REASON):gsub('\n', ' ')))
+      finish({
+        status = 'ok',
+        waiting = result.waiting,
+        question = result.waiting and clean_text(result.question, M.MAX_QUESTION) or nil,
+        rule = result.waiting and result.rule and agents.sanitize(result.rule) or nil,
+        reason = clean_text(result.reason, M.MAX_REASON),
+        kind = result.kind and clean_text(result.kind, M.MAX_KIND) or nil,
+      })
     end)
   end
-  local safe = {
-    question = clean_text(input.question or '', M.MAX_QUESTION),
-    next_task = input.next_task and clean_text(input.next_task, M.MAX_TASK) or nil,
-    kind = agents.sanitize(input.kind),
-  }
   timer = uv.new_timer()
   timer:start(timeout_ms, 0, function()
     vim.schedule(function()
@@ -226,82 +283,130 @@ function M.run_label(labeller, input, timeout_ms, cb)
       if type(handle) == 'table' and type(handle.cancel) == 'function' then
         pcall(handle.cancel, handle)
       end
-      finish('error', 'the labeller did not answer within ' .. timeout_ms .. ' ms', 'labeller_timeout')
+      finish({ status = 'timeout', reason = 'the judge did not answer within ' .. timeout_ms .. ' ms' })
     end)
   end)
-  local ok, h = pcall(labeller.label, safe, once)
+  local ok, h = pcall(judge.judge, input, once)
   if not ok then
-    return finish('error', 'the labeller failed: ' .. clean_text(tostring(h), M.MAX_REASON), 'labeller_error')
+    return finish({ status = 'error', reason = 'the judge failed: ' .. clean_text(tostring(h), M.MAX_REASON) })
   end
   handle = h
 end
 
+--- The judge's input (contracts/judge.md#shape): the last 40 screen lines,
+--- cleaned and masked, the adapter's reading, the enabled rules' kinds
+--- (never their replies), the facts and the agent kind.
+function M.build_input(it, lines, adapter_parse, facts)
+  local screen = {}
+  for i = math.max(1, #lines - M.SCREEN_LINES + 1), #lines do
+    screen[#screen + 1] = audit.mask(audit.clean(lines[i]))
+  end
+  local ap = type(adapter_parse) == 'table' and adapter_parse or { waiting = false, question = '' }
+  local list = {}
+  for _, r in ipairs(rules.enabled(M.list_main(it))) do
+    list[#list + 1] = { id = r.id, kind = r.kind }
+  end
+  facts = facts or {}
+  return {
+    screen = screen,
+    hint = ap.waiting and audit.mask(ap.question) or nil,
+    adapter_parse = { waiting = ap.waiting == true, question = audit.mask(ap.question or '') },
+    rules = list,
+    facts = { feature = facts.feature, phase = facts.phase,
+      next_task = facts.next_task and facts.next_task.text or nil },
+    kind = agents.sanitize(it.kind),
+  }
+end
+
 ---------------------------------------------------------------------------
--- The rule (T030, R8): pure, no I/O
+-- The rule (T056, R17): pure, no I/O
 ---------------------------------------------------------------------------
 
 local function task_key(task)
   return task and (task.id or task.text) or nil
 end
 
---- decide(settings, label, facts, history) → {outcome = 'send', reply} or
---- {outcome = 'ask', reason_code}.
-function M.decide(settings, label, facts, history)
+--- decide(settings, result, rule_list, facts, history) → {outcome =
+--- 'reply', rule} or {outcome = 'ask', reason_code}. rule_list holds the
+--- rules of both lists, enabled or not.
+function M.decide(settings, result, rule_list, facts, history)
   local function ask(code)
     return { outcome = 'ask', reason_code = code }
   end
-  if not settings or settings.invalid or (settings.mode ~= 'show' and settings.mode ~= 'auto') then
-    return ask('settings_invalid')
+  if result.status == 'error' then
+    return ask('judge_error')
+  elseif result.status == 'timeout' then
+    return ask('judge_timeout')
+  elseif result.status ~= 'ok' then
+    return ask('judge_invalid')
   end
-  if label.label == 'real_decision' then
-    return ask('label_decision')
-  elseif label.label == 'unknown' then
-    return ask('label_unknown')
-  elseif label.label ~= 'continuation' then
-    return ask(label.code == 'labeller_timeout' and 'labeller_timeout' or 'labeller_error')
+  if result.question_found == false then
+    return ask('question_not_found')
   end
-  if not facts or facts.feature == nil then
-    return ask('feature_unknown')
+  if result.rule == nil then
+    return ask('no_rule')
   end
-  if facts.phase ~= 'Task list present' then
-    return ask('not_implementing')
+  local rule
+  for _, r in ipairs(rule_list or {}) do
+    if r.id == result.rule then
+      rule = r
+    end
   end
-  if facts.next_task == nil then
-    return ask('no_next_task')
+  if not rule then
+    return ask('rule_unknown')
   end
-  if history.auto_tasks[task_key(facts.next_task)] then
+  if not rule.enabled then
+    return ask('rule_disabled')
+  end
+  facts = facts or {}
+  if rule.plan and facts.feature == nil then
+    return ask('plan_feature_unknown')
+  end
+  if rule.plan and facts.next_task == nil then
+    return ask('plan_no_task')
+  end
+  if facts.next_task and history.auto_tasks[task_key(facts.next_task)] then
     return ask('task_already_replied')
   end
   if history.auto_since_dev >= settings.max_consecutive then
     return ask('consecutive_limit')
   end
-  return { outcome = 'send', reply = settings.reply }
+  return { outcome = 'reply', rule = rule }
 end
 
 ---------------------------------------------------------------------------
--- Display (contracts/dashboard.md)
+-- Display (T059, contracts/dashboard.md, amendment)
 ---------------------------------------------------------------------------
 
 local function mode_text(mode)
   return mode == 'show' and 'show only' or tostring(mode)
 end
 
---- The show-only proposal of an item, or nil.
+--- The show-only proposal of an item: {reply = the rule's current reply,
+--- id = the decision record}, or nil (also when the rule is gone or off).
 function M.proposal(it)
   local d = type(it.decision) == 'table' and it.decision or nil
-  if d and d.outcome == 'proposed' and d.id then
-    return d
+  if not (d and d.outcome == 'proposed' and d.id and type(d.rule) == 'table') then
+    return nil
   end
+  local r = rules.find(M.list_main(it), d.rule.id)
+  if not r or not r.enabled then
+    return nil
+  end
+  return { reply = r.reply, id = d.id, rule = r.id }
 end
 
 --- The suffix of an item's dashboard line.
 function M.suffix(it)
   local d = it.decision
+  if d == 'pending' then
+    return ' → judging…'
+  end
   if type(d) ~= 'table' then
     return ''
   end
   if d.outcome == 'proposed' then
-    return ' → would send'
+    return ' → would reply ' .. tostring(type(d.rule) == 'table' and d.rule.id or '?')
   elseif d.outcome == 'asked' then
     return d.mode == 'auto' and ' → asked you' or ' → would ask'
   end
@@ -326,35 +431,42 @@ local function facts_line(f)
   return 'facts: phase ' .. tostring(f.phase) .. ' · next task ' .. t
 end
 
---- The policy lines of a waiting item's details (none when mode is off).
+--- The judge lines of a waiting item's details (none when the judge is off).
 function M.lines(it)
   local d = it.decision
   if d == nil then
     return {}
   end
   if d == 'pending' then
-    return { 'Policy: labelling…' }
+    return { 'Judge: judging…' }
   end
   local out = {}
-  if d.outcome == 'proposed' then
-    out[1] = 'Policy (show only): would send "' .. agents.sanitize(d.reply) .. '"'
-  elseif d.outcome == 'sent' then
-    out[1] = 'Policy (auto): sent "' .. agents.sanitize(d.reply) .. '"'
+  local r = type(d.rule) == 'table' and d.rule or nil
+  if d.outcome == 'proposed' and r then
+    local now = M.proposal(it)
+    out[1] = 'Judge (show only): would reply with ' .. r.id .. ' "' .. agents.sanitize(now and now.reply or r.reply) .. '"'
+  elseif d.outcome == 'reply' and r then
+    out[1] = 'Judge (auto): replied with ' .. r.id .. ' "' .. agents.sanitize(r.reply) .. '"'
   else
-    out[1] = 'Policy (' .. mode_text(d.mode) .. '): asks you — ' .. audit.reason_text(d.reason_code)
+    out[1] = 'Judge (' .. mode_text(d.mode) .. '): asks you — ' .. audit.reason_text(d.reason_code)
   end
-  if d.label then
-    out[#out + 1] = '  label: ' .. d.label .. ' · reason (from ' .. agents.sanitize(d.labeller) .. ', derived): '
-      .. agents.sanitize(d.reason)
+  if r and d.outcome ~= 'asked' then
+    out[#out + 1] = '  rule ' .. r.id .. ': ' .. agents.sanitize(r.kind, M.MAX_KIND)
   end
-  if d.label then
+  if d.reason then
+    out[#out + 1] = '  reason (from ' .. agents.sanitize(d.judge or '?') .. ', derived): ' .. agents.sanitize(d.reason, M.MAX_REASON)
+  end
+  if d.outcome == 'asked' and d.kind then
+    out[#out + 1] = '  suggested kind (derived): ' .. agents.sanitize(d.kind, M.MAX_KIND)
+  end
+  if d.facts then
     out[#out + 1] = '  ' .. facts_line(d.facts)
   end
   return out
 end
 
 ---------------------------------------------------------------------------
--- The decision flow (T030, T033, T034)
+-- The decision flow (T057, T058)
 ---------------------------------------------------------------------------
 
 --- The facts as stored: the data model fields only.
@@ -364,6 +476,10 @@ local function stored_facts(f)
   end
   return { feature = f.feature, workspace = f.workspace, phase = f.phase, tasks_path = f.tasks_path,
     next_task = f.next_task, error = f.error }
+end
+
+local function stored_rule(r)
+  return r and { list = r.list, id = r.id, kind = r.kind, reply = r.reply, plan = r.plan } or nil
 end
 
 local function notify(s, text)
@@ -377,41 +493,39 @@ local function audit_warn(err)
     return
   end
   P.audit_warned = true
-  vim.notify('SpecForge: Continue policy: could not write the audit trail (' .. tostring(err) .. ').',
-    vim.log.levels.ERROR)
+  vim.notify('SpecForge: Judge: could not write the audit trail (' .. tostring(err) .. ').', vim.log.levels.ERROR)
 end
 
---- The policy table of a record.
-local function policy_table(s, outcome, code, label, facts)
-  return { mode = s.mode, rule = M.RULE, outcome = outcome, reason_code = code, label = label.label,
-    reason = label.reason, labeller = label.labeller, facts = stored_facts(facts) }
+--- The judge table of a record and of the item (data model: Judge decision).
+local function judge_table(mode, outcome, code, result, rule, facts)
+  return { mode = mode, judge = result.judge, outcome = outcome, reason_code = code, rule = stored_rule(rule),
+    reason = result.reason, kind = result.kind, facts = stored_facts(facts) }
 end
 
 --- Append a `decision` record and show it on the item. Returns true, or
 --- marks the item "asked: audit_unwritable" when the record cannot be
 --- written (no proposal is shown without its record).
-local function record_decision(it, s, outcome, code, label, facts)
+local function record_decision(it, s, outcome, code, result, rule, facts)
   local rec = inbox.waiting_base(it)
   rec.id, rec.type = audit.new_id(), 'decision'
-  rec.policy = policy_table(s, outcome, code, label, facts)
+  rec.judge = judge_table(s.mode, outcome, code, result, rule, facts)
   local ok, err = audit.append(it.project, rec)
   if not ok then
-    it.decision = { mode = s.mode, outcome = 'asked', reason_code = 'audit_unwritable', label = label.label,
-      reason = label.reason, labeller = label.labeller, facts = facts }
+    it.decision = judge_table(s.mode, 'asked', 'audit_unwritable', result, nil, facts)
     audit_warn(err)
     inbox.changed()
     return false
   end
-  it.decision = { mode = s.mode, outcome = outcome, reason_code = code, label = label.label, reason = label.reason,
-    labeller = label.labeller, facts = facts, reply = s.reply, id = rec.id }
+  it.decision = judge_table(s.mode, outcome, code, result, rule, facts)
+  it.decision.id = rec.id
   inbox.changed()
   return true
 end
 
 --- Ask the developer in auto mode: a record, the marking and a notice.
-local function auto_ask(it, s, code, label, facts)
-  local ok = record_decision(it, s, 'asked', code, label, facts)
-  notify(s, 'Policy asks you about ' .. it.agent_name .. ': ' .. audit.reason_text(ok and code or 'audit_unwritable'))
+local function auto_ask(it, s, code, result, facts)
+  local ok = record_decision(it, s, 'asked', code, result, nil, facts)
+  notify(s, 'Judge asks you about ' .. it.agent_name .. ': ' .. audit.reason_text(ok and code or 'audit_unwritable'))
 end
 
 local function prune_recent()
@@ -436,119 +550,141 @@ function M.recent_replies()
   return out
 end
 
---- Auto mode, outcome "send": read everything again, then send the fixed
---- reply through the inbox's send path.
-local function auto_send(it, label)
-  local s = M.settings(it.project, it.main)
-  if s.mode ~= 'auto' then
-    it.decision = nil -- switched off: nothing recorded, nothing sent
-    return inbox.changed()
+local function all_rules(main)
+  local l = rules.lists(main)
+  local out = {}
+  for _, r in ipairs(l.shared.rules) do
+    out[#out + 1] = r
   end
+  for _, r in ipairs(l.project.rules) do
+    out[#out + 1] = r
+  end
+  return out
+end
+
+local function history_of(it)
+  return audit.history(it.project, { terminal_id = it.terminal_id, session = it.session })
+end
+
+--- Auto mode, outcome "reply": read the mode, the rule, the facts and the
+--- history again, then send the rule's reply through the inbox's send path.
+local function auto_send(it, result, rule)
+  local s = M.settings(it.project, it.main)
+  local main = M.list_main(it)
   observer.feature_facts(it.workspace, it.feature_id, function(facts, ferr)
     if not inbox.alive(it) then
       return
     end
     facts = facts or { feature = it.feature_id, workspace = it.workspace, error = ferr }
-    local hist = audit.history(it.project, { terminal_id = it.terminal_id, session = it.session })
-    local d = M.decide(s, label, facts, hist)
-    if d.outcome ~= 'send' then
-      return auto_ask(it, s, d.reason_code, label, facts)
-    end
     -- Turning auto mode off stops sends at once, also for listed items.
     s = M.settings(it.project, it.main)
-    if s.mode ~= 'auto' then
-      it.decision = nil
-      return inbox.changed()
+    if M.mode_for(it.project, it.main) ~= 'auto' then
+      return auto_ask(it, { mode = 'auto', notify = s.notify ~= false }, 'mode_changed', result, facts)
     end
-    local pol = policy_table(s, 'send', nil, label, facts)
-    inbox._send_reply(it, s.reply, { by = 'policy', via = 'policy', policy = pol, action = 'policy.reply' },
+    local cur = rules.find(main, rule.id)
+    if not cur or not cur.enabled or cur.reply ~= rule.reply or cur.kind ~= rule.kind or cur.plan ~= rule.plan then
+      return auto_ask(it, s, 'rule_changed', result, facts)
+    end
+    local d = M.decide(s, result, all_rules(main), facts, history_of(it))
+    if d.outcome ~= 'reply' then
+      return auto_ask(it, s, d.reason_code, result, facts)
+    end
+    local tbl = judge_table('auto', 'reply', nil, result, cur, facts)
+    inbox._send_reply(it, cur.reply, { by = 'judge', via = 'judge', judge = tbl, action = 'judge.reply' },
       function(outcome)
         if not inbox.alive(it) and outcome ~= 'sent' then
           return
         end
         if outcome == 'sent' then
-          it.decision = { mode = 'auto', outcome = 'sent', label = label.label, reason = label.reason,
-            labeller = label.labeller, facts = facts, reply = s.reply }
-          P.recent[#P.recent + 1] = { agent = it.agent_name, feature = it.feature, time = uv.now() }
+          it.decision = tbl
+          P.recent[#P.recent + 1] = { agent = it.agent_name, feature = it.feature, rule = cur.id, time = uv.now() }
           M.recent = P.recent
-          notify(s, 'Policy replied to ' .. it.agent_name .. ': ' .. agents.sanitize(s.reply))
+          notify(s, 'Judge replied to ' .. it.agent_name .. ' with ' .. cur.id .. ': ' .. agents.sanitize(cur.reply))
           inbox.changed()
-        elseif outcome == 'action_busy' or outcome == 'busy' then
-          auto_ask(it, s, 'action_busy', label, facts)
+          return
+        end
+        local code
+        if outcome == 'action_busy' or outcome == 'busy' then
+          return auto_ask(it, s, 'action_busy', result, facts)
         elseif outcome == 'not_written' then
-          it.decision = { mode = 'auto', outcome = 'asked', reason_code = 'audit_unwritable', label = label.label,
-            reason = label.reason, labeller = label.labeller, facts = facts }
-          notify(s, 'Policy asks you about ' .. it.agent_name .. ': ' .. audit.reason_text('audit_unwritable'))
-          inbox.changed()
+          code = 'audit_unwritable'
         else
           -- Refused by a fresh check (recorded by the send path with the
-          -- policy table), failed or not taken: the developer decides.
-          local code = outcome:match('^refused:(.+)$') or outcome
-          it.decision = { mode = 'auto', outcome = 'asked', reason_code = code, label = label.label,
-            reason = label.reason, labeller = label.labeller, facts = facts }
-          notify(s, 'Policy asks you about ' .. it.agent_name .. ': ' .. audit.reason_text(code))
-          inbox.changed()
+          -- judge table), failed or not taken: the developer decides.
+          code = outcome:match('^refused:(.+)$') or outcome
         end
+        it.decision = judge_table('auto', 'asked', code, result, nil, facts)
+        notify(s, 'Judge asks you about ' .. it.agent_name .. ': ' .. audit.reason_text(code))
+        inbox.changed()
       end)
   end)
 end
 
---- Called once for each new waiting item (inbox.lua).
-function M.on_item(it)
-  local s = M.settings(it.project, it.main)
-  if s.invalid then
-    warn_off(it.project, s.invalid)
-  end
-  if s.mode == 'off' then
-    return -- no labeller, no provider call, no marking
-  end
-  local labeller, why = M.load_labeller(s.labeller)
-  if not labeller then
-    return warn_off(it.project, why)
-  end
-  local agent = { terminal_id = it.terminal_id, session = it.session }
-  local before = audit.history(it.project, agent).decided[it.completion]
-  if before then
-    -- Decided before a restart: never again, but show what was decided
-    -- (dogfooding finding D2).
-    local p = type(before) == 'table' and before.policy or nil
+--- Show a decision recorded before a restart again (dogfooding finding
+--- D2): the judge table, or a first-version `policy` table.
+function M.restore(it, rec)
+  local j = type(rec) == 'table' and rec.judge or nil
+  if type(j) == 'table' and (j.outcome == 'proposed' or j.outcome == 'asked') then
+    it.decision = vim.deepcopy(j)
+    it.decision.id = rec.id
+  else
+    local p = type(rec) == 'table' and rec.policy or nil
     if type(p) == 'table' and (p.outcome == 'proposed' or p.outcome == 'asked') then
-      it.decision = { mode = p.mode, outcome = p.outcome, reason_code = p.reason_code, label = p.label,
-        reason = p.reason, labeller = p.labeller, facts = p.facts, id = before.id,
-        reply = p.outcome == 'proposed' and s.reply or nil }
-      inbox.changed()
+      it.decision = { mode = p.mode, outcome = 'asked', reason_code = p.reason_code or 'rule_changed',
+        judge = p.labeller, reason = p.reason, facts = p.facts, id = rec.id }
+    else
+      it.decision = nil
     end
-    return
   end
-  it.decision = 'pending'
   inbox.changed()
+end
+
+--- Called by the inbox once per finished turn of a project with the judge
+--- on (R13). cb(result): nil when no judge can run; {status = 'restored',
+--- record} when the turn was decided before a restart (never judged
+--- again); otherwise the judge's result with the facts.
+function M.judge_turn(it, lines, adapter_parse, cb)
+  local s = M.settings(it.project, it.main)
+  local judge = s.judge and M.load_judge(s.judge)
+  if not judge or (s.mode ~= 'show' and s.mode ~= 'auto') then
+    return cb(nil)
+  end
+  local before = history_of(it).decided[it.completion]
+  if before then
+    return cb({ status = 'restored', record = type(before) == 'table' and before or nil })
+  end
+  it.judge_mode = s.mode
   observer.feature_facts(it.workspace, it.feature_id, function(facts, ferr)
-    if not inbox.alive(it) then
-      return
-    end
     facts = facts or { feature = it.feature_id, workspace = it.workspace, error = ferr }
-    local input = { question = it.wparse.question, next_task = facts.next_task and facts.next_task.text or nil,
-      kind = it.kind }
-    M.run_label(labeller, input, s.label_timeout_ms, function(label)
-      if not inbox.alive(it) then
-        return
-      end
-      local now = M.settings(it.project, it.main)
-      if now.mode == 'off' or now.mode ~= s.mode then
-        it.decision = nil -- switched while labelling: nothing recorded
-        return inbox.changed()
-      end
-      s = now
-      local d = M.decide(s, label, facts, audit.history(it.project, agent))
-      if s.mode == 'show' then
-        record_decision(it, s, d.outcome == 'send' and 'proposed' or 'asked', d.reason_code, label, facts)
-      elseif d.outcome == 'ask' then
-        auto_ask(it, s, d.reason_code, label, facts)
-      else
-        auto_send(it, label)
-      end
+    local input = M.build_input(it, lines, adapter_parse, facts)
+    M.run_judge(judge, input, s.timeout_ms, function(result)
+      result.facts = facts
+      cb(result)
     end)
   end)
+end
+
+--- Called by the inbox with the judge's result for a listed item (once per
+--- turn): decide, then record (show) or reply or ask (auto).
+function M.decide_item(it, result)
+  if not inbox.alive(it) then
+    return
+  end
+  local mode = M.mode_for(it.project, it.main)
+  if mode == 'off' or mode ~= it.judge_mode then
+    it.decision = nil -- switched while judging: nothing recorded
+    return inbox.changed()
+  end
+  local s = M.settings(it.project, it.main)
+  local facts = result.facts
+  local d = M.decide(s, result, all_rules(M.list_main(it)), facts, history_of(it))
+  if s.mode == 'show' then
+    record_decision(it, s, d.outcome == 'reply' and 'proposed' or 'asked', d.reason_code, result, d.rule, facts)
+  elseif d.outcome == 'ask' then
+    auto_ask(it, s, d.reason_code, result, facts)
+  else
+    auto_send(it, result, d.rule)
+  end
 end
 
 return M

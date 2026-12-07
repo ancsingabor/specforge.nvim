@@ -23,8 +23,9 @@ end
 ---------------------------------------------------------------------------
 
 --- Make untrusted text safe to show on one line: no control characters or
---- escape sequences, whitespace collapsed, at most 80 characters.
-function M.sanitize(s)
+--- escape sequences, whitespace collapsed, at most 80 characters (or max).
+function M.sanitize(s, max)
+  local limit = max or M.MAX_TEXT
   if type(s) ~= 'string' then
     return ''
   end
@@ -40,12 +41,12 @@ function M.sanitize(s)
   local chars = {}
   for ch in s:gmatch('[%z\1-\127\192-\253][\128-\191]*') do
     chars[#chars + 1] = ch
-    if #chars > M.MAX_TEXT then
+    if #chars > limit then
       break
     end
   end
-  if #chars > M.MAX_TEXT then
-    return table.concat(chars, '', 1, M.MAX_TEXT - 1) .. '…'
+  if #chars > limit then
+    return table.concat(chars, '', 1, limit - 1) .. '…'
   end
   return table.concat(chars)
 end

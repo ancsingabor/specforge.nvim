@@ -175,16 +175,33 @@ function M.new_id()
   end))
 end
 
+local write_record -- below
+
 --- Append one record (with v = 1 and the time) to the project's file, then
 --- fsync it. Returns true, or nil and a reason.
 function M.append(project_path, record)
-  local rec = vim.deepcopy(record)
-  rec.v = 1
-  rec.time = os.date('!%Y-%m-%dT%H:%M:%SZ')
   local ok_dir, path = pcall(M.file_for, project_path)
   if not ok_dir then
     return nil, tostring(path)
   end
+  return write_record(path, record)
+end
+
+--- Feature 007 amendment: append a `rule` record of the shared rules list
+--- to audit/shared-rules.jsonl, by the same rules as append.
+function M.append_shared(record)
+  local ok_dir, dir = pcall(M.dir)
+  if not ok_dir then
+    return nil, tostring(dir)
+  end
+  return write_record(dir .. '/shared-rules.jsonl', record)
+end
+
+write_record = function(path, record)
+  local rec = vim.deepcopy(record)
+  rec.v = 1
+  rec.id = rec.id or M.new_id()
+  rec.time = os.date('!%Y-%m-%dT%H:%M:%SZ')
   local ok_enc, line = pcall(vim.json.encode, rec)
   if not ok_enc then
     return nil, 'cannot encode the record'
@@ -229,11 +246,13 @@ function M.history(project_path, agent)
     local okj, r = pcall(vim.json.decode, line)
     if okj and type(r) == 'table' and type(r.agent) == 'table' and norm(r.agent.terminal_id) == tid
       and norm(r.agent.session) == session then
-      local by_policy = r.authorized_by == 'policy'
+      -- The judge's replies count as the first version's policy replies.
+      local by_policy = r.authorized_by == 'policy' or r.authorized_by == 'judge'
       if r.type == 'authorized' then
         if by_policy then
           h.auto_since_dev = h.auto_since_dev + 1
-          local facts = type(r.policy) == 'table' and r.policy.facts or nil
+          local t = type(r.judge) == 'table' and r.judge or (type(r.policy) == 'table' and r.policy) or nil
+          local facts = t and t.facts or nil
           local task = type(facts) == 'table' and facts.next_task or nil
           if type(task) == 'table' then
             local k = type(task.id) == 'string' and task.id or task.text
@@ -281,6 +300,18 @@ M.REASON_TEXT = {
   action_busy = 'another action was running',
   settings_invalid = 'the policy settings are invalid',
   audit_unwritable = 'the audit trail cannot be written',
+  -- The judge (Feature 007 amendment, data model: Judge decision).
+  judge_error = 'the judge failed',
+  judge_timeout = 'the judge timed out',
+  judge_invalid = 'the judge gave an invalid answer',
+  question_not_found = 'the question was not found on the screen',
+  no_rule = 'no rule fits',
+  rule_unknown = 'the judge named an unknown rule',
+  rule_disabled = 'the rule is turned off',
+  plan_feature_unknown = 'the feature is unknown',
+  plan_no_task = 'tasks.md has no unchecked task',
+  mode_changed = 'the judge mode changed',
+  rule_changed = 'the rule changed or was turned off',
 }
 
 function M.reason_text(code)
@@ -291,13 +322,24 @@ local outcome_text_006 -- below
 
 local function outcome_text(e)
   if e.head and e.head.type == 'decision' then
+    if type(e.head.judge) == 'table' then
+      local j = e.head.judge
+      if j.outcome == 'proposed' then
+        return 'proposed ' .. tostring(type(j.rule) == 'table' and j.rule.id or '?')
+      end
+      return 'asked: ' .. M.reason_text(j.reason_code)
+    end
     local pol = type(e.head.policy) == 'table' and e.head.policy or {}
     if pol.outcome == 'proposed' then
       return 'proposed'
     end
     return 'asked: ' .. M.reason_text(pol.reason_code)
   end
-  local prefix = e.head and e.head.authorized_by == 'policy' and 'auto · ' or ''
+  if e.head and e.head.type == 'rule' then
+    return ''
+  end
+  local by = e.head and e.head.authorized_by
+  local prefix = (by == 'policy' or by == 'judge') and 'auto · ' or ''
   return prefix .. outcome_text_006(e)
 end
 
@@ -354,7 +396,7 @@ function M.entries(filter)
               list[#list + 1] = e
             end
             e.records[#e.records + 1] = rec
-            if rec.type == 'authorized' or rec.type == 'refused' or rec.type == 'decision' then
+            if rec.type == 'authorized' or rec.type == 'refused' or rec.type == 'decision' or rec.type == 'rule' then
               e.head = e.head or rec
             elseif OUTCOMES[rec.type] then
               e.outcome = rec
@@ -372,7 +414,8 @@ function M.entries(filter)
       e.time = e.head.time or ''
       local keep = (not filter.project or e.head.project == filter.project)
         and (not filter.feature or e.head.feature == filter.feature)
-        and (not filter.auto or (e.head.type == 'authorized' and e.head.authorized_by == 'policy'))
+        and (not filter.auto or (e.head.type == 'authorized'
+          and (e.head.authorized_by == 'policy' or e.head.authorized_by == 'judge')))
       if keep then
         out[#out + 1] = e
       end
@@ -431,8 +474,21 @@ local function short(s, n)
   return s
 end
 
+--- Feature 007 amendment: a `rule` record's row.
+local function rule_row(h)
+  local r = h.action == 'delete' and h.before or h.after
+  r = type(r) == 'table' and r or {}
+  local done = ({ save = 'saved', edit = 'edited', enable = 'enabled', disable = 'disabled', delete = 'deleted' })[h.action]
+    or one_line(h.action)
+  return string.format('%s  rule · %s %s: "%s" → "%s"', local_time(h.time), one_line(r.id or '?'), done,
+    short(r.kind, 60), short(r.reply, 60))
+end
+
 function M.row_text(e)
   local h = e.head
+  if h.type == 'rule' then
+    return rule_row(h)
+  end
   local agent = type(h.agent) == 'table' and h.agent or {}
   local ans = type(h.answer) == 'table' and h.answer or {}
   local answer = (ans.id and ans.kind == 'choice') and (tostring(ans.id) .. ' ' .. tostring(ans.value or ''))
@@ -441,7 +497,11 @@ function M.row_text(e)
     one_line(h.feature or 'feature unknown'), one_line(agent.name or '?'), short(h.question, 40), short(answer, 40),
     e.outcome_text)
   if h.item == 'waiting' then
-    if h.type == 'decision' then
+    if h.type == 'decision' and type(h.judge) == 'table' then
+      row = string.format('%s  %s / %s  %s  "%s" → judge (%s)  %s', local_time(h.time), project_label(h.project),
+        one_line(h.feature or 'feature unknown'), one_line(agent.name or '?'), short(h.question, 40),
+        one_line(h.judge.mode or '?'), e.outcome_text)
+    elseif h.type == 'decision' then
       local pol = type(h.policy) == 'table' and h.policy or {}
       row = string.format('%s  %s / %s  %s  "%s" → policy (%s)  %s', local_time(h.time), project_label(h.project),
         one_line(h.feature or 'feature unknown'), one_line(agent.name or '?'), short(h.question, 40),
@@ -465,13 +525,15 @@ local function render()
   local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
   local lines = {
     'Audit trail — filter: ' .. filter_text(V.filter) .. (unreadable > 0 and ('  · unreadable lines: ' .. unreadable) or ''),
-    '[p] next project  [a] all  [A] auto only  [q] close',
+    '[p] next project  [a] all  [A] auto only  [m] rule  [q] close',
     '',
   }
   if #entries == 0 then
     lines[#lines + 1] = 'No entries.'
   end
+  V.rows = {}
   for _, e in ipairs(entries) do
+    V.rows[#lines + 1] = e
     local l = M.row_text(e)
     if vim.fn.strdisplaywidth(l) > width then
       l = vim.fn.strcharpart(l, 0, math.max(1, width - 1)) .. '…'
@@ -523,6 +585,24 @@ function M.show_all()
   render()
 end
 
+--- m on a reply row of a waiting item (Feature 007 amendment): save a
+--- rule with its question and the reply that was sent.
+function M.learn_at_cursor(on_done)
+  local win = view_open() and vim.fn.bufwinid(V.buf) or -1
+  local e = win ~= -1 and (V.rows or {})[vim.api.nvim_win_get_cursor(win)[1]] or nil
+  local h = e and e.head
+  if not h or h.item ~= 'waiting' or h.type ~= 'authorized' or type(h.answer) ~= 'table' then
+    vim.notify('SpecForge: Press m on a reply to a waiting agent.', vim.log.levels.INFO)
+    return on_done and on_done(nil)
+  end
+  local main = h.project
+  local repos = package.loaded['specforge.dashboard'] and package.loaded['specforge.dashboard']._state.repos or {}
+  if main and type(repos[main]) == 'table' and repos[main].main_checkout then
+    main = repos[main].main_checkout
+  end
+  require('specforge.rules').learn(main, { question = h.question, reply = h.answer.value }, on_done)
+end
+
 --- A: toggle "automatic replies only" (Feature 007).
 function M.toggle_auto()
   V.filter.auto = not V.filter.auto or nil
@@ -563,6 +643,7 @@ function M.open_view(filter, anchor_win)
   map('p', M.next_project, 'Filter by the next project')
   map('a', M.show_all, 'Show all entries')
   map('A', M.toggle_auto, 'Show only automatic replies, or all again')
+  map('m', function() M.learn_at_cursor() end, 'Save a reply rule from this reply')
   map('q', M.close_view, 'Close the audit view')
   vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = buf,

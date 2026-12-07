@@ -149,7 +149,7 @@ end
 function M.display(parse)
   local q = {}
   for _, l in ipairs(vim.split(parse.question or '', '\n', { plain = true })) do
-    local s = agents.sanitize(l)
+    local s = agents.sanitize(l, M.MAX_QUESTION_CHARS)
     if s ~= '' then
       q[#q + 1] = s
     end
@@ -241,7 +241,7 @@ function M.safe_read_waiting(adapter, lines)
   end
   local q = {}
   for _, l in ipairs(vim.split(p.question, '\n', { plain = true })) do
-    local s = agents.sanitize(l)
+    local s = agents.sanitize(l, M.MAX_QUESTION_CHARS)
     if s ~= '' then
       q[#q + 1] = s
     end
@@ -433,8 +433,94 @@ local function place_item(it, v, pl)
   it.agent_name = v.name
 end
 
+--- The judge module when the item's project has the judge on (Feature 007
+--- amendment), or nil.
+local function judge_on(rec)
+  local ok, policy = pcall(require, 'specforge.policy')
+  if ok and policy.mode_for(rec.project, rec.main) ~= 'off' then
+    return policy
+  end
+end
+
+local function list_rec(rec)
+  if I.items[rec.key] ~= rec then
+    I.hidden[rec.key] = nil
+    I.items[rec.key] = rec
+    ensure_tick()
+  end
+  changed()
+end
+
+local function hide_rec(rec)
+  if I.items[rec.key] == rec then
+    I.items[rec.key] = nil
+    I.hidden[rec.key] = rec -- kept, so the same turn is not read again
+  end
+  changed()
+end
+
+local function set_wparse(rec, wp)
+  rec.wparse, rec.fingerprint = wp, M.waiting_fingerprint(wp)
+end
+
+--- R13: judge one finished turn, once. The item is listed at once when the
+--- adapter read a question; otherwise the judge's answer decides.
+local function judge_rec(policy, rec, lines, wp)
+  if rec.judged then
+    return
+  end
+  rec.judged, rec.screen_hint = true, wp
+  local gen = I.gen
+  if wp.waiting then
+    set_wparse(rec, wp)
+    rec.decision = 'pending'
+    list_rec(rec)
+  end
+  policy.judge_turn(rec, lines, wp, function(result)
+    if I.gen ~= gen or (I.items[rec.key] ~= rec and I.hidden[rec.key] ~= rec) then
+      return
+    end
+    if result == nil then -- no judge after all: the adapter's reading stands
+      rec.decision = nil
+      return changed()
+    end
+    rec.judge_name = result.judge or rec.judge_name
+    if result.status == 'restored' then
+      -- Decided before a restart: listed with what was decided (D2).
+      local q = result.record and result.record.question
+      if not wp.waiting and type(q) == 'string' and M.on_screen(q, lines) then
+        set_wparse(rec, { waiting = true, question = q, source = 'judge' })
+      end
+      if rec.wparse and rec.wparse.waiting then
+        list_rec(rec)
+        return policy.restore(rec, result.record)
+      end
+      rec.decision = nil
+      return hide_rec(rec)
+    end
+    if result.status == 'ok' and not result.waiting then
+      rec.decision = nil -- not asking: no item, no record
+      return hide_rec(rec)
+    end
+    if result.status == 'ok' then
+      if M.on_screen(result.question, lines) then
+        set_wparse(rec, { waiting = true, question = result.question, source = 'judge' })
+      else
+        set_wparse(rec, { waiting = true, question = '', source = 'judge' })
+        result.question_found = false
+      end
+      list_rec(rec)
+    elseif not wp.waiting then
+      return -- invalid, error or time-out, and the adapter read nothing
+    end
+    policy.decide_item(rec, result)
+  end)
+end
+
 --- Read a finished turn's screen (R3): at most two reads, 1 s apart. A
---- record that asks becomes a visible item; the policy sees it once.
+--- record that asks becomes a visible item. With the judge on (R13), the
+--- judge reads the turn once: the first screen when the adapter read a
+--- question there, otherwise the second.
 local function read_waiting_rec(rec)
   rec.reads = (rec.reads or 0) + 1
   rec.reading = true
@@ -444,18 +530,18 @@ local function read_waiting_rec(rec)
     if I.gen ~= gen or I.hidden[rec.key] ~= rec then
       return
     end
-    local wp = not err and M.safe_read_waiting(rec.adapter, split_screen(text)) or nil
-    if wp and wp.waiting then
-      I.hidden[rec.key] = nil
-      rec.wparse, rec.fingerprint = wp, M.waiting_fingerprint(wp)
-      I.items[rec.key] = rec
-      ensure_tick()
-      changed()
-      local ok, policy = pcall(require, 'specforge.policy')
-      if ok then
-        pcall(policy.on_item, rec)
+    local lines = not err and split_screen(text) or nil
+    local wp = lines and M.safe_read_waiting(rec.adapter, lines) or nil
+    local policy = lines and judge_on(rec)
+    if policy then
+      wp.source = 'adapter'
+      if wp.waiting or rec.reads >= 2 then
+        return judge_rec(policy, rec, lines, wp)
       end
-      return
+    elseif wp and wp.waiting then
+      wp.source = 'adapter'
+      set_wparse(rec, wp)
+      return list_rec(rec)
     end
     if rec.reads < 2 then
       vim.defer_fn(function()
@@ -600,7 +686,11 @@ end
 --- The question as shown on one line, or why there is none.
 function M.question_start(it)
   if it.type == 'waiting' then
-    return vim.split(it.wparse and it.wparse.question or '', '\n', { plain = true })[1] or ''
+    local q = it.wparse and it.wparse.question or ''
+    if q == '' then
+      return '(question not read)'
+    end
+    return vim.split(q, '\n', { plain = true })[1] or ''
   end
   if not it.parse then
     return '(reading…)'
@@ -635,7 +725,7 @@ function M.mark(it)
   return it.skipped and '~' or (it.type == 'waiting' and '?' or '!')
 end
 
---- The policy's suffix for a waiting item (" → would send", …), or ''.
+--- The judge's suffix for a waiting item (" → would reply S1", …), or ''.
 local function policy_suffix(it)
   if it.type ~= 'waiting' or it.decision == nil then
     return ''
@@ -1003,10 +1093,40 @@ end
 -- Replying to a waiting agent (Feature 007, T018–T020)
 ---------------------------------------------------------------------------
 
---- Fresh checks just before a reply (R2): the same agent, still idle or
---- done, the same finished turn, and the same question on screen.
---- cb(reason | nil, fresh_wparse).
-local function waiting_checks(it, seen_fp, cb)
+--- Feature 007 amendment (research R14): whether `question` is on the
+--- screen `lines`. Both are cleaned of escapes and box drawing characters,
+--- then every whitespace is removed, so soft wraps that split words,
+--- indentation and re-wrapping after a resize do not matter. Secrets are
+--- masked on both sides first, since the judge only sees a masked screen.
+--- A question cut to 500 characters ("…") is compared without its cut mark.
+local BOX = { '│', '┃', '╭', '╮', '╰', '╯', '─', '━' }
+
+local function squash(s)
+  s = audit.mask(audit.clean(s))
+  for _, ch in ipairs(BOX) do
+    s = s:gsub(ch, '')
+  end
+  return (s:gsub('%s', ''))
+end
+
+function M.on_screen(question, lines)
+  if type(question) ~= 'string' or type(lines) ~= 'table' then
+    return false
+  end
+  local parts = {}
+  for i, l in ipairs(lines) do
+    parts[i] = agents.sanitize(squash(l), math.huge)
+  end
+  local q = squash(question):gsub('…$', '')
+  q = agents.sanitize(q, math.huge):gsub('%s', '')
+  return q ~= '' and table.concat(parts):find(q, 1, true) ~= nil
+end
+
+--- Fresh checks just before a reply (R2, amended by R14): the same agent,
+--- still idle or done, the same finished turn, and the question the
+--- developer saw (`seen`) still on the screen. Text added below it (a
+--- recap) does not refuse. cb(reason | nil, wparse).
+local function waiting_checks(it, seen, cb)
   herdr.fresh_snapshot(function(snap)
     if not snap then
       return cb('herdr_unavailable')
@@ -1040,8 +1160,8 @@ local function waiting_checks(it, seen_fp, cb)
         return cb('worked_since')
       end
     else
-      -- Without completion_seq a state change since the last update may be
-      -- new work: refuse rather than guess (R2).
+      -- Without completion_seq a state change since the item was listed
+      -- may be new work: refuse rather than guess (R2).
       local seq = a and type(a.state_change_seq) == 'number' and a.state_change_seq or 0
       if it.from_herdr or seq ~= it.seq then
         return cb('worked_since')
@@ -1051,11 +1171,12 @@ local function waiting_checks(it, seen_fp, cb)
       if err then
         return cb('herdr_unavailable')
       end
-      local wp = M.safe_read_waiting(it.adapter, split_screen(text))
-      if not wp.waiting or M.waiting_fingerprint(wp) ~= seen_fp then
+      local lines = split_screen(text)
+      if not M.on_screen(seen and seen.question, lines) then
+        local wp = M.safe_read_waiting(it.adapter, lines)
         return cb('question_changed', wp)
       end
-      cb(nil, wp)
+      cb(nil, seen)
     end)
   end)
 end
@@ -1073,14 +1194,14 @@ function M.waiting_base(it, wparse)
 end
 
 --- Send one line to a waiting item: the shared path of a developer reply
---- and an automatic one. auth = {by = 'developer'|'policy', via =
---- 'inbox'|'policy', action = 'inbox.reply'|'policy.reply', proposal?,
---- policy?}. done(outcome): 'sent', 'send_failed', 'refused:<reason>',
+--- and an automatic one. auth = {by = 'developer'|'judge', via =
+--- 'inbox'|'judge', action = 'inbox.reply'|'judge.reply', proposal?,
+--- judge?}. done(outcome): 'sent', 'send_failed', 'refused:<reason>',
 --- 'action_busy', 'busy', 'watching', 'not_written', 'multiline', 'empty'
 --- or 'closed'. Nothing is ever retried.
 local function send_reply(it, text, auth, done)
   done = done or function() end
-  local quiet = auth.by == 'policy'
+  local quiet = auth.by ~= 'developer'
   if type(text) ~= 'string' or text == '' then
     return done('empty')
   end
@@ -1097,8 +1218,8 @@ local function send_reply(it, text, auth, done)
     notice(it, 'A reply was just sent. Waiting for ' .. it.agent_name .. '…', nil, quiet)
     return done('watching')
   end
-  -- What the developer (or the policy) saw.
-  local wparse, seen_fp = it.wparse, it.fingerprint
+  -- What the developer (or the judge) saw.
+  local wparse = it.wparse
   I.sending = true
   local gen = I.gen
   local function release(outcome)
@@ -1106,7 +1227,7 @@ local function send_reply(it, text, auth, done)
     changed()
     done(outcome)
   end
-  waiting_checks(it, seen_fp, function(reason, fresh)
+  waiting_checks(it, wparse, function(reason, fresh)
     if I.gen ~= gen then
       I.sending = false
       return done('closed')
@@ -1115,7 +1236,7 @@ local function send_reply(it, text, auth, done)
     rec.id = audit.new_id()
     rec.answer = { kind = 'text', value = audit.mask(audit.clean(text)) }
     rec.authorized_by, rec.via = auth.by, auth.via
-    rec.proposal, rec.policy = auth.proposal, auth.policy
+    rec.proposal, rec.judge = auth.proposal, auth.judge
     if reason then
       if reason == 'question_changed' and fresh and fresh.waiting and I.items[it.key] == it then
         it.wparse, it.fingerprint = fresh, M.waiting_fingerprint(fresh) -- show the new question
@@ -1148,7 +1269,7 @@ local function send_reply(it, text, auth, done)
       else
         start_watch(it, rec.id)
         if quiet then
-          notice(it, 'Policy replied to ' .. it.agent_name .. ': ' .. agents.sanitize(text), nil, true)
+          notice(it, 'Judge replied to ' .. it.agent_name .. ': ' .. agents.sanitize(text), nil, true)
         else
           notice(it, 'Sent. Waiting for ' .. it.agent_name .. '…')
         end
@@ -1162,6 +1283,34 @@ local function send_reply(it, text, auth, done)
   end)
 end
 M._send_reply = send_reply -- for specforge.policy only
+
+--- The rules list of an item: its main checkout, or its checkout.
+local function rules_main(it)
+  return it.main or it.project
+end
+
+--- After a developer reply was sent on an item the judge left to them
+--- (judge on): offer once to save it as a rule (contracts/rules.md).
+local function offer_learning(it, text)
+  local d = type(it.decision) == 'table' and it.decision or nil
+  if not d or d.outcome ~= 'asked' or it.learn_offered then
+    return
+  end
+  local ok, policy = pcall(require, 'specforge.policy')
+  if not ok or policy.mode_for(it.project, it.main) == 'off' then
+    return
+  end
+  it.learn_offered = true
+  it.learn = { question = it.wparse and it.wparse.question or '', reply = text, kind = d.kind }
+  vim.ui.select({ 'Not now', 'Save as a rule…' }, { prompt = 'Answer questions like this automatically next time?' },
+    function(choice)
+      local t = it.learn
+      it.learn = nil
+      if choice == 'Save as a rule…' and t then
+        require('specforge.rules').learn(rules_main(it), t)
+      end
+    end)
+end
 
 --- The developer's reply to a waiting item, after one confirmation.
 --- opts.proposal: the id of the show-only decision being accepted.
@@ -1202,7 +1351,13 @@ function M.reply(it, text, opts, on_done)
     if choice ~= 'Send' then
       return done('cancelled') -- nothing sent, nothing recorded
     end
-    send_reply(it, text, { by = 'developer', via = 'inbox', proposal = opts.proposal, action = 'inbox.reply' }, done)
+    send_reply(it, text, { by = 'developer', via = 'inbox', proposal = opts.proposal, action = 'inbox.reply' },
+      function(outcome)
+        done(outcome)
+        if outcome == 'sent' and not opts.proposal then
+          offer_learning(it, text)
+        end
+      end)
   end)
 end
 
@@ -1322,8 +1477,22 @@ function M._render_view()
   local function add(s)
     lines[#lines + 1] = s
   end
+  -- A question line, wrapped at the window width (T070: no 80-character cut).
+  local function add_question(l)
+    local room = math.max(20, width - 3)
+    local cur = ''
+    for word in l:gmatch('%S+') do
+      if cur ~= '' and vim.fn.strchars(cur) + 1 + vim.fn.strchars(word) > room then
+        add('  ' .. cur)
+        cur = word
+      else
+        cur = cur == '' and word or (cur .. ' ' .. word)
+      end
+    end
+    add('  ' .. cur)
+  end
   add(string.format('Inbox — %d waiting', live and #list or 0))
-  add('[j/k] select  [1-9] answer  [t] text/reply  [y] accept  [s] skip  [f] pane  [L] audit  [q] close')
+  add('[j/k] select  [1-9] answer  [t] text/reply  [y] accept  [m] rule  [s] skip  [f] pane  [L] audit  [q] close')
   if not live then
     add(status)
     add('')
@@ -1346,9 +1515,14 @@ function M._render_view()
     local parse = shown_parse(it)
     if it.type == 'waiting' then
       -- Feature 007 (contracts/dashboard.md, Inbox view: a waiting item).
-      add('Waiting for a reply (reported by the agent, adapter: ' .. M.adapter_label(it) .. ')')
-      for _, l in ipairs(vim.split(it.wparse.question, '\n', { plain = true })) do
-        add('  ' .. l)
+      local by = it.wparse.source == 'judge' and (agents.sanitize(it.judge_name or '?') .. ' judge')
+        or (M.adapter_label(it) .. ' adapter')
+      add('Waiting for a reply (reported by the agent, read by: ' .. by .. ')')
+      if it.wparse.question == '' then
+        add('  question not read — press f to see the pane')
+      end
+      for _, l in ipairs(it.wparse.question ~= '' and vim.split(it.wparse.question, '\n', { plain = true }) or {}) do
+        add_question(l)
       end
       local ok, policy = pcall(require, 'specforge.policy')
       if ok then
@@ -1358,7 +1532,10 @@ function M._render_view()
       end
       local keys = { 't reply' }
       if ok and policy.proposal(it) then
-        keys[#keys + 1] = 'y accept proposal'
+        keys[#keys + 1] = 'y accept'
+      end
+      if ok and it.decision ~= nil then
+        keys[#keys + 1] = 'm save as rule'
       end
       keys[#keys + 1] = 's skip'
       keys[#keys + 1] = 'f open pane'
@@ -1373,7 +1550,7 @@ function M._render_view()
     elseif parse.understood then
       local q, cs = M.display(parse)
       for _, l in ipairs(q) do
-        add('  ' .. l)
+        add_question(l)
       end
       if #cs > 0 then
         add('Choices')
@@ -1525,8 +1702,8 @@ function M.answer_text(on_done)
   end)
 end
 
---- y on the selected item: accept the continue policy's show-only
---- proposal, which fills in the fixed reply; then the usual confirmation.
+--- y on the selected item: accept the judge's show-only proposal, which
+--- fills in the rule's current reply; then the usual confirmation.
 function M.accept_selected(on_done)
   local it = M.selected()
   if not it then
@@ -1543,15 +1720,30 @@ function M.accept_selected(on_done)
     if it.type ~= 'waiting' then
       text = 'Nothing to accept: answer with a number or press t.'
     elseif type(it.decision) == 'table' and it.decision.outcome == 'asked' then
-      text = 'Nothing to accept: the policy leaves this one to you ('
+      text = 'Nothing to accept: the judge leaves this one to you ('
         .. require('specforge.audit').reason_text(it.decision.reason_code) .. '). Press t to reply.'
     else
-      text = 'Nothing to accept: the continue policy proposes no reply here. Press t to reply.'
+      text = 'Nothing to accept: the judge proposes no reply here. Press t to reply.'
     end
     notice(it, text)
     return on_done and on_done('no_proposal')
   end
   M.reply(it, d.reply, { proposal = d.id }, on_done)
+end
+
+--- m on the selected waiting item: save a rule for questions like it
+--- (Feature 007 amendment, contracts/rules.md#learning).
+function M.learn_selected(on_done)
+  local it = M.selected()
+  if not it or it.type ~= 'waiting' then
+    if it then
+      notice(it, 'Rules are for agents waiting for a reply; answer this one with a number or t.')
+    end
+    return on_done and on_done(nil)
+  end
+  local d = type(it.decision) == 'table' and it.decision or {}
+  require('specforge.rules').learn(rules_main(it), { question = it.wparse and it.wparse.question or '',
+    kind = d.kind }, on_done)
 end
 
 --- s: skip or unskip the selected item. Sends and records nothing.
@@ -1612,7 +1804,8 @@ function M.open_view(pane_id, anchor_win)
     map(tostring(n), function() M.answer_choice(n) end, 'Answer with choice ' .. n)
   end
   map('t', function() M.answer_text() end, 'Answer with free text, or reply to a waiting agent')
-  map('y', function() M.accept_selected() end, "Accept the continue policy's proposal")
+  map('y', function() M.accept_selected() end, "Accept the judge's proposal")
+  map('m', function() M.learn_selected() end, 'Save a reply rule for questions like this')
   map('s', M.skip_selected, 'Skip or unskip the item')
   map('f', function() M.focus_selected() end, "Open the item's pane in Herdr")
   map('L', function()
@@ -1651,6 +1844,10 @@ function M.close_views()
   stop_tick()
   M.close_view()
   audit.close_view()
+  local rules = package.loaded['specforge.rules']
+  if rules then
+    rules.close_view()
+  end
 end
 
 --- Herdr's connection changed hands (dashboard <-> watcher, R5): requests
@@ -1689,6 +1886,10 @@ function M.stop()
   end
   M.close_view()
   audit.close_view()
+  local rules = package.loaded['specforge.rules']
+  if rules then
+    rules.close_view()
+  end
 end
 
 return M

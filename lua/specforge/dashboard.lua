@@ -11,8 +11,9 @@
 -- agents are blocked, and the keys i (inbox view) and L (audit trail). Both
 -- views open in a split below the dashboard and close with it.
 -- Feature 007 lists waiting agents (?) in the same section, with the
--- continue policy's marks and its "Policy replied" lines, and hands the
--- Herdr connection to specforge.watch while the dashboard is closed.
+-- judge's marks and its "Judge replied" lines, and hands the Herdr
+-- connection to specforge.watch while the dashboard is closed; R opens the
+-- reply rules view (specforge.rules).
 local observer = require('specforge.observer')
 local registry = require('specforge.registry')
 local reader = require('specforge.reader')
@@ -27,7 +28,7 @@ local M = {}
 -- Two lines, so a normal window shows every key (dogfooding 006 F1).
 local HINTS = {
   '[j/k] move  [Enter] expand/open  [n] new feature  [w] workspace  [A] agent  [X] close ws  [f] focus agent',
-  '[i] inbox  [L] audit  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [q] close',
+  '[i] inbox  [L] audit  [R] rules  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [q] close',
 }
 local MAX_MESSAGES = 40
 
@@ -365,7 +366,8 @@ local function build()
       end
       local secs = math.floor((vim.uv.now() - r.time) / 1000)
       local age = secs < 60 and (secs .. 's') or (math.floor(secs / 60) .. 'm')
-      add(fit(string.format('  Policy replied to %s (%s) %s ago', r.agent or 'agent', agents.sanitize(r.feature), age)))
+      add(fit(string.format('  Judge replied to %s (%s) with %s %s ago', r.agent or 'agent', agents.sanitize(r.feature),
+        agents.sanitize(r.rule or '?'), age)))
     end
     add('')
   end
@@ -1690,6 +1692,7 @@ local function create_buffer()
   map('v', function() require('specforge.vocabulary').open() end, 'Open vocabulary list')
   map('i', function() M.open_inbox() end, 'Open the inbox')
   map('L', function() M.open_audit() end, 'Open the audit trail')
+  map('R', function() require('specforge.rules').open_view(dashboard_win()) end, 'Open the reply rules')
   map('q', M.close, 'Close dashboard')
   vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = buf,

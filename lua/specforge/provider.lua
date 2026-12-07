@@ -43,14 +43,17 @@ M.SCHEMAS = {
     required = { 'meaning', 'equivalent', 'undetermined' },
     additionalProperties = false,
   },
-  -- Feature 007: the AI labeller's answer (contracts/labeller.md).
-  label = {
+  -- Feature 007 (amended): the AI judge's answer (contracts/judge.md).
+  judge = {
     type = 'object',
     properties = {
-      label = { type = 'string', enum = { 'continuation', 'real_decision' } },
+      waiting = { type = 'boolean' },
+      question = { type = { 'string', 'null' }, maxLength = 500 },
+      rule = { type = { 'string', 'null' } },
       reason = { type = 'string', maxLength = 200 },
+      kind = { type = { 'string', 'null' }, maxLength = 200 },
     },
-    required = { 'label', 'reason' },
+    required = { 'waiting', 'question', 'rule', 'reason', 'kind' },
     additionalProperties = false,
   },
 }
@@ -242,22 +245,33 @@ function M.validate(kind, obj)
       return nil, "invalid result: field 'equivalent' is empty"
     end
     return { meaning = meaning, equivalent = equivalent, undetermined = false }
-  elseif kind == 'label' then
-    -- Exactly label and reason (Feature 007); anything else is invalid.
+  elseif kind == 'judge' then
+    -- Exactly the schema's fields (Feature 007 amendment); anything else
+    -- is invalid. Characters are counted in pure Lua: this runs in a fast
+    -- event context.
+    local allowed = { waiting = true, question = true, rule = true, reason = true, kind = true }
     for k in pairs(obj) do
-      if k ~= 'label' and k ~= 'reason' then
+      if not allowed[k] then
         return nil, "invalid result: unexpected field '" .. tostring(k) .. "'"
       end
     end
-    if obj.label ~= 'continuation' and obj.label ~= 'real_decision' then
-      return nil, "invalid result: field 'label' must be continuation or real_decision"
+    local function nchars(x)
+      return select(2, x:gsub('[^\128-\191]', ''))
     end
-    -- Characters counted in pure Lua: this runs in a fast event context.
-    if type(obj.reason) ~= 'string' or vim.trim(obj.reason) == ''
-        or select(2, obj.reason:gsub('[^\128-\191]', '')) > 200 then
+    if type(obj.waiting) ~= 'boolean' then
+      return nil, "invalid result: field 'waiting' must be true or false"
+    end
+    for _, f in ipairs({ { 'question', 500 }, { 'rule', 64 }, { 'kind', 200 } }) do
+      local v = obj[f[1]]
+      if v ~= nil and (type(v) ~= 'string' or nchars(v) > f[2]) then
+        return nil, "invalid result: field '" .. f[1] .. "' must be null or a string of at most " .. f[2]
+          .. ' characters'
+      end
+    end
+    if type(obj.reason) ~= 'string' or vim.trim(obj.reason) == '' or nchars(obj.reason) > 200 then
       return nil, "invalid result: field 'reason' must be a non-empty string of at most 200 characters"
     end
-    return { label = obj.label, reason = obj.reason }
+    return { waiting = obj.waiting, question = obj.question, rule = obj.rule, reason = obj.reason, kind = obj.kind }
   end
   return nil, 'unknown request kind ' .. tostring(kind)
 end
@@ -349,23 +363,42 @@ end
 
 M.marker, M.block, M.data_rule = marker, block, data_rule
 
---- Label prompt (Feature 007, research R7): the task definition and the
---- data rule, then the agent's question and the next task, each in an
---- untrusted-data block. Nothing else: no file, setting or context line.
-function M.label_prompt(question, next_task)
-  local task = next_task or '(none)'
-  local tag = marker(question, next_task or '')
+--- Judge prompt (Feature 007 amendment, contracts/judge.md#ai): the task
+--- and the data rule, then three untrusted-data blocks: the screen (the
+--- last lines, already cleaned and masked), the enabled rules' kinds (never
+--- their replies) and the facts. Nothing else.
+function M.judge_prompt(input)
+  local screen = table.concat(input.screen or {}, '\n')
+  local rules = {}
+  for _, r in ipairs(input.rules or {}) do
+    rules[#rules + 1] = r.id .. ': ' .. r.kind
+  end
+  local rules_text = #rules > 0 and table.concat(rules, '\n') or '(none)'
+  local f = input.facts or {}
+  local facts = table.concat({
+    'feature: ' .. (f.feature or 'unknown'),
+    'phase: ' .. (f.phase or 'unknown'),
+    'next task: ' .. (f.next_task or 'none'),
+  }, '\n')
+  local tag = marker(screen, rules_text, facts)
   return table.concat({
-    'A coding agent finished a step and asked its developer the question below. Label the question.',
-    'Answer "continuation" only when the question just asks whether to go on with the planned work (for example the '
-      .. 'next task in the task list). Answer "real_decision" for an unclear requirement, a choice between '
-      .. 'approaches, anything destructive, or anything outside the plan. When unsure, answer "real_decision".',
-    'Give a short reason of at most 200 characters.',
+    'A coding agent finished a turn. Below is the end of its terminal screen. Decide whether the agent is asking its '
+      .. 'developer something and waiting for an answer.',
+    'If it is, set "waiting" to true and quote the question exactly as it appears on the screen in "question". '
+      .. 'If it is not, set "waiting" to false and "question" to null.',
+    'Then pick a rule from the rules list: name its id in "rule" only when the rule\'s kind clearly fits this '
+      .. 'question. Never pick a rule for a destructive or out-of-plan step (push, delete, deploy, reset, force, '
+      .. 'migrate, production, credentials) unless the rule\'s kind explicitly names that step; otherwise set "rule" '
+      .. 'to null.',
+    'When no rule fits, suggest in "kind" a one-line description of this sort of question (at most 200 characters), '
+      .. 'otherwise null. Give a short reason of at most 200 characters in "reason".',
     data_rule(tag),
     '',
-    block(tag, 'QUESTION (reported by an agent)', question),
+    block(tag, 'screen', screen),
     '',
-    block(tag, 'NEXT TASK (from tasks.md)', task),
+    block(tag, 'rules', rules_text),
+    '',
+    block(tag, 'facts', facts),
   }, '\n')
 end
 

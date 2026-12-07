@@ -531,6 +531,12 @@ local wp = require('specforge.adapters.generic').read_waiting(vim.split(text7, '
 if not wp.waiting or not wp.question:find('Should I start with the tests?', 1, true) then
   die('the generic adapter does not read the question as waiting: ' .. vim.inspect(wp))
 end
+-- Feature 007 amendment (R14): the check before sending finds the question
+-- in the real pane.read text.
+if not require('specforge.inbox').on_screen('I finished the implementation. Should I start with the tests?',
+    vim.split(text7, '\n', { plain = true })) then
+  die('inbox.on_screen does not find the question in pane.read: ' .. vim.inspect(text7))
+end
 local prompt7 = raw_sync('agent.prompt', { target = p7, text = 'hello' })
 if error_code(prompt7) ~= 'agent_not_ready' then
   die('agent.prompt on a waiting agent: expected agent_not_ready, got ' .. vim.inspect(prompt7))
