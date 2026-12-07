@@ -572,6 +572,64 @@ local function fake_herdr(opts)
     return n
   end
 
+  ---------------------------------------------------------------------------
+  -- Feature 007: finished turns and completion_seq (research R2, R12)
+  ---------------------------------------------------------------------------
+
+  local function agent_of(id)
+    for _, a in ipairs(snap().agents) do
+      if a.pane_id == id then
+        return a
+      end
+    end
+  end
+  fs.agent_of = agent_of
+
+  local function set_state(id, status)
+    local p, a = find_pane(id), agent_of(id)
+    a.state_change_seq = (a.state_change_seq or 0) + 1
+    p.agent_status, a.agent_status = status, status
+    return p, a
+  end
+
+  --- The agent finishes a turn: state 'idle' or 'done', completion_seq =
+  --- the new state_change_seq (or opts.completion_seq; false leaves the
+  --- field out), and `screen` painted now or opts.paint_after_ms later.
+  function fs.finish(pane_id, state, screen, o)
+    o = o or {}
+    local _, a = set_state(pane_id, state)
+    if o.completion_seq == false then
+      a.completion_seq = nil
+    elseif o.completion_seq ~= nil then
+      a.completion_seq = o.completion_seq
+    else
+      a.completion_seq = a.state_change_seq
+    end
+    if screen then
+      if o.paint_after_ms then
+        vim.defer_fn(function()
+          fs.set_screen(pane_id, 'visible', screen)
+        end, o.paint_after_ms)
+      else
+        fs.set_screen(pane_id, 'visible', screen)
+      end
+    end
+    fs.emit('pane.agent_status_changed', { pane_id = pane_id })
+  end
+
+  --- The agent starts working: completion_seq becomes null.
+  function fs.work(pane_id)
+    local _, a = set_state(pane_id, 'working')
+    a.completion_seq = vim.NIL
+    fs.emit('pane.agent_status_changed', { pane_id = pane_id })
+  end
+
+  --- idle <-> done, keeping completion_seq.
+  function fs.flip(pane_id, state)
+    set_state(pane_id, state)
+    fs.emit('pane.agent_status_changed', { pane_id = pane_id })
+  end
+
   return fs
 end
 

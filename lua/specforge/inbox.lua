@@ -9,6 +9,13 @@
 -- answered automatically. Agent text is untrusted: sanitized for display,
 -- and only the question and choices are ever stored (by specforge.audit).
 -- The only vendor name here is the default adapter mapping below.
+-- Feature 007 adds waiting items: an agent Herdr reports as idle or done
+-- whose screen asks something (research R2, R3). The developer replies with
+-- one line (t), or accepts the continue policy's proposal (y); the
+-- specforge.policy module may also send the project's fixed reply through
+-- the same path (send_reply: fresh checks, `authorized` record first, then
+-- the send and the delivery watch). Items and watches outlive the views, so
+-- specforge.watch can feed update() while the dashboard is closed (R5).
 local uv = vim.uv
 local herdr = require('specforge.herdr')
 local agents = require('specforge.agents')
@@ -23,6 +30,7 @@ M.MAX_STEP_TEXT = 2000
 M.TICK_MS = 1000
 M.PROMPT_MAX = 70
 M.CONTEXT_WIDTH = 200
+M.REREAD_MS = 1000 -- Feature 007: the second read of a finished turn (R3)
 local SAFE_KEYS = {
   Enter = true, Esc = true, Tab = true, Up = true, Down = true, Left = true, Right = true, Space = true,
   Backspace = true,
@@ -30,10 +38,12 @@ local SAFE_KEYS = {
 local UNREAD = '(question could not be read — press f to answer in the pane)'
 
 local I = {
-  items = {}, -- episode key -> item
+  items = {}, -- episode key -> item (blocked or waiting)
+  hidden = {}, -- Feature 007: waiting episode key -> record not (yet) seen asking
+  last_state = {}, -- Feature 007: pane_id -> {state, marker} of the last update (R2)
   watches = {}, -- pane_id -> delivery watch (R8)
   listeners = {}, -- name -> fn, called after every change
-  active = false, -- the dashboard is open and feeds update()
+  active = false, -- the dashboard is open and feeds update() (not the watcher)
   gen = 0, -- bumped by stop(); late callbacks compare it
   timer = nil, -- the 1-second re-read timer
   sending = false, -- an answer is being checked or sent
@@ -139,7 +149,7 @@ end
 function M.display(parse)
   local q = {}
   for _, l in ipairs(vim.split(parse.question or '', '\n', { plain = true })) do
-    local s = agents.sanitize(l)
+    local s = agents.sanitize(l, M.MAX_QUESTION_CHARS)
     if s ~= '' then
       q[#q + 1] = s
     end
@@ -193,6 +203,80 @@ function M.fingerprint(parse)
     parts[#parts + 1] = c.label
   end
   local s = table.concat(parts, '\n'):gsub('%s+', ' ')
+  return vim.fn.sha256(vim.trim(s))
+end
+
+---------------------------------------------------------------------------
+-- Waiting agents (Feature 007, specs/007-waiting-agents/contracts/adapter.md)
+---------------------------------------------------------------------------
+
+M.MAX_QUESTION_LINES = 6
+M.MAX_QUESTION_CHARS = 500
+
+local function not_waiting()
+  return { waiting = false, question = '' }
+end
+
+--- Call the adapter's read_waiting (or the generic one) safely. A failure
+--- or a result of the wrong shape is "not waiting": a broken adapter never
+--- interrupts the developer. The question is sanitized per line, at most 6
+--- lines and 500 characters.
+function M.safe_read_waiting(adapter, lines)
+  local fn = type(adapter) == 'table' and adapter.read_waiting
+  if type(fn) ~= 'function' then
+    fn = require('specforge.adapters.generic').read_waiting
+  end
+  -- Escape sequences out first (Herdr strips ANSI colours, not every
+  -- escape an agent may print), so a question cannot hide behind one.
+  local clean = {}
+  for i, l in ipairs(lines) do
+    clean[i] = audit.clean(l)
+  end
+  local ok, p = pcall(fn, clean)
+  if not ok or type(p) ~= 'table' or type(p.waiting) ~= 'boolean' or not p.waiting then
+    return not_waiting()
+  end
+  if type(p.question) ~= 'string' then
+    return not_waiting()
+  end
+  local q = {}
+  for _, l in ipairs(vim.split(p.question, '\n', { plain = true })) do
+    local s = agents.sanitize(l, M.MAX_QUESTION_CHARS)
+    if s ~= '' then
+      q[#q + 1] = s
+    end
+  end
+  q = vim.list_slice(q, math.max(1, #q - M.MAX_QUESTION_LINES + 1))
+  local question = table.concat(q, '\n')
+  if question == '' then
+    return not_waiting()
+  end
+  if vim.fn.strchars(question) > M.MAX_QUESTION_CHARS then
+    question = vim.fn.strcharpart(question, 0, M.MAX_QUESTION_CHARS - 1) .. '…'
+  end
+  return { waiting = true, question = question }
+end
+
+--- The delivery steps of a reply: steps, or nil and 'adapter_error' or
+--- 'unsafe_input' (the 006 step rules apply unchanged).
+function M.reply_steps(adapter, wparse, text)
+  local fn = type(adapter) == 'table' and adapter.deliver_reply
+  if type(fn) ~= 'function' then
+    fn = require('specforge.adapters.generic').deliver_reply
+  end
+  local ok, steps = pcall(fn, wparse, text)
+  if not ok or steps == nil then
+    return nil, 'adapter_error'
+  end
+  if not M.check_steps(steps) then
+    return nil, 'unsafe_input'
+  end
+  return steps
+end
+
+--- SHA-256 of the waiting question, whitespace collapsed.
+function M.waiting_fingerprint(wparse)
+  local s = (wparse and wparse.question or ''):gsub('%s+', ' ')
   return vim.fn.sha256(vim.trim(s))
 end
 
@@ -279,7 +363,9 @@ local function tick()
     return stop_tick()
   end
   for _, it in pairs(I.items) do
-    read_item(it)
+    if it.type ~= 'waiting' then -- a waiting item is read when its turn ends (R3)
+      read_item(it)
+    end
   end
   changed() -- the waiting times move on
 end
@@ -302,7 +388,9 @@ end
 local finish_watch -- forward
 
 --- R8: an episode that changed, or a pane no longer blocked, confirms.
-local function check_watches(views)
+--- Feature 007: a waiting pane that works, blocks, ends or finishes a new
+--- turn (another completion marker) confirms a reply.
+local function check_watches(views, waiting_keys)
   local blocked = {}
   for _, v in ipairs(views) do
     if v.state == 'blocked' then
@@ -310,23 +398,202 @@ local function check_watches(views)
     end
   end
   for pane_id, w in pairs(I.watches) do
-    if blocked[pane_id] ~= w.key then
+    local now = w.waiting and waiting_keys[pane_id] or blocked[pane_id]
+    if now ~= w.key then
       finish_watch(w, 'confirmed')
     end
   end
 end
 
+--- The key of a waiting episode (data model): blocked items keep 006's.
+local function waiting_key(v, marker)
+  return table.concat({ v.pane_id, v.terminal_id or '', v.kind or '', v.session or 'none', 'c' .. tostring(marker) },
+    '|')
+end
+M._waiting_key = waiting_key
+
+--- The completion marker of an idle or done view (R2): Herdr's
+--- completion_seq, or else the seq of the update in which the pane was
+--- first seen idle or done after any other state.
+local function marker_for(v)
+  if v.completion then
+    return v.completion
+  end
+  local last = I.last_state[v.pane_id]
+  if last and (last.state == 'idle' or last.state == 'done') and last.marker then
+    return last.marker
+  end
+  return v.seq or 0
+end
+
+--- The placement fields of an item (004 placement, 005 checkout).
+local function place_item(it, v, pl)
+  it.project, it.feature = pl.project, pl.feature or 'feature unknown'
+  it.feature_id, it.workspace, it.main = pl.feature, pl.project, pl.main
+  it.agent_name = v.name
+end
+
+--- The judge module when the item's project has the judge on (Feature 007
+--- amendment), or nil.
+local function judge_on(rec)
+  local ok, policy = pcall(require, 'specforge.policy')
+  if ok and policy.mode_for(rec.project, rec.main) ~= 'off' then
+    return policy
+  end
+end
+
+local function list_rec(rec)
+  if I.items[rec.key] ~= rec then
+    I.hidden[rec.key] = nil
+    I.items[rec.key] = rec
+    ensure_tick()
+  end
+  changed()
+end
+
+local function hide_rec(rec)
+  if I.items[rec.key] == rec then
+    I.items[rec.key] = nil
+    I.hidden[rec.key] = rec -- kept, so the same turn is not read again
+  end
+  changed()
+end
+
+local function set_wparse(rec, wp)
+  rec.wparse, rec.fingerprint = wp, M.waiting_fingerprint(wp)
+end
+
+--- R13: judge one finished turn, once. The item is listed at once when the
+--- adapter read a question; otherwise the judge's answer decides.
+local function judge_rec(policy, rec, lines, wp)
+  if rec.judged then
+    return
+  end
+  rec.judged, rec.screen_hint = true, wp
+  local gen = I.gen
+  if wp.waiting then
+    set_wparse(rec, wp)
+    rec.decision = 'pending'
+    list_rec(rec)
+  end
+  policy.judge_turn(rec, lines, wp, function(result)
+    if I.gen ~= gen or (I.items[rec.key] ~= rec and I.hidden[rec.key] ~= rec) then
+      audit.debug('judgement dropped: item gone or watcher restarted, ' .. tostring(rec.key))
+      return
+    end
+    if result == nil then -- no judge after all: the adapter's reading stands
+      rec.decision = nil
+      return changed()
+    end
+    rec.judge_name = result.judge or rec.judge_name
+    if result.status == 'restored' then
+      -- Decided before a restart: listed with what was decided (D2).
+      local q = result.record and result.record.question
+      if not wp.waiting and type(q) == 'string' and M.on_screen(q, lines) then
+        set_wparse(rec, { waiting = true, question = q, source = 'judge' })
+      end
+      if rec.wparse and rec.wparse.waiting then
+        list_rec(rec)
+        return policy.restore(rec, result.record)
+      end
+      rec.decision = nil
+      audit.debug('restore found no decision to show, ' .. tostring(rec.key))
+      return hide_rec(rec)
+    end
+    if result.status == 'ok' and not result.waiting then
+      rec.decision = nil -- not asking: no item, no record
+      return hide_rec(rec)
+    end
+    if result.status == 'ok' then
+      if M.judge_question_ok(result.question) and M.on_screen(result.question, lines) then
+        set_wparse(rec, { waiting = true, question = result.question, source = 'judge' })
+      else
+        set_wparse(rec, { waiting = true, question = '', source = 'judge' })
+        result.question_found = false
+      end
+      list_rec(rec)
+    elseif not wp.waiting then
+      return -- invalid, error or time-out, and the adapter read nothing
+    end
+    policy.decide_item(rec, result)
+  end)
+end
+
+--- Read a finished turn's screen (R3): at most two reads, 1 s apart. A
+--- record that asks becomes a visible item. With the judge on (R13), the
+--- judge reads the turn once: the first screen when the adapter read a
+--- question there, otherwise the second.
+local function read_waiting_rec(rec)
+  rec.reads = (rec.reads or 0) + 1
+  rec.reading = true
+  local gen = I.gen
+  herdr.read_pane(rec.pane_id, 'visible', nil, function(err, text)
+    rec.reading = false
+    if I.gen ~= gen or I.hidden[rec.key] ~= rec then
+      return
+    end
+    local lines = not err and split_screen(text) or nil
+    local wp = lines and M.safe_read_waiting(rec.adapter, lines) or nil
+    local policy = lines and judge_on(rec)
+    if policy then
+      wp.source = 'adapter'
+      if wp.waiting or rec.reads >= 2 then
+        return judge_rec(policy, rec, lines, wp)
+      end
+    elseif wp and wp.waiting then
+      wp.source = 'adapter'
+      set_wparse(rec, wp)
+      return list_rec(rec)
+    end
+    if rec.reads < 2 then
+      vim.defer_fn(function()
+        if I.gen == gen and I.hidden[rec.key] == rec then
+          read_waiting_rec(rec)
+        end
+      end, M.REREAD_MS)
+    end
+  end)
+end
+
 --- Feed the agent views of a confirmed snapshot. placement: pane_id ->
---- {project = checkout path or nil, feature = id or nil}.
-function M.update(views, placement)
-  I.active = true
+--- {project = checkout path or nil, feature = id or nil, main = the main
+--- checkout or nil}. opts.background: fed by specforge.watch while the
+--- dashboard is closed (no 1-second re-reads then).
+function M.update(views, placement, opts)
+  I.active = not (opts and opts.background)
   placement = placement or {}
   local now = uv.now()
-  local present, by_pane = {}, {}
+  local present, by_pane, waiting_keys, last = {}, {}, {}, {}
   for _, it in pairs(I.items) do
     by_pane[it.pane_id] = it
   end
   for _, v in ipairs(views) do
+    if v.state == 'idle' or v.state == 'done' then
+      -- Feature 007: a finished turn (data model, Waiting episode).
+      local marker = marker_for(v)
+      local key = waiting_key(v, marker)
+      present[key], waiting_keys[v.pane_id] = true, key
+      last[v.pane_id] = { state = v.state, marker = marker }
+      local pl = placement[v.pane_id] or {}
+      local rec = I.items[key] or I.hidden[key]
+      if not rec then
+        local a, why = M.adapter_for(v.kind)
+        local prev = by_pane[v.pane_id]
+        rec = {
+          key = key, type = 'waiting', pane_id = v.pane_id, terminal_id = v.terminal_id, kind = v.kind,
+          session = v.session, completion = marker, from_herdr = v.completion ~= nil, seq = v.seq or 0,
+          first_seen = now, skipped = false, adapter = a, adapter_reason = why, reads = 0,
+          notice = prev and prev.notice or nil,
+        }
+        I.hidden[key] = rec
+        place_item(rec, v, pl)
+        read_waiting_rec(rec)
+      end
+      place_item(rec, v, pl)
+      rec.state, rec.seq = v.state, v.seq or 0
+    elseif v.state ~= 'ended' then
+      last[v.pane_id] = { state = v.state }
+    end
     if v.state == 'blocked' then
       local key = episode_key(v)
       present[key] = true
@@ -352,8 +619,24 @@ function M.update(views, placement)
       I.items[key] = nil
     end
   end
-  check_watches(views)
+  for key in pairs(I.hidden) do
+    if not present[key] then
+      I.hidden[key] = nil
+    end
+  end
+  I.last_state = last
+  check_watches(views, waiting_keys)
   ensure_tick()
+  changed()
+end
+
+--- Whether an item is still listed (late callbacks of the policy).
+function M.alive(it)
+  return it ~= nil and I.items[it.key] == it
+end
+
+--- Redraw the views after a change made outside this module (the policy).
+function M.changed()
   changed()
 end
 
@@ -404,6 +687,13 @@ end
 
 --- The question as shown on one line, or why there is none.
 function M.question_start(it)
+  if it.type == 'waiting' then
+    local q = it.wparse and it.wparse.question or ''
+    if q == '' then
+      return '(question not read)'
+    end
+    return vim.split(q, '\n', { plain = true })[1] or ''
+  end
   if not it.parse then
     return '(reading…)'
   end
@@ -432,21 +722,39 @@ function M.who(it)
   return it.agent_name or 'agent'
 end
 
+--- The marker of an item: ~ skipped, ? waiting for a reply, ! blocked.
+function M.mark(it)
+  return it.skipped and '~' or (it.type == 'waiting' and '?' or '!')
+end
+
+--- The judge's suffix for a waiting item (" → would reply S1", …), or ''.
+local function policy_suffix(it)
+  if it.type ~= 'waiting' or it.decision == nil then
+    return ''
+  end
+  local ok, policy = pcall(require, 'specforge.policy')
+  return ok and policy.suffix(it) or ''
+end
+
 --- The dashboard's line for an item (contracts/dashboard.md).
 function M.line_for(it)
-  return string.format('%s %s · %s · %s · %s', it.skipped and '~' or '!', it.agent_name or 'agent',
-    agents.sanitize(it.feature), M.age(it), M.question_start(it))
+  return string.format('%s %s · %s · %s · %s%s', M.mark(it), it.agent_name or 'agent',
+    agents.sanitize(it.feature), M.age(it), M.question_start(it), policy_suffix(it))
 end
 
 ---------------------------------------------------------------------------
 -- Notices
 ---------------------------------------------------------------------------
 
-local function notice(it, text, level)
+--- Show a notice on the item and through vim.notify; quiet: only on the
+--- item (the policy notifies by its own setting, Feature 007).
+local function notice(it, text, level, quiet)
   if it then
     it.notice = text
   end
-  vim.notify('SpecForge: ' .. text, level or vim.log.levels.INFO)
+  if not quiet then
+    vim.notify('SpecForge: ' .. text, level or vim.log.levels.INFO)
+  end
   changed()
 end
 
@@ -465,8 +773,8 @@ finish_watch = function(w, typ)
   end
   local ok, err = audit.append(w.project, { id = w.entry_id, type = typ })
   if typ == 'not_confirmed' then
-    notice(M.item_for(w.pane_id), w.agent_name .. ' may not have taken the answer — press f to open its pane.',
-      vim.log.levels.WARN)
+    notice(M.item_for(w.pane_id), w.agent_name .. ' may not have taken the ' .. (w.waiting and 'reply' or 'answer')
+      .. ' — press f to open its pane.', vim.log.levels.WARN)
   end
   if not ok then
     notice(nil, 'Could not write the audit trail (' .. tostring(err) .. ').', vim.log.levels.ERROR)
@@ -476,7 +784,7 @@ end
 
 local function start_watch(it, entry_id)
   local w = { entry_id = entry_id, key = it.key, project = it.project, pane_id = it.pane_id,
-    agent_name = it.agent_name }
+    agent_name = it.agent_name, waiting = it.type == 'waiting' }
   w.timer = uv.new_timer()
   local gen = I.gen
   w.timer:start(M.config().confirm_ms, 0, function()
@@ -501,6 +809,12 @@ end
 local REFUSAL_TEXT = {
   not_blocked = function(it)
     return 'Not sent: ' .. it.agent_name .. ' is no longer waiting.'
+  end,
+  not_waiting = function(it) -- Feature 007
+    return 'Not sent: ' .. it.agent_name .. ' is no longer waiting.'
+  end,
+  worked_since = function(it) -- Feature 007
+    return 'Not sent: ' .. it.agent_name .. ' worked since you opened this.'
   end,
   ended = function(it)
     return 'Not sent: ' .. it.agent_name .. ' has ended.'
@@ -597,15 +911,47 @@ local function base_record(it, parse, ans, id)
   }
 end
 
-local function refuse(it, rec, reason, done)
+local function refuse(it, rec, reason, done, quiet)
   rec.type, rec.reason = 'refused', reason
   local ok, err = audit.append(it.project, rec)
-  notice(it, REFUSAL_TEXT[reason](it), vim.log.levels.WARN)
+  notice(it, REFUSAL_TEXT[reason](it), vim.log.levels.WARN, quiet)
   if not ok then
     notice(nil, 'Could not write the audit trail (' .. tostring(err) .. ').', vim.log.levels.ERROR)
   end
   herdr.resync()
   done('refused:' .. reason)
+end
+
+--- Send validated steps to one pane in order, stopping at the first error.
+--- finish(err | nil, steps_sent). Never retried.
+local function run_steps(pane_id, steps, token, finish)
+  local sent = 0
+  local function step(i)
+    if i > #steps then
+      return finish(nil, sent)
+    end
+    local s = steps[i]
+    local params = { pane_id = pane_id, text = s.text }
+    if s.keys and #s.keys > 0 then
+      params.keys = s.keys
+    end
+    local called, cerr = pcall(herdr.act, 'pane.send_input', params, token, function(err)
+      if err then
+        if err.code == 'invalid' then
+          -- A reply of the wrong shape: the input may have arrived
+          -- (Review 1 N6).
+          err = { code = 'unknown_reply', message = err.message }
+        end
+        return finish(err, sent)
+      end
+      sent = sent + 1
+      step(i + 1)
+    end)
+    if not called then
+      finish({ code = 'invalid', message = tostring(cerr) }, sent)
+    end
+  end
+  step(1)
 end
 
 --- Answer an item: ans = {kind = 'choice', id} or {kind = 'text', text}.
@@ -718,8 +1064,7 @@ function M.answer(it, ans, on_done)
         return release('not_written')
       end
       local token = herdr.begin_action('inbox.answer')
-      local sent = 0
-      local function finish(err)
+      local function finish(err, sent)
         herdr.end_action(token)
         local out
         if err then
@@ -741,33 +1086,296 @@ function M.answer(it, ans, on_done)
         herdr.resync()
         release(err and 'send_failed' or 'sent')
       end
-      local function step(i)
-        if i > #steps then
-          return finish(nil)
-        end
-        local s = steps[i]
-        local params = { pane_id = it.pane_id, text = s.text }
-        if s.keys and #s.keys > 0 then
-          params.keys = s.keys
-        end
-        local called, cerr = pcall(herdr.act, 'pane.send_input', params, token, function(err)
-          if err then
-            if err.code == 'invalid' then
-              -- A reply of the wrong shape: the input may have arrived
-              -- (Review 1 N6).
-              err = { code = 'unknown_reply', message = err.message }
-            end
-            return finish(err)
-          end
-          sent = sent + 1
-          step(i + 1)
-        end)
-        if not called then
-          finish({ code = 'invalid', message = tostring(cerr) })
+      run_steps(it.pane_id, steps, token, finish)
+    end)
+  end)
+end
+
+---------------------------------------------------------------------------
+-- Replying to a waiting agent (Feature 007, T018–T020)
+---------------------------------------------------------------------------
+
+--- Feature 007 amendment (research R14): whether `question` is on the
+--- screen `lines`. Both are cleaned of escapes and box drawing characters,
+--- then every whitespace is removed, so soft wraps that split words,
+--- indentation and re-wrapping after a resize do not matter. Secrets are
+--- masked on both sides first, since the judge only sees a masked screen.
+--- A question cut to 500 characters ("…") is compared without its cut mark.
+local BOX = { '│', '┃', '╭', '╮', '╰', '╯', '─', '━' }
+
+local function squash(s)
+  s = audit.mask(audit.clean(s))
+  for _, ch in ipairs(BOX) do
+    s = s:gsub(ch, '')
+  end
+  return (s:gsub('%s', ''))
+end
+
+--- Review 1 L2: the judge's question must have some substance, so that a
+--- single letter that happens to be on the screen does not count as found.
+M.MIN_JUDGE_QUESTION = 3
+
+function M.judge_question_ok(question)
+  return type(question) == 'string' and vim.fn.strchars((squash(question):gsub('…$', ''))) >= M.MIN_JUDGE_QUESTION
+end
+
+function M.on_screen(question, lines)
+  if type(question) ~= 'string' or type(lines) ~= 'table' then
+    return false
+  end
+  local parts = {}
+  for i, l in ipairs(lines) do
+    parts[i] = agents.sanitize(squash(l), math.huge)
+  end
+  local q = squash(question):gsub('…$', '')
+  q = agents.sanitize(q, math.huge):gsub('%s', '')
+  return q ~= '' and table.concat(parts):find(q, 1, true) ~= nil
+end
+
+--- Fresh checks just before a reply (R2, amended by R14): the same agent,
+--- still idle or done, the same finished turn, and the question the
+--- developer saw (`seen`) still on the screen. Text added below it (a
+--- recap) does not refuse. cb(reason | nil, wparse).
+local function waiting_checks(it, seen, cb)
+  herdr.fresh_snapshot(function(snap)
+    if not snap then
+      return cb('herdr_unavailable')
+    end
+    local p, a
+    for _, x in ipairs(snap.panes or {}) do
+      if x.pane_id == it.pane_id then
+        p = x
+      end
+    end
+    for _, x in ipairs(snap.agents or {}) do
+      if type(x) == 'table' and x.pane_id == it.pane_id then
+        a = x
+      end
+    end
+    if not p or (not a and not (type(p.agent) == 'string' and p.agent ~= '')) then
+      return cb('ended')
+    end
+    local tid = type(p.terminal_id) == 'string' and p.terminal_id or nil
+    local session = type(p.agent_session) == 'table' and type(p.agent_session.value) == 'string'
+      and p.agent_session.value or nil
+    if tid ~= it.terminal_id or agents.sanitize(p.agent) ~= it.kind or session ~= it.session then
+      return cb('replaced')
+    end
+    if p.agent_status ~= 'idle' and p.agent_status ~= 'done' then
+      return cb('not_waiting')
+    end
+    local completion = a and type(a.completion_seq) == 'number' and a.completion_seq or nil
+    if completion then
+      if completion ~= it.completion then
+        return cb('worked_since')
+      end
+    else
+      -- Without completion_seq a state change since the item was listed
+      -- may be new work: refuse rather than guess (R2).
+      local seq = a and type(a.state_change_seq) == 'number' and a.state_change_seq or 0
+      if it.from_herdr or seq ~= it.seq then
+        return cb('worked_since')
+      end
+    end
+    herdr.read_pane(it.pane_id, 'visible', nil, function(err, text)
+      if err then
+        return cb('herdr_unavailable')
+      end
+      local lines = split_screen(text)
+      if not M.on_screen(seen and seen.question, lines) then
+        local wp = M.safe_read_waiting(it.adapter, lines)
+        return cb('question_changed', wp)
+      end
+      cb(nil, seen)
+    end)
+  end)
+end
+
+--- The fields every audit record of a waiting item carries (data model,
+--- Audit records): the 006 base fields, item = 'waiting' and the marker.
+function M.waiting_base(it, wparse)
+  local question, choices, shortened = audit.fit((wparse or it.wparse or {}).question or '', {})
+  return {
+    project = it.project or vim.NIL, feature = it.feature, item = 'waiting',
+    agent = { name = it.agent_name, kind = it.kind, pane_id = it.pane_id, terminal_id = it.terminal_id or vim.NIL,
+      session = it.session or vim.NIL, seq = it.seq, completion = it.completion },
+    question = question, choices = choices, shortened = shortened, adapter = agents.sanitize(it.adapter.name),
+  }
+end
+
+--- Send one line to a waiting item: the shared path of a developer reply
+--- and an automatic one. auth = {by = 'developer'|'judge', via =
+--- 'inbox'|'judge', action = 'inbox.reply'|'judge.reply', proposal?,
+--- judge?}. done(outcome): 'sent', 'send_failed', 'refused:<reason>',
+--- 'action_busy', 'busy', 'watching', 'not_written', 'multiline', 'empty'
+--- or 'closed'. Nothing is ever retried.
+local function send_reply(it, text, auth, done)
+  done = done or function() end
+  local quiet = auth.by ~= 'developer'
+  if type(text) ~= 'string' or text == '' then
+    return done('empty')
+  end
+  if text:find('[\n\r]') then
+    notice(it, 'Not sent: this agent takes one line.', nil, quiet)
+    return done('multiline')
+  end
+  if I.sending then
+    notice(it, 'Another answer is being sent; wait for it.', nil, quiet)
+    return done('busy')
+  end
+  local w = I.watches[it.pane_id]
+  if w and w.key == it.key then
+    notice(it, 'A reply was just sent. Waiting for ' .. it.agent_name .. '…', nil, quiet)
+    return done('watching')
+  end
+  -- What the developer (or the judge) saw.
+  local wparse = it.wparse
+  I.sending = true
+  local gen = I.gen
+  local function release(outcome)
+    I.sending = false
+    changed()
+    done(outcome)
+  end
+  waiting_checks(it, wparse, function(reason, fresh)
+    if I.gen ~= gen then
+      I.sending = false
+      return done('closed')
+    end
+    local rec = M.waiting_base(it, wparse)
+    rec.id = audit.new_id()
+    rec.answer = { kind = 'text', value = audit.mask(audit.clean(text)) }
+    rec.authorized_by, rec.via = auth.by, auth.via
+    rec.proposal, rec.judge = auth.proposal, auth.judge
+    if reason then
+      if reason == 'question_changed' and fresh and fresh.waiting and I.items[it.key] == it then
+        it.wparse, it.fingerprint = fresh, M.waiting_fingerprint(fresh) -- show the new question
+      end
+      return refuse(it, rec, reason, release, quiet)
+    end
+    local steps, why = M.reply_steps(it.adapter, fresh, text)
+    if not steps then
+      return refuse(it, rec, why, release, quiet)
+    end
+    local token = herdr.begin_action(auth.action)
+    if not token then
+      notice(it, 'Not sent: another action is running.', vim.log.levels.WARN, quiet)
+      return release('action_busy')
+    end
+    rec.type = 'authorized'
+    local wrote, werr = audit.append(it.project, rec)
+    if not wrote then
+      herdr.end_action(token)
+      notice(it, 'Not sent: could not write the audit trail (' .. tostring(werr) .. ').', vim.log.levels.ERROR)
+      return release('not_written')
+    end
+    if auth.by == 'developer' then
+      it.developer_replied = true -- the judge never replies in this turn (Review 1 S1)
+    end
+    run_steps(it.pane_id, steps, token, function(err, sent)
+      herdr.end_action(token)
+      local out = err and { id = rec.id, type = 'send_failed', steps_sent = sent, error = err.code }
+        or { id = rec.id, type = 'sent', steps_sent = sent }
+      local ok2, oerr = audit.append(it.project, out)
+      if err then
+        notice(it, 'Send failed: ' .. (SEND_ERRORS[err.code] or agents.sanitize(err.code)) .. '.', vim.log.levels.ERROR)
+      else
+        start_watch(it, rec.id)
+        if quiet then
+          notice(it, 'Judge replied to ' .. it.agent_name .. ': ' .. agents.sanitize(text), nil, true)
+        else
+          notice(it, 'Sent. Waiting for ' .. it.agent_name .. '…')
         end
       end
-      step(1)
+      if not ok2 then
+        notice(nil, 'Could not write the audit trail (' .. tostring(oerr) .. ').', vim.log.levels.ERROR)
+      end
+      herdr.resync()
+      release(err and 'send_failed' or 'sent')
     end)
+  end)
+end
+M._send_reply = send_reply -- for specforge.policy only
+
+--- The rules list of an item: its main checkout, or its checkout.
+local function rules_main(it)
+  return it.main or it.project
+end
+
+--- After a developer reply was sent on an item the judge left to them
+--- (judge on): offer once to save it as a rule (contracts/rules.md).
+-- The offer follows only when no rule was named or the judge could not
+-- decide; never when a named rule was stopped by a check (Review 1 L3, Review 2 L-b).
+local NO_RULE = { no_rule = true, rule_unknown = true, question_not_found = true,
+  judge_error = true, judge_timeout = true, judge_invalid = true }
+
+local function offer_learning(it, text)
+  local d = type(it.decision) == 'table' and it.decision or nil
+  if not d or d.outcome ~= 'asked' or it.learn_offered or not NO_RULE[d.reason_code] then
+    return
+  end
+  local ok, policy = pcall(require, 'specforge.policy')
+  if not ok or policy.mode_for(it.project, it.main) == 'off' then
+    return
+  end
+  it.learn_offered = true
+  it.learn = { question = it.wparse and it.wparse.question or '', reply = text, kind = d.kind }
+  vim.ui.select({ 'Not now', 'Save as a rule…' }, { prompt = 'Answer questions like this automatically next time?' },
+    function(choice)
+      local t = it.learn
+      it.learn = nil
+      if choice == 'Save as a rule…' and t then
+        require('specforge.rules').learn(rules_main(it), t)
+      end
+    end)
+end
+
+--- The developer's reply to a waiting item, after one confirmation.
+--- opts.proposal: the id of the show-only decision being accepted.
+--- on_done(outcome) is for tests, as for M.answer.
+function M.reply(it, text, opts, on_done)
+  opts = opts or {}
+  local function done(outcome)
+    if on_done then
+      on_done(outcome)
+    end
+  end
+  if not it or it.type ~= 'waiting' then
+    return done('not_waiting')
+  end
+  if type(text) ~= 'string' or text == '' then
+    return done('empty')
+  end
+  if text:find('[\n\r]') then
+    notice(it, 'Not sent: this agent takes one line.')
+    return done('multiline')
+  end
+  if I.sending then
+    notice(it, 'Another answer is being sent; wait for it.')
+    return done('busy')
+  end
+  local w = I.watches[it.pane_id]
+  if w and w.key == it.key then
+    notice(it, 'A reply was just sent. Waiting for ' .. it.agent_name .. '…')
+    return done('watching')
+  end
+  local prompt = cut_left(string.format('Send to %s (%s): %s?', it.agent_name, agents.sanitize(it.feature),
+    agents.sanitize(text)), M.PROMPT_MAX)
+  local gen = I.gen
+  vim.ui.select({ 'Send', 'Cancel' }, { prompt = prompt }, function(choice)
+    if I.gen ~= gen then
+      return done('closed')
+    end
+    if choice ~= 'Send' then
+      return done('cancelled') -- nothing sent, nothing recorded
+    end
+    send_reply(it, text, { by = 'developer', via = 'inbox', proposal = opts.proposal, action = 'inbox.reply' },
+      function(outcome)
+        done(outcome)
+        if outcome == 'sent' and not opts.proposal then
+          offer_learning(it, text)
+        end
+      end)
   end)
 end
 
@@ -841,6 +1449,15 @@ function M.context_from(screen, parse, n)
   return out
 end
 
+--- The parse the context is cut above: a waiting item's question counts
+--- as understood (Feature 007).
+local function shown_parse(it)
+  if it.type == 'waiting' then
+    return it.wparse and { understood = true, question = it.wparse.question } or nil
+  end
+  return it.parse
+end
+
 local function read_context(it)
   local pane_id = it.pane_id
   V.context = { pane_id = pane_id, fp = it.fingerprint, lines = nil }
@@ -852,7 +1469,7 @@ local function read_context(it)
     if err then
       V.context.error = agents.sanitize(err)
     else
-      V.context.lines = M.context_from(text, it.parse, M.config().context_lines)
+      V.context.lines = M.context_from(text, shown_parse(it), M.config().context_lines)
     end
     M._render_view()
   end)
@@ -865,7 +1482,8 @@ function M._render_view()
   local it, list = M.selected()
   -- Read again when the item or its question changes, so the context sits
   -- above the question now on screen.
-  if it and it.parse and it.parse.understood
+  local sp = it and shown_parse(it)
+  if sp and sp.understood
     and (not V.context or V.context.pane_id ~= it.pane_id or V.context.fp ~= it.fingerprint) then
     read_context(it)
   end
@@ -877,8 +1495,22 @@ function M._render_view()
   local function add(s)
     lines[#lines + 1] = s
   end
+  -- A question line, wrapped at the window width (T070: no 80-character cut).
+  local function add_question(l)
+    local room = math.max(20, width - 3)
+    local cur = ''
+    for word in l:gmatch('%S+') do
+      if cur ~= '' and vim.fn.strchars(cur) + 1 + vim.fn.strchars(word) > room then
+        add('  ' .. cur)
+        cur = word
+      else
+        cur = cur == '' and word or (cur .. ' ' .. word)
+      end
+    end
+    add('  ' .. cur)
+  end
   add(string.format('Inbox — %d waiting', live and #list or 0))
-  add('[j/k] select  [1-9] answer  [t] text  [s] skip  [f] pane  [L] audit  [q] close')
+  add('[j/k] select  [1-9] answer  [t] text/reply  [y] accept  [m] rule  [s] skip  [f] pane  [L] audit  [q] close')
   if not live then
     add(status)
     add('')
@@ -890,7 +1522,7 @@ function M._render_view()
     for _, x in ipairs(list) do
       local where = x.project and (vim.fs.basename(x.project) .. ' / ' .. agents.sanitize(x.feature))
         or agents.sanitize(x.feature)
-      local l = string.format('%s %s %s · %s · %s', x == it and '>' or ' ', x.skipped and '~' or '!', x.agent_name,
+      local l = string.format('%s %s %s · %s · %s', x == it and '>' or ' ', M.mark(x), x.agent_name,
         where, M.age(x))
       if x == it then
         sel_line = #lines + 1
@@ -898,14 +1530,45 @@ function M._render_view()
       add(l)
     end
     add(string.rep('─', math.max(10, math.min(width, 60))))
-    add('Question (reported by the agent, adapter: ' .. M.adapter_label(it) .. ')')
-    local parse = it.parse
-    if not parse then
+    local parse = shown_parse(it)
+    if it.type == 'waiting' then
+      -- Feature 007 (contracts/dashboard.md, Inbox view: a waiting item).
+      local by = it.wparse.source == 'judge' and (agents.sanitize(it.judge_name or '?') .. ' judge')
+        or (M.adapter_label(it) .. ' adapter')
+      add('Waiting for a reply (reported by the agent, read by: ' .. by .. ')')
+      if it.wparse.question == '' then
+        add('  question not read — press f to see the pane')
+      end
+      for _, l in ipairs(it.wparse.question ~= '' and vim.split(it.wparse.question, '\n', { plain = true }) or {}) do
+        add_question(l)
+      end
+      local ok, policy = pcall(require, 'specforge.policy')
+      if ok then
+        for _, l in ipairs(policy.lines(it)) do
+          add(l)
+        end
+      end
+      local keys = { 't reply' }
+      if ok and policy.proposal(it) then
+        keys[#keys + 1] = 'y accept'
+      end
+      if ok and it.decision ~= nil then
+        keys[#keys + 1] = 'm save as rule'
+      end
+      keys[#keys + 1] = 's skip'
+      keys[#keys + 1] = 'f open pane'
+      add('Keys: ' .. table.concat(keys, ' · '))
+    else
+      add('Question (reported by the agent, adapter: ' .. M.adapter_label(it) .. ')')
+    end
+    if it.type == 'waiting' then
+      -- Shown above.
+    elseif not parse then
       add('  (reading…)')
     elseif parse.understood then
       local q, cs = M.display(parse)
       for _, l in ipairs(q) do
-        add('  ' .. l)
+        add_question(l)
       end
       if #cs > 0 then
         add('Choices')
@@ -1004,6 +1667,10 @@ function M.answer_choice(n, on_done)
     notice(it, 'Not sent: Herdr is not available.')
     return on_done and on_done('herdr_unavailable')
   end
+  if it.type == 'waiting' then
+    notice(it, 'this agent is waiting for a reply; press t')
+    return on_done and on_done('waiting')
+  end
   local parse = it.parse
   if not parse or not parse.understood then
     notice(it, UNREAD)
@@ -1027,6 +1694,15 @@ function M.answer_text(on_done)
     notice(it, 'Not sent: Herdr is not available.')
     return on_done and on_done('herdr_unavailable')
   end
+  if it.type == 'waiting' then
+    -- Feature 007: one line for a waiting agent.
+    return vim.ui.input({ prompt = 'Reply to ' .. it.agent_name .. ': ' }, function(text)
+      if text == nil or text == '' then
+        return on_done and on_done('cancelled')
+      end
+      M.reply(it, text, {}, on_done)
+    end)
+  end
   local parse = it.parse
   if not parse or not parse.understood then
     notice(it, UNREAD)
@@ -1042,6 +1718,50 @@ function M.answer_text(on_done)
     end
     M.answer(it, { kind = 'text', text = text }, on_done)
   end)
+end
+
+--- y on the selected item: accept the judge's show-only proposal, which
+--- fills in the rule's current reply; then the usual confirmation.
+function M.accept_selected(on_done)
+  local it = M.selected()
+  if not it then
+    return on_done and on_done('none')
+  end
+  if not M.herdr_state() then
+    notice(it, 'Not sent: Herdr is not available.')
+    return on_done and on_done('herdr_unavailable')
+  end
+  local d = it.type == 'waiting' and require('specforge.policy').proposal(it) or nil
+  if not d then
+    -- Say why and what to press instead (dogfooding finding D4).
+    local text
+    if it.type ~= 'waiting' then
+      text = 'Nothing to accept: answer with a number or press t.'
+    elseif type(it.decision) == 'table' and it.decision.outcome == 'asked' then
+      text = 'Nothing to accept: the judge leaves this one to you ('
+        .. require('specforge.audit').reason_text(it.decision.reason_code) .. '). Press t to reply.'
+    else
+      text = 'Nothing to accept: the judge proposes no reply here. Press t to reply.'
+    end
+    notice(it, text)
+    return on_done and on_done('no_proposal')
+  end
+  M.reply(it, d.reply, { proposal = d.id }, on_done)
+end
+
+--- m on the selected waiting item: save a rule for questions like it
+--- (Feature 007 amendment, contracts/rules.md#learning).
+function M.learn_selected(on_done)
+  local it = M.selected()
+  if not it or it.type ~= 'waiting' then
+    if it then
+      notice(it, 'Rules are for agents waiting for a reply; answer this one with a number or t.')
+    end
+    return on_done and on_done(nil)
+  end
+  local d = type(it.decision) == 'table' and it.decision or {}
+  require('specforge.rules').learn(rules_main(it), { question = it.wparse and it.wparse.question or '',
+    kind = d.kind }, on_done)
 end
 
 --- s: skip or unskip the selected item. Sends and records nothing.
@@ -1101,7 +1821,9 @@ function M.open_view(pane_id, anchor_win)
   for n = 1, 9 do
     map(tostring(n), function() M.answer_choice(n) end, 'Answer with choice ' .. n)
   end
-  map('t', function() M.answer_text() end, 'Answer with free text')
+  map('t', function() M.answer_text() end, 'Answer with free text, or reply to a waiting agent')
+  map('y', function() M.accept_selected() end, "Accept the judge's proposal")
+  map('m', function() M.learn_selected() end, 'Save a reply rule for questions like this')
   map('s', M.skip_selected, 'Skip or unskip the item')
   map('f', function() M.focus_selected() end, "Open the item's pane in Herdr")
   map('L', function()
@@ -1132,8 +1854,39 @@ end
 -- Lifecycle
 ---------------------------------------------------------------------------
 
---- The dashboard closed: stop the timers (a pending watch writes nothing),
---- forget every item and close the inbox and audit views.
+--- The dashboard closed while the watcher takes over (Feature 007, R5):
+--- close the inbox and audit views and stop the 1-second re-reads. Items,
+--- hidden records, markers and delivery watches (with their timers) stay.
+function M.close_views()
+  I.active = false
+  stop_tick()
+  M.close_view()
+  audit.close_view()
+  local rules = package.loaded['specforge.rules']
+  if rules then
+    rules.close_view()
+  end
+end
+
+--- Herdr's connection changed hands (dashboard <-> watcher, R5): requests
+--- still in flight were cancelled and never call back. Release a send that
+--- was waiting for one, and read again what was being read.
+function M.handover()
+  I.sending = false
+  for _, it in pairs(I.items) do
+    it.reading = false
+  end
+  for _, rec in pairs(I.hidden) do
+    if rec.reading then
+      rec.reading = false
+      rec.reads = rec.reads - 1
+      read_waiting_rec(rec)
+    end
+  end
+end
+
+--- Nothing watches any more: stop the timers (a pending watch writes
+--- nothing), forget every item and close the inbox and audit views.
 function M.stop()
   I.gen = I.gen + 1
   I.active, I.sending = false, false
@@ -1144,9 +1897,17 @@ function M.stop()
       w.timer:close()
     end
   end
-  I.items, I.watches = {}, {}
+  I.items, I.watches, I.hidden, I.last_state = {}, {}, {}, {}
+  local policy = package.loaded['specforge.policy']
+  if policy then
+    policy.clear()
+  end
   M.close_view()
   audit.close_view()
+  local rules = package.loaded['specforge.rules']
+  if rules then
+    rules.close_view()
+  end
 end
 
 return M

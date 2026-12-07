@@ -23,8 +23,9 @@ end
 ---------------------------------------------------------------------------
 
 --- Make untrusted text safe to show on one line: no control characters or
---- escape sequences, whitespace collapsed, at most 80 characters.
-function M.sanitize(s)
+--- escape sequences, whitespace collapsed, at most 80 characters (or max).
+function M.sanitize(s, max)
+  local limit = max or M.MAX_TEXT
   if type(s) ~= 'string' then
     return ''
   end
@@ -40,12 +41,12 @@ function M.sanitize(s)
   local chars = {}
   for ch in s:gmatch('[%z\1-\127\192-\253][\128-\191]*') do
     chars[#chars + 1] = ch
-    if #chars > M.MAX_TEXT then
+    if #chars > limit then
       break
     end
   end
-  if #chars > M.MAX_TEXT then
-    return table.concat(chars, '', 1, M.MAX_TEXT - 1) .. '…'
+  if #chars > limit then
+    return table.concat(chars, '', 1, limit - 1) .. '…'
   end
   return table.concat(chars)
 end
@@ -136,7 +137,7 @@ end
 --- views and the updated seen (pane_id -> last view).
 function M.views(snapshot, own_pane_id, seen)
   seen = seen or {}
-  local is_agent, pending, seqs = {}, {}, {}
+  local is_agent, pending, seqs, completions = {}, {}, {}, {}
   for _, a in ipairs(snapshot.agents or {}) do
     if type(a) == 'table' and type(a.pane_id) == 'string' then
       is_agent[a.pane_id] = true
@@ -144,6 +145,8 @@ function M.views(snapshot, own_pane_id, seen)
       pending[a.pane_id] = a.launch_pending == true
       -- Feature 006 (R3): part of the blocked episode's identity.
       seqs[a.pane_id] = type(a.state_change_seq) == 'number' and a.state_change_seq or 0
+      -- Feature 007 (R2): the finished turn's marker, an integer or nil.
+      completions[a.pane_id] = type(a.completion_seq) == 'number' and a.completion_seq or nil
     end
   end
   local views, new_seen = {}, {}
@@ -176,6 +179,7 @@ function M.views(snapshot, own_pane_id, seen)
           session = type(p.agent_session) == 'table' and type(p.agent_session.value) == 'string'
             and p.agent_session.value or nil,
           seq = seqs[id] or 0,
+          completion = completions[id], -- Feature 007
           blocked_label = labels.blocked ~= nil and M.sanitize(labels.blocked) or nil,
         }
         if v.blocked_label == '' then
@@ -187,7 +191,7 @@ function M.views(snapshot, own_pane_id, seen)
         local v = vim.deepcopy(seen[id])
         v.state, v.status_text = 'ended', nil
         v.pane_token = token_of(p.tokens) or v.pane_token
-        v.terminal_id, v.kind, v.session, v.seq, v.blocked_label = nil, nil, nil, nil, nil
+        v.terminal_id, v.kind, v.session, v.seq, v.blocked_label, v.completion = nil, nil, nil, nil, nil, nil
         views[#views + 1] = v
         new_seen[id] = v
       end

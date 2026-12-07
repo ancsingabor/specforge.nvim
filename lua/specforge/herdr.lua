@@ -8,7 +8,10 @@
 -- and specs/005-feature-workspaces/contracts/herdr.md). Feature 006 adds
 -- pane.read (a read method) and pane.send_input (an action method, used
 -- only by the inbox's confirmed answer); see
--- specs/006-inbox/contracts/herdr.md.
+-- specs/006-inbox/contracts/herdr.md. Feature 007 adds no method: it reads
+-- the optional agents[].completion_seq (the waiting episode, research R2)
+-- and replies through pane.send_input; see
+-- specs/007-waiting-agents/contracts/herdr.md.
 local uv = vim.uv
 
 local M = {}
@@ -488,6 +491,10 @@ function M.validate_snapshot(r)
     end
     if a.state_change_seq ~= nil and not is_int(a.state_change_seq) then
       return 'snapshot.agents[' .. i .. '].state_change_seq'
+    end
+    -- Feature 007: an integer, null or absent.
+    if a.completion_seq ~= nil and a.completion_seq ~= vim.NIL and not is_int(a.completion_seq) then
+      return 'snapshot.agents[' .. i .. '].completion_seq'
     end
   end
   return nil
