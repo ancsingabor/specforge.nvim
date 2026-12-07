@@ -40,3 +40,37 @@ On 2026-12-07 the maintainer dogfooded 009 in their own Neovim (LazyVim), with t
 | Pressing `v` in the brief window opened which-key's `+Visual` hint popup, which closed on the next movement. | Not a SpecForge issue. which-key's default shows its popup at once for `v`, and waits for the next key only for `V` and Ctrl-v. It was fixed in the maintainer's own editor configuration (`defer` now includes `v`). No change to SpecForge. |
 
 No SpecForge findings. SC-003 is met.
+
+## Independent Review 1
+
+**Reviewer:** an independent agent. It had no access to the implementer's reasoning and judged only against the 009 documents and the constitution. Its probes (`r1-009/probe.lua`, about 40 checks) ran in a session scratch folder with isolated XDG and HOME folders, a nonexistent Herdr socket and the fake provider only. There was no network access and the repository was left unchanged.
+
+**State reviewed:** `1029a73`, clean tree. Runners, 2026-12-07 (all run by the reviewer):
+- `tests/reader.lua`: 54 passed.
+- `tests/offline.sh`: deny profile active; 29 + 54 + 18 + 14 + 10 + 13 passed.
+
+**Requirements:**
+- **Met:** FR-001 to FR-008, SC-001, SC-002 and SC-004. SC-003 is met by the maintainer's dogfooding (T022). The tooltip height cap holds (`lines = 15` gives height 11).
+- **Partly met / not met:** none.
+- **Checked and holding:**
+  - multibyte edges;
+  - exactly 5 sentences and exactly 120 words accepted, 6 and 121 refused;
+  - a real restart, in a separate process, with a failing provider;
+  - an edit outside the passage keeps it saved;
+  - the same text in another section is not reused;
+  - word and passage lookups are kept apart;
+  - a forged data tag stays inside the hashed blocks;
+  - a malformed provider note saves nothing;
+  - `V` in the brief sends the item text only.
+
+**Blockers:** none. **Should-fix:** none.
+
+**Limitations:**
+- **L1. A multi-sentence list item is one unit.** In `text.units_in_range`, a list item, table row or code block counts as one sentence unit (Feature 002 research). A highlight over two sentences inside one `- **FR-001** …` item therefore takes the word path: no notes, no limit, and the entry is listed in the vocabulary list. The brief window splits items, so it differs here.
+- **L2. A misleading reason in the brief.** A highlight ending in the next line's number prefix is refused with "not a title, label, footer or reference list" instead of being clipped to the previous line. The refusal is safe.
+- **L3. Markup inside a multi-line `V` passage stays in the selection text.** Inner list markers, code fences and table pipes are kept, because only the edges are clipped. The effect is cosmetic: the sentences block is clean.
+
+**Notes:**
+- **N1.** `validate_passage` accepts a missing `notes` as `{}` and silently drops extra fields inside a note. The schema has `additionalProperties: false` on notes.
+- **N2.** An undetermined reply discards `meaning` and `notes` without checking their types. This matches the contract.
+- **N3.** The cross-section check runs before the empty check, the other way round from R3's order. This is not observable as a problem.
