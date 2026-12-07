@@ -238,6 +238,42 @@ Six replies sent by the judge, each a rule's exact reply, each rule applied only
 
 ## Independent Review 1
 
+**Reviewer:** an independent agent with no access to the implementer's reasoning, judging only against the 007 documents and the constitution. Probes used the fake Herdr server and fake judge under `/tmp/sfr1-007-*` with their own HOME and XDG folders and an empty `HERDR_PANE_ID`; real Herdr only through `tests/herdr_live.sh`; no network; repository unchanged; temp folders removed.
+
+**State reviewed:** `9729869`, clean tree. Runners, 2026-12-07 (all run by the reviewer):
+- observer 29, reader 46, agents 18, workspaces 14: all passed;
+- inbox 10 and waiting 12, in each of 3 runs; no flaky failures;
+- `tests/offline.sh`: deny profile active, 29 + 46 + 18 + 14 + 10 + 12 passed;
+- `tests/herdr_live.sh`: Q-live-005, 006 and 007 ok (Herdr 0.9.5).
+
+The bodies of A2, W3 and W4 are unchanged since `298a892`; W1 changed only its heading text, as the amended contract asks.
+
+**Requirements:**
+- **Met:** FR-001 to FR-006, FR-008 to FR-011 and FR-014 to FR-018; SC-001 to SC-005 and SC-008. SC-007 is the maintainer's dogfooding (T070).
+- **Partly not met:** FR-007, FR-012, FR-013 and SC-006 (S1); FR-012 without a completion marker (L1).
+- **Checked and holding:** only a rule's reply, read again from `rules.find`, is ever sent automatically; each audit record is written before its send or rule change; the screen cannot close its untrusted-data block.
+
+**Blockers:** none.
+
+**Should-fix:**
+- **S1. The judge can reply again in a turn the developer already answered, and a decision can be shown with no audit entry** (policy.lua `decide_item`, `auto_send`). Probe PR1: auto mode, rule P1, a judge answering after 2.5 s. The developer replied while the row said "judging…", the agent did not pick the reply up, and the delivery watch ended `not_confirmed`. The judge then sent P1's reply into the same turn, so the pane got two inputs. Probe PR1b: the same, but with the watch still running. The row showed "asked you — watching", and no `decision` or `refused` record was written. With the defaults (10 s watch, 15 s judge limit) the window is narrow. Suggested fix: once the developer has replied in an episode, the judge's outcome becomes "ask" and is recorded.
+- **S2. The save flow cuts the reply prefill** (rules.lua `first_line`, used for both prefills): `agents.sanitize(s, 200)` cuts a sent reply to 200 characters and collapses its whitespace, although replies may have 500. A 325-character reply, accepted as prefilled, was saved as 202 characters ending in "…".
+
+**Low / notes:**
+- **L1.** Without `completion_seq`, an idle→done flip and a restart can give one turn a new marker, so a non-plan rule's reply is sent a second time (probe PR3c). The installed Herdr provides `completion_seq`, and `task_already_replied` covers the plan case.
+- **L2.** A one-character question ("a") counts as found on the screen (probe PR4), so the check against an invented question is weak. Suggested: a minimum length.
+- **L3.** The learning offer also follows `asked` decisions where a rule was named but a limit stopped it; FR-018 says "no rule applied". Harmless.
+- **L4.** Possible causes of T6 (by reading): three early returns drop a judged result without a record (the item's key or session counter changed, the item is no longer listed or the mode changed, a restore that finds a send instead of a decision). Suggested: a debug line on each.
+- **L5.** A rules file edited or removed by hand bypasses the audit trail and the risky-step confirmation; the spec allows hand editing.
+
+**Fixes after Review 1** (2026-12-07, at the maintainer's go-ahead; L1 and L5 accepted):
+- **S1.** A developer reply sent in a turn marks the item, and the audit history knows it by completion marker, so it survives a restart. `policy.decide` then asks with the new reason `developer_replied` and never replies. A send that finds the developer's reply still watched is recorded as `developer_replied` too.
+- **S2.** The save flow prefills the kind up to 200 and the reply up to 500 characters, cut without a mark.
+- **L2.** A judge's question needs at least 6 non-space characters to count as found.
+- **L3.** No learning offer when a named rule was stopped by a check or limit. W6 no longer answers an offer after `consecutive_limit`.
+- **L4.** With `vim.g.specforge.debug = true`, each place that drops a judgement writes a line to `stdpath('state')/specforge/debug.log`.
+- **Tests:** new case R1 repeats probe PR1 (no second reply, decision recorded), checks the 500-character reply prefill and the minimum question length. Runs: waiting 13 (twice), inbox 10.
+
 ## Independent Review 2
 
 ## Maintainer decision

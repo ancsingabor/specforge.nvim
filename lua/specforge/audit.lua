@@ -232,7 +232,7 @@ end
 --- last reply; auto_tasks, the tasks automatic replies were sent for; and
 --- decided, the completion markers that already had a policy decision.
 function M.history(project_path, agent)
-  local h = { auto_since_dev = 0, auto_tasks = {}, decided = {} }
+  local h = { auto_since_dev = 0, auto_tasks = {}, decided = {}, dev_replied = {} }
   local ok, path = pcall(M.file_for, project_path)
   local f = ok and io.open(path, 'rb') or nil
   if not f then
@@ -262,6 +262,9 @@ function M.history(project_path, agent)
           end
         elseif r.authorized_by == 'developer' then
           h.auto_since_dev = 0
+          if r.agent.completion ~= nil and r.agent.completion ~= vim.NIL then
+            h.dev_replied[r.agent.completion] = true
+          end
         end
       end
       if r.agent.completion ~= nil and r.agent.completion ~= vim.NIL
@@ -286,6 +289,22 @@ end
 
 local OUTCOMES = { sent = true, send_failed = true, confirmed = true, not_confirmed = true }
 
+--- A line in stdpath('state')/specforge/debug.log, only when
+--- vim.g.specforge.debug is true (Review 1 L4: to trace dropped judgements).
+function M.debug(msg)
+  local g = vim.g.specforge
+  if type(g) ~= 'table' or g.debug ~= true then
+    return
+  end
+  local dir = vim.fn.stdpath('state') .. '/specforge'
+  pcall(vim.fn.mkdir, dir, 'p')
+  local f = io.open(dir .. '/debug.log', 'a')
+  if f then
+    f:write(os.date('!%Y-%m-%dT%H:%M:%SZ') .. ' ' .. tostring(msg) .. '\n')
+    f:close()
+  end
+end
+
 --- Short texts for the policy's reason codes (Feature 007).
 M.REASON_TEXT = {
   label_decision = 'the labeller sees a real decision',
@@ -306,6 +325,7 @@ M.REASON_TEXT = {
   judge_invalid = 'the judge gave an invalid answer',
   question_not_found = 'the question was not found on the screen',
   no_rule = 'no rule fits',
+  developer_replied = 'you already replied in this turn',
   rule_unknown = 'the judge named an unknown rule',
   rule_disabled = 'the rule is turned off',
   plan_feature_unknown = 'the feature is unknown',

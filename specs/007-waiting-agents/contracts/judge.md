@@ -34,7 +34,7 @@ If the module fails to load or lacks the shape below, the setting is invalid: th
 | `cb` result | Meaning |
 | --- | --- |
 | `{waiting = false, reason}` (`question`, `rule`, `kind` absent or null) | Not asking: no item, no record |
-| `{waiting = true, question, rule = <id>|nil, reason, kind = <string>|nil}` | Asking. `question` must pass `inbox.on_screen` against the same screen, otherwise `question_not_found` (listed as "question not read", outcome ask). `rule` must name an enabled rule given in `rules`, otherwise `rule_unknown` or `rule_disabled`. |
+| `{waiting = true, question, rule = <id>|nil, reason, kind = <string>|nil}` | Asking. `question` must have at least 6 non-space characters (Review 1 L2) and pass `inbox.on_screen` against the same screen, otherwise `question_not_found` (listed as "question not read", outcome ask). `rule` must name an enabled rule given in `rules`, otherwise `rule_unknown` or `rule_disabled`. |
 | Anything else: extra fields, wrong types, an empty reason, not a table | `judge_invalid`: the adapter's reading stands, outcome ask |
 | `judge` raises, `cb(nil, err)`, or no call within `timeout_ms` | `judge_error` or `judge_timeout`: the adapter's reading stands, outcome ask |
 | `cb` called again, or after the time limit | Ignored |

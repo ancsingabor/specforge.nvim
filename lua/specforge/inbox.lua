@@ -478,6 +478,7 @@ local function judge_rec(policy, rec, lines, wp)
   end
   policy.judge_turn(rec, lines, wp, function(result)
     if I.gen ~= gen or (I.items[rec.key] ~= rec and I.hidden[rec.key] ~= rec) then
+      audit.debug('judgement dropped: item gone or watcher restarted, ' .. tostring(rec.key))
       return
     end
     if result == nil then -- no judge after all: the adapter's reading stands
@@ -496,6 +497,7 @@ local function judge_rec(policy, rec, lines, wp)
         return policy.restore(rec, result.record)
       end
       rec.decision = nil
+      audit.debug('restore found no decision to show, ' .. tostring(rec.key))
       return hide_rec(rec)
     end
     if result.status == 'ok' and not result.waiting then
@@ -503,7 +505,7 @@ local function judge_rec(policy, rec, lines, wp)
       return hide_rec(rec)
     end
     if result.status == 'ok' then
-      if M.on_screen(result.question, lines) then
+      if M.judge_question_ok(result.question) and M.on_screen(result.question, lines) then
         set_wparse(rec, { waiting = true, question = result.question, source = 'judge' })
       else
         set_wparse(rec, { waiting = true, question = '', source = 'judge' })
@@ -1109,6 +1111,14 @@ local function squash(s)
   return (s:gsub('%s', ''))
 end
 
+--- Review 1 L2: the judge's question must have some substance, so that a
+--- single letter that happens to be on the screen does not count as found.
+M.MIN_JUDGE_QUESTION = 6
+
+function M.judge_question_ok(question)
+  return type(question) == 'string' and vim.fn.strchars((squash(question):gsub('…$', ''))) >= M.MIN_JUDGE_QUESTION
+end
+
 function M.on_screen(question, lines)
   if type(question) ~= 'string' or type(lines) ~= 'table' then
     return false
@@ -1259,6 +1269,9 @@ local function send_reply(it, text, auth, done)
       notice(it, 'Not sent: could not write the audit trail (' .. tostring(werr) .. ').', vim.log.levels.ERROR)
       return release('not_written')
     end
+    if auth.by == 'developer' then
+      it.developer_replied = true -- the judge never replies in this turn (Review 1 S1)
+    end
     run_steps(it.pane_id, steps, token, function(err, sent)
       herdr.end_action(token)
       local out = err and { id = rec.id, type = 'send_failed', steps_sent = sent, error = err.code }
@@ -1291,9 +1304,13 @@ end
 
 --- After a developer reply was sent on an item the judge left to them
 --- (judge on): offer once to save it as a rule (contracts/rules.md).
+-- A rule was named but a limit or check stopped it: no offer (Review 1 L3).
+local RULE_NAMED = { rule_disabled = true, plan_feature_unknown = true, plan_no_task = true,
+  task_already_replied = true, consecutive_limit = true, developer_replied = true }
+
 local function offer_learning(it, text)
   local d = type(it.decision) == 'table' and it.decision or nil
-  if not d or d.outcome ~= 'asked' or it.learn_offered then
+  if not d or d.outcome ~= 'asked' or it.learn_offered or RULE_NAMED[d.reason_code] then
     return
   end
   local ok, policy = pcall(require, 'specforge.policy')

@@ -408,11 +408,12 @@ function M.risky(...)
   return false
 end
 
-local function first_line(s)
+local function first_line(s, max)
   s = vim.split(tostring(s or ''), '\n', { plain = true })[1] or ''
-  s = agents.sanitize(s, M.MAX_KIND)
-  if nchars(s) > M.MAX_KIND then
-    s = vim.fn.strcharpart(s, 0, M.MAX_KIND)
+  -- Cut without a mark, so the prefill is never longer than allowed (Review 1 S2).
+  s = agents.sanitize(s, math.huge)
+  if nchars(s) > max then
+    s = vim.fn.strcharpart(s, 0, max)
   end
   return s
 end
@@ -439,7 +440,7 @@ function M.learn(main, t, on_done)
   local function stop()
     on_done(nil)
   end
-  vim.ui.input({ prompt = 'Kind of question: ', default = first_line(t.kind or t.question) }, function(kind)
+  vim.ui.input({ prompt = 'Kind of question: ', default = first_line(t.kind or t.question, M.MAX_KIND) }, function(kind)
     if kind == nil or vim.trim(kind) == '' then
       return stop()
     end
@@ -448,7 +449,7 @@ function M.learn(main, t, on_done)
       say('Rule not saved: ' .. why .. '.', vim.log.levels.WARN)
       return stop()
     end
-    vim.ui.input({ prompt = 'Reply: ', default = first_line(t.reply or '') }, function(reply)
+    vim.ui.input({ prompt = 'Reply: ', default = first_line(t.reply or '', M.MAX_REPLY) }, function(reply)
       if reply == nil or vim.trim(reply) == '' then
         return stop()
       end

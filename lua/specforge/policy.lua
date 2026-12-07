@@ -371,6 +371,9 @@ function M.decide(settings, result, rule_list, facts, history)
   if history.auto_since_dev >= settings.max_consecutive then
     return ask('consecutive_limit')
   end
+  if history.developer_replied then
+    return ask('developer_replied') -- Review 1 S1: never a second reply in a turn
+  end
   return { outcome = 'reply', rule = rule }
 end
 
@@ -563,7 +566,11 @@ local function all_rules(main)
 end
 
 local function history_of(it)
-  return audit.history(it.project, { terminal_id = it.terminal_id, session = it.session })
+  local h = audit.history(it.project, { terminal_id = it.terminal_id, session = it.session })
+  -- The developer already replied in this turn (Review 1 S1).
+  h.developer_replied = it.developer_replied == true
+    or (it.completion ~= nil and h.dev_replied[it.completion] == true)
+  return h
 end
 
 --- Auto mode, outcome "reply": read the mode, the rule, the facts and the
@@ -606,6 +613,9 @@ local function auto_send(it, result, rule)
         local code
         if outcome == 'action_busy' or outcome == 'busy' then
           return auto_ask(it, s, 'action_busy', result, facts)
+        elseif outcome == 'watching' then
+          -- The developer's reply is being watched (Review 1 S1(b)): record it.
+          return auto_ask(it, s, 'developer_replied', result, facts)
         elseif outcome == 'not_written' then
           code = 'audit_unwritable'
         else
@@ -668,10 +678,12 @@ end
 --- turn): decide, then record (show) or reply or ask (auto).
 function M.decide_item(it, result)
   if not inbox.alive(it) then
+    audit.debug('judgement dropped: item no longer listed, ' .. tostring(it.key))
     return
   end
   local mode = M.mode_for(it.project, it.main)
   if mode == 'off' or mode ~= it.judge_mode then
+    audit.debug('judgement dropped: mode changed while judging, ' .. tostring(it.key))
     it.decision = nil -- switched while judging: nothing recorded
     return inbox.changed()
   end

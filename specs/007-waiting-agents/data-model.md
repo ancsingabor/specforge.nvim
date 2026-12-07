@@ -193,7 +193,7 @@ The [rules contract](contracts/rules.md).
 | --- | --- |
 | `mode` | `show` or `auto` |
 | `outcome` | `reply` (auto, sent), `proposed` (show, would reply) or `asked` |
-| `reason_code` | When asked: `judge_error`, `judge_timeout`, `judge_invalid`, `question_not_found`, `no_rule`, `rule_unknown`, `rule_disabled`, `plan_feature_unknown`, `plan_no_task`, `task_already_replied`, `consecutive_limit`, `mode_changed`, `rule_changed`, `action_busy` or `audit_unwritable` |
+| `reason_code` | When asked: `judge_error`, `judge_timeout`, `judge_invalid`, `question_not_found`, `no_rule`, `rule_unknown`, `rule_disabled`, `plan_feature_unknown`, `plan_no_task`, `task_already_replied`, `consecutive_limit`, `developer_replied` (the developer already replied in this turn; Review 1 S1), `mode_changed`, `rule_changed`, `action_busy` or `audit_unwritable` |
 | `rule` | `{list, id, kind, reply, plan}` as it was at the decision, or nil |
 | `reason`, `kind`, `judge` | From the judge result |
 | `facts` | The artifact facts |

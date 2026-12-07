@@ -1231,9 +1231,10 @@ case('W6: auto mode sends only a rule\'s reply under every limit; everything els
   end
   finish(P[7], CONTQ)
   eq(decided(P[7]).reason_code, 'consecutive_limit', 'the 6th asks')
-  -- 5. A developer reply (then "Not now" to the learning offer), then a 7th.
+  -- 5. A developer reply (no learning offer: S1 was named, the limit
+  -- stopped it; Review 1 L3), then a 7th.
   open_inbox(P[7])
-  answer('Yes, and also update the docs.', 'Send', 'Not now')
+  answer('Yes, and also update the docs.', 'Send')
   key('t')
   wait_until(function()
     return #inputs(P[7]) == 6 and #UI.queue == 0
@@ -1449,6 +1450,47 @@ end)
 ---------------------------------------------------------------------------
 -- W9: the audit trail and its view
 ---------------------------------------------------------------------------
+
+-- R1: fixes after Independent Review 1
+case('R1: no judge reply in a turn the developer answered; the reply prefill is not cut; one letter is not a question', function()
+  setup()
+  set_judge({ [A] = { mode = 'auto', judge = FAKE } })
+  local g = vim.deepcopy(vim.g.specforge)
+  g.inbox.confirm_ms = 300
+  vim.g.specforge = g
+  -- S1: the developer replies while the judge is still judging; the agent
+  -- does not take the reply up; the judge's S1 is then not sent, and asks.
+  FJ.script = { { match = 'SLOWCASE', result = pick('S1'), delay_ms = 1500 } }
+  finish(P[1], 'SLOWCASE: Should I continue with the next task?')
+  eq(reply_while(P[1], 'No, stop here.'), 'sent', 'the developer reply is sent')
+  local d = decided(P[1])
+  eq(d.reason_code, 'developer_replied', 'the judge asks instead of replying')
+  eq(#inputs(P[1]), 1, 'only the developer reply reached the pane')
+  local recs = records({ type = 'decision' })
+  check(#recs == 1 and recs[1].judge.reason_code == 'developer_replied', 'and the decision is recorded')
+  check(policy.decide({ max_consecutive = 3 }, { status = 'ok', rule = 'S1' }, { { id = 'S1', enabled = true } },
+    {}, { auto_since_dev = 0, auto_tasks = {}, developer_replied = true }).reason_code == 'developer_replied',
+    'decide: a developer reply in the turn asks')
+  -- S2: a long sent reply is prefilled whole (up to 500 characters).
+  local long = string.rep('Put the line into scratch-a.txt please. ', 8)
+  long = vim.trim(long)
+  local seen = {}
+  local orig = vim.ui.input
+  -- Accept the kind, then cancel at the reply after reading its prefill.
+  vim.ui.input = function(o, cb)
+    seen[o.prompt] = o.default
+    if o.prompt == 'Kind of question: ' then
+      return cb(o.default)
+    end
+    cb(nil)
+  end
+  rules.learn(A, { question = 'Which file?', kind = 'asks which file', reply = long })
+  vim.ui.input = orig
+  check(#long > 200, 'the reply is longer than 200 characters')
+  eq(seen['Reply: '], long, 'the reply prefilled whole')
+  -- L2: one letter on the screen is not a question.
+  check(not inbox.judge_question_ok('a') and inbox.judge_question_ok('Continue?'), 'minimum question length')
+end)
 
 case('W9: judge decisions, replies and rule changes recorded and shown; 006 and first-version lines kept; masked', function()
   setup()
