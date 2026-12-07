@@ -1113,7 +1113,7 @@ end
 
 --- Review 1 L2: the judge's question must have some substance, so that a
 --- single letter that happens to be on the screen does not count as found.
-M.MIN_JUDGE_QUESTION = 6
+M.MIN_JUDGE_QUESTION = 3
 
 function M.judge_question_ok(question)
   return type(question) == 'string' and vim.fn.strchars((squash(question):gsub('…$', ''))) >= M.MIN_JUDGE_QUESTION
@@ -1304,13 +1304,14 @@ end
 
 --- After a developer reply was sent on an item the judge left to them
 --- (judge on): offer once to save it as a rule (contracts/rules.md).
--- A rule was named but a limit or check stopped it: no offer (Review 1 L3).
-local RULE_NAMED = { rule_disabled = true, plan_feature_unknown = true, plan_no_task = true,
-  task_already_replied = true, consecutive_limit = true, developer_replied = true }
+-- The offer follows only when no rule was named or the judge could not
+-- decide; never when a named rule was stopped by a check (Review 1 L3, Review 2 L-b).
+local NO_RULE = { no_rule = true, rule_unknown = true, question_not_found = true,
+  judge_error = true, judge_timeout = true, judge_invalid = true }
 
 local function offer_learning(it, text)
   local d = type(it.decision) == 'table' and it.decision or nil
-  if not d or d.outcome ~= 'asked' or it.learn_offered or RULE_NAMED[d.reason_code] then
+  if not d or d.outcome ~= 'asked' or it.learn_offered or not NO_RULE[d.reason_code] then
     return
   end
   local ok, policy = pcall(require, 'specforge.policy')

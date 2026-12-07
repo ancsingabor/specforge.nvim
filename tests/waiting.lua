@@ -1489,7 +1489,8 @@ case('R1: no judge reply in a turn the developer answered; the reply prefill is 
   check(#long > 200, 'the reply is longer than 200 characters')
   eq(seen['Reply: '], long, 'the reply prefilled whole')
   -- L2: one letter on the screen is not a question.
-  check(not inbox.judge_question_ok('a') and inbox.judge_question_ok('Continue?'), 'minimum question length')
+  check(not inbox.judge_question_ok('a') and inbox.judge_question_ok('OK?') and inbox.judge_question_ok('Go on?'),
+    'minimum question length: one letter no, OK? yes')
 end)
 
 case('W9: judge decisions, replies and rule changes recorded and shown; 006 and first-version lines kept; masked', function()

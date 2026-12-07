@@ -36,7 +36,7 @@ Folder `0700`, files `0600`, atomic writes. Never in a repository. Format:
 
 ## Learning
 
-- **Offer** (once, after a developer reply is `sent` on a waiting item the judge left to them because no rule was named, judge on; not when a named rule was stopped by a check or limit, Review 1 L3): `Answer questions like this automatically next time?` → `Not now` / `Save as a rule…` (`Not now` first, so a stray Enter saves nothing; dogfooding T070).
+- **Offer** (once, after a developer reply is `sent` on a waiting item the judge left to them because no rule was named or the judge could not decide (reason `no_rule`, `rule_unknown`, `question_not_found`, `judge_error`, `judge_timeout` or `judge_invalid`), judge on; never when a named rule was stopped by a check or limit, Review 1 L3 and Review 2 L-b): `Answer questions like this automatically next time?` → `Not now` / `Save as a rule…` (`Not now` first, so a stray Enter saves nothing; dogfooding T070).
 - **Save flow** (from the offer, `m` on a waiting item in the inbox, or `m` on a reply row in the audit view):
   1. `Kind of question:` prefilled with the judge's suggested kind, or the question;
   2. `Reply:` prefilled with the reply sent, or empty;

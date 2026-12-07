@@ -276,4 +276,45 @@ The bodies of A2, W3 and W4 are unchanged since `298a892`; W1 changed only its h
 
 ## Independent Review 2
 
+**Reviewer:** an independent agent with no access to the implementer's reasoning, judging only against the 007 documents and the constitution. Probes used the fake Herdr server and fake judge under `/tmp/sfr2-007-*` with their own HOME and XDG folders and an empty `HERDR_PANE_ID`; real Herdr only through `tests/herdr_live.sh`; no network; repository unchanged; temp folders removed. Each probe was also run against `9729869` as a baseline.
+
+**State reviewed:** `112e4d3` (the Review 1 fixes), clean tree. Runners, 2026-12-07 (all run by the reviewer):
+- observer 29, reader 46, agents 18, workspaces 14: all passed;
+- inbox 10 and waiting 13, in each of 3 runs; no flaky failures;
+- `tests/offline.sh`: deny profile active, 29 + 46 + 18 + 14 + 10 + 13 passed;
+- `tests/herdr_live.sh`: Q-live-005, 006 and 007 ok (Herdr 0.9.5).
+
+**Review 1 findings:**
+- **S1: confirmed fixed (run).** Q1 (PR1 again): one input, the decision `asked / developer_replied`, one record; at `9729869`, two inputs. Q2 (PR1b): the decision is recorded; at `9729869`, none. Q3 (a restart while judging): the old judgement dropped with a debug line, the turn judged again, `developer_replied` taken from the audit history, one input; a second restart restored the decision; at `9729869`, a second input.
+- **S2: confirmed fixed (run, R1).**
+- **L2: confirmed fixed (run)**, but see L-a.
+- **L3: partly fixed (run)**; see L-b.
+- **L4: confirmed fixed (run).** Q3 wrote the debug line.
+
+**Regression checks (run, Q4):** a new turn of the same agent, also after a restart, is judged and replied to normally; a turn of another terminal with the same `completion_seq` is not affected; the learning offer still follows `no_rule` plus a developer reply.
+
+**Blockers:** none. **Should-fix:** none.
+
+**Low:**
+- **L-a. The 6-character minimum refuses real short questions** (inbox.lua `judge_question_ok`): `Push?`, `Go on?`, `OK?`, `继续吗？`. Probe Q6: auto mode, S1 named for "Go on?". The decision was `question_not_found`, the item showed no question, and the developer's first reply was refused with `question_changed`. At `9729869`, S1 was sent. Safe (it asks), but a regression for short questions. Suggestion: about 3 characters, or accept a match with the adapter's own reading or a whole screen line.
+- **L-b. L3 only partly fixed** (inbox.lua `RULE_NAMED`). The offer still follows `action_busy`, `rule_changed`, `mode_changed`, `audit_unwritable` and send refusals, where a named rule was also stopped (probe Q5). Harmless; unchanged since `9729869`.
+- **Note (by reading):** `developer_replied` is set when the `authorized` record is written, before the send, so a failed developer send also makes the judge ask. Safe.
+
+**Recommendation:** accept. L-a and L-b are Low, to fix or accept at the maintainer's choice.
+
+**Fixes after Review 2** (2026-12-07, at the maintainer's choice; no third review):
+- **L-a.** The minimum is now 3 non-space characters: "OK?", "Go on?" and "Push?" count, a single letter does not.
+- **L-b.** The learning offer follows only `no_rule`, `rule_unknown`, `question_not_found`, `judge_error`, `judge_timeout` and `judge_invalid`, and never a named rule stopped by a check.
+- **Runs:** observer 29, reader 46, agents 18, workspaces 14, inbox 10, waiting 13.
+
 ## Maintainer decision
+
+**Accepted** by the maintainer on 2026-12-07, after dogfooding (T070), Review 1 and Review 2. The final tested state is the commit that records this decision. These limitations are approved:
+- Review 1 L1: without Herdr's `completion_seq`, an idle→done flip and a restart can give one turn a new marker, so a non-plan rule's reply can be sent twice. Herdr 0.9.5 provides `completion_seq`.
+- Review 1 L5: rules files edited or removed by hand bypass the audit trail and the risky-step confirmation; the spec allows hand editing.
+- Review 2 note: a failed developer send also makes the judge ask ("you already replied in this turn"). Safe.
+- Dogfooding T2: rules belong to a project, not a feature; a feature-specific answer needs the feature named in the rule's kind.
+- Dogfooding T6: one show-mode turn had no decision record; not reproduced. The debug log (L4) can trace it if it recurs.
+- Follow-up for the UX slice (F1): make the agent's question stand out in the inbox view (T5).
+
+No third review. The branch is merged into `main`.
