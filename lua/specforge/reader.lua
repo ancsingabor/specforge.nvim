@@ -785,6 +785,13 @@ local function brief_explain(view, visual, force)
       return refuse(view, 'Select a word or phrase in the brief text (not a title, label, footer or reference list).')
     end
   end
+  -- a highlight ending in the next line's number or bullet ends with the
+  -- previous line's item text (Review 1 L2)
+  local fin = model.kinds[sel.finish[1]]
+  if sel.finish[1] > sel.start[1] and sel.finish[2] + 1 < fin.text_s then
+    local prev = model.kinds[sel.finish[1] - 1]
+    sel = vim.tbl_extend('force', sel, { finish = { sel.finish[1] - 1, prev.text_e - 1 } })
+  end
   local first, last = model.kinds[sel.start[1]], model.kinds[sel.finish[1]]
   -- byte columns, 1-based, of the highlight on its first and last lines;
   -- the item prefix is clipped, the reference list is refused unless the

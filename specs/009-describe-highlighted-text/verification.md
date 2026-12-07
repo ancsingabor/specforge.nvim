@@ -74,3 +74,9 @@ No SpecForge findings. SC-003 is met.
 - **N1.** `validate_passage` accepts a missing `notes` as `{}` and silently drops extra fields inside a note. The schema has `additionalProperties: false` on notes.
 - **N2.** An undetermined reply discards `meaning` and `notes` without checking their types. This matches the contract.
 - **N3.** The cross-section check runs before the empty check, the other way round from R3's order. This is not observable as a problem.
+
+**Fixes after Review 1** (2026-12-07, at the maintainer's go-ahead; L1, L3, N2 and N3 accepted, L1 as a follow-up):
+- **L2.** A brief highlight over several lines that ends in the next line's number or bullet now ends at the previous line's item text and is explained (`reader.brief_explain`).
+- **N1.** `validate_passage` now treats a missing `notes` and any extra field inside a note as `invalid result`, as the closed schema says.
+- **Follow-up for L1:** split list items into sentences when deciding whether a highlight is a passage, without changing the Feature 002 word identity.
+- **Tests:** P7 now also highlights from decision 1 to column 0 of decision 2 and expects the request `catalog within 5 s.`. Without the fix this case fails. P8 now also checks a missing `notes` and an extra note field. Runs: reader 54 passed; `tests/offline.sh` 29 + 54 + 18 + 14 + 10 + 13 passed.

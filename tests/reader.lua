@@ -2186,6 +2186,16 @@ test('P7: a brief highlight across two content lines is a passage; reaching into
   press('K')
   contains(tip_text(view), 'reference list', 'refused')
   eq(#requests(), 2, 'no request for the refusal')
+  -- Review 1 L2: ending in the next line's number keeps the previous line's text
+  fake('reply', explanation('távoli katalógus', 'távoli katalógus'), 'EXPLAIN')
+  brief_cursor(view, 'catalog within')
+  press('v')
+  row = find(view.brief_buf, 'Nothing is deleted')
+  vim.api.nvim_win_set_cursor(0, { row, 0 })
+  press('K')
+  idle(view)
+  eq(#requests(), 3, 'explained, not refused: ' .. tip_text(view))
+  eq(block_of(requests()[3].stdin, 'selection'), 'catalog within 5 s.', 'cut at the end of the previous item')
 end)
 
 test('P8: passage validation: undetermined, empty meaning, empty notes dropped, at most 8 notes, extra fields', function()
@@ -2207,6 +2217,12 @@ test('P8: passage validation: undetermined, empty meaning, empty notes dropped, 
   check(not r and err:find('unexpected field', 1, true), 'extra field invalid')
   r, err = provider.validate('passage', { meaning = 'ok', notes = 'x', undetermined = false })
   check(not r and err:find('invalid result', 1, true), 'non-list notes invalid')
+  -- Review 1 N1: the schema is closed and notes are required
+  r, err = provider.validate('passage', { meaning = 'ok', undetermined = false })
+  check(not r and err:find("'notes' must be a list", 1, true), 'missing notes invalid')
+  r, err = provider.validate('passage', { meaning = 'ok', undetermined = false,
+    notes = { { term = 'a', note = 'b', extra = 'c' } } })
+  check(not r and err:find("unexpected field 'notes[1].extra'", 1, true), 'extra note field invalid')
 end)
 
 ---------------------------------------------------------------------------

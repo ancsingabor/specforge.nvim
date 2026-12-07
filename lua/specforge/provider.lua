@@ -257,7 +257,7 @@ local function validate_passage(obj)
   if type(obj.meaning) ~= 'string' then
     return nil, "invalid result: field 'meaning' must be a string"
   end
-  local notes = obj.notes == nil and {} or obj.notes
+  local notes = obj.notes
   if type(notes) ~= 'table' or (next(notes) ~= nil and not vim.islist(notes)) then
     return nil, "invalid result: field 'notes' must be a list"
   end
@@ -269,6 +269,11 @@ local function validate_passage(obj)
   for i, n in ipairs(notes) do
     if type(n) ~= 'table' or type(n.term) ~= 'string' or type(n.note) ~= 'string' then
       return nil, string.format("invalid result: field 'notes[%d]' must have string 'term' and 'note'", i)
+    end
+    for k in pairs(n) do
+      if k ~= 'term' and k ~= 'note' then
+        return nil, string.format("invalid result: unexpected field 'notes[%d].%s'", i, tostring(k))
+      end
     end
     local term, note = clean(n.term), clean(n.note)
     if term ~= '' and note ~= '' and #out < M.MAX_NOTES then
