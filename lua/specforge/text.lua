@@ -402,6 +402,34 @@ function M.sentence_at(lines, row, col, sections)
   return nil, sec
 end
 
+--- The units of one section that overlap the inclusive range start..finish
+--- ({row 1-based, col 0-based}), in order, each with hash and section.
+--- Returns units, section; or nil, 'sections' when start and finish lie in
+--- different sections. A heading unit counts only when the range lies wholly
+--- inside it, so a linewise highlight that begins on a heading explains the
+--- body below it (Feature 009, research R2).
+function M.units_in_range(lines, start, finish, sections)
+  sections = sections or M.sections(lines)
+  local sec = M.section_at(sections, start[1])
+  if sec ~= M.section_at(sections, finish[1]) then
+    return nil, 'sections'
+  end
+  if not sec then
+    return {}, nil
+  end
+  local out = {}
+  for _, u in ipairs(M.unit_spans(lines, sec.range[1], sec.range[2])) do
+    local overlaps = before_or_equal(u.start, finish) and before_or_equal(start, u.finish)
+    local inside = before_or_equal(u.start, start) and before_or_equal(finish, u.finish)
+    if overlaps and (u.kind ~= 'heading' or inside) then
+      u.hash = sha256(u.text)
+      u.section = sec
+      out[#out + 1] = u
+    end
+  end
+  return out, sec
+end
+
 --- Every unit of a section as hash -> text (to tell an outdated entry from
 --- an entry for another sentence).
 function M.unit_hashes(lines, sec)

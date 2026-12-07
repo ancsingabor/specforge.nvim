@@ -24,7 +24,15 @@ M.TEXT = {
   outdated_brief = 'outdated: file changed · gS to regenerate',
   brief_keys = '[Enter] jump  [K] explain  [gS] regenerate  [q] close',
   outdated_explanation = 'outdated: explained for the earlier sentence “%s” · gK to explain again',
+  -- Feature 009 (contracts/reader.md)
+  outdated_passage = 'outdated: a sentence of this passage changed · gK to explain again',
+  empty = 'Empty selection: select a word, phrase or passage.',
+  blockwise = 'Blockwise selections cannot be explained: select text with v or V.',
+  sections = 'The selection spans more than one section. Select text within one section.',
+  too_long = 'The selection is longer than 5 sentences or 120 words. Use the file brief (gs) for longer text.',
 }
+M.MAX_SENTENCES = 5
+M.MAX_WORDS = 120
 M.UNDETERMINED = {
   hu = 'A jelentés ebből a szövegkörnyezetből nem állapítható meg.',
   de = 'Die Bedeutung lässt sich aus diesem Zusammenhang nicht bestimmen.',
@@ -239,41 +247,56 @@ local function word_selection(buf, win)
   return { text = word, start = { cur[1], s }, finish = { cur[1], e } }
 end
 
---- Read the active visual selection and leave visual mode.
+--- Read the active visual selection (characterwise or linewise) and leave
+--- visual mode. A linewise selection runs from column 0 of its first line to
+--- the end of its last line (Feature 009).
 local function visual_selection(buf)
   local mode = vim.fn.mode()
   local a, b = vim.fn.getpos('v'), vim.fn.getpos('.')
   vim.cmd('normal! \27')
-  if mode == 'V' then
-    return nil, 'Linewise selections cannot be explained: select a word or phrase within one sentence.'
-  end
   if mode == '\22' then
-    return nil, 'Blockwise selections cannot be explained: select a word or phrase within one sentence.'
+    return nil, M.TEXT.blockwise
   end
   local s, e = { a[2], a[3] - 1 }, { b[2], b[3] - 1 }
   if s[1] > e[1] or (s[1] == e[1] and s[2] > e[2]) then
     s, e = e, s
   end
   local last = vim.api.nvim_buf_get_lines(buf, e[1] - 1, e[1], false)[1] or ''
-  if e[2] >= #last then
+  if mode == 'V' then
+    s[2], e[2] = 0, math.max(#last - 1, 0)
+  elseif e[2] >= #last then
     e[2] = math.max(#last - 1, 0)
   elseif #last > 0 then
     e[2] = e[2] + (vim.str_utf_end(last, e[2] + 1) or 0)
   end
   local first = vim.api.nvim_buf_get_lines(buf, s[1] - 1, s[1], false)[1] or ''
   if #first == 0 or (s[1] == e[1] and #last == 0) then
-    return nil, 'Empty selection: select a word or phrase.'
+    return nil, M.TEXT.empty
   end
-  local parts = vim.api.nvim_buf_get_text(buf, s[1] - 1, s[2], e[1] - 1, math.min(e[2] + 1, #last), {})
-  local joined = text.squash(table.concat(parts, ' '))
+  local joined = M.range_text(buf, s, e)
   if joined == '' then
-    return nil, 'Empty selection: select a word or phrase.'
+    return nil, M.TEXT.empty
   end
-  return { text = joined, start = s, finish = e }
+  return { text = joined, start = s, finish = e, linewise = mode == 'V' }
+end
+
+--- Text of buf between inclusive positions s and e, whitespace squashed.
+function M.range_text(buf, s, e)
+  local last = vim.api.nvim_buf_get_lines(buf, e[1] - 1, e[1], false)[1] or ''
+  local parts = vim.api.nvim_buf_get_text(buf, s[1] - 1, s[2], e[1] - 1, math.min(e[2] + 1, #last), {})
+  return text.squash(table.concat(parts, ' '))
 end
 
 local function before_or_equal(x, y)
   return x[1] < y[1] or (x[1] == y[1] and x[2] <= y[2])
+end
+
+local function later(x, y)
+  return before_or_equal(x, y) and y or x
+end
+
+local function earlier(x, y)
+  return before_or_equal(x, y) and x or y
 end
 
 ---------------------------------------------------------------------------
@@ -313,7 +336,25 @@ local function tip_lines(model)
   end
   lines[#lines + 1] = model.selection
   local e = model.entry
-  if e then
+  if e and e.kind == 'passage' then
+    if model.state == 'outdated' then
+      lines[#lines + 1] = M.TEXT.outdated_passage
+    end
+    if model.nosource then
+      lines[#lines + 1] = 'no source: ' .. model.nosource
+    end
+    if e.undetermined then
+      lines[#lines + 1] = M.UNDETERMINED[e.language] or M.UNDETERMINED.en
+    else
+      lines[#lines + 1] = 'Explanation: ' .. (e.meaning or '')
+      for _, n in ipairs(type(e.notes) == 'table' and e.notes or {}) do
+        if type(n) == 'table' then
+          lines[#lines + 1] = string.format('• %s — %s', tostring(n.term), tostring(n.note))
+        end
+      end
+    end
+    lines[#lines + 1] = string.format('derived passage · %s · %s', e.language, fmt_time(e.generated_at))
+  elseif e then
     if model.state == 'outdated' then
       lines[#lines + 1] = string.format(M.TEXT.outdated_explanation, e.sentence or '?')
     end
@@ -355,7 +396,7 @@ local function show_tip(view, model, token)
     width = math.max(width, vim.fn.strdisplaywidth(l))
   end
   width = math.min(width, 72, math.max(20, vim.o.columns - 4))
-  local height = wrap_height(lines, width)
+  local height = math.min(wrap_height(lines, width), math.max(1, vim.o.lines - 4))
   if token and view.tip.win and vim.api.nvim_win_is_valid(view.tip.win) then
     set_lines(view.tip.buf, lines)
     view.tip.lines = lines
@@ -416,12 +457,16 @@ end
 
 --- Explain with a resolved context:
 --- { origin, heading_path, occurrence, section_text, selection, sentence,
----   sentence_hash, current } and opts { force }.
+---   sentence_hash, current } and opts { force }. A passage context
+--- (Feature 009) has kind = 'passage' and sentences, sentence_hashes in
+--- place of sentence; its sentence_hash is the passage identity hash.
 function M.explain_ctx(view, ctx, opts)
   opts = opts or {}
+  local passage = ctx.kind == 'passage'
   local code, name = languages.current()
   local art = store.artifact(view.project, view.relpath)
-  local state, entry, err = art:get_explanation(ctx.heading_path, ctx.occurrence, ctx.origin, ctx.selection, code,
+  local lookup = passage and art.get_passage or art.get_explanation
+  local state, entry, err = lookup(art, ctx.heading_path, ctx.occurrence, ctx.origin, ctx.selection, code,
     ctx.sentence_hash, ctx.current)
   local model = { selection = ctx.selection, entry = entry, state = state }
   if err then
@@ -442,9 +487,14 @@ function M.explain_ctx(view, ctx, opts)
     view.requests.explain:cancel()
   end
   local P = provider()
-  local prompt = P.explanation_prompt(code, name, ctx.selection, ctx.sentence, ctx.section_text)
+  local kind, prompt = 'explanation', nil
+  if passage then
+    kind, prompt = 'passage', P.passage_prompt(code, name, ctx.selection, ctx.sentences, ctx.section_text)
+  else
+    prompt = P.explanation_prompt(code, name, ctx.selection, ctx.sentence, ctx.section_text)
+  end
   local handle
-  handle = P.run('explanation', prompt, function(res, perr)
+  handle = P.run(kind, prompt, function(res, perr)
     if view.requests.explain == handle then
       view.requests.explain = nil
     end
@@ -459,6 +509,9 @@ function M.explain_ctx(view, ctx, opts)
       language = code, meaning = res.meaning,
       equivalent = res.equivalent, undetermined = res.undetermined, generated_at = store.now(),
     }
+    if passage then
+      new.kind, new.sentences, new.sentence_hashes, new.notes = 'passage', ctx.sentences, ctx.sentence_hashes, res.notes
+    end
     local saved, serr = art:put_explanation(new, entry and entry.sentence_hash or nil)
     show_tip(view, { selection = ctx.selection, entry = new, state = 'saved', save_error = not saved and serr or nil },
       token)
@@ -467,24 +520,54 @@ function M.explain_ctx(view, ctx, opts)
   return token
 end
 
---- Explain a selection {text, start, finish} in the source buffer.
+--- Explain the touched units {text, hash}: one unit is a word explanation
+--- (Feature 002); 2 to MAX_SENTENCES units within MAX_WORDS words are a
+--- passage (Feature 009). base: origin, heading_path, occurrence,
+--- section_text, current.
+local function explain_units(view, base, units, selection, opts)
+  local ctx = vim.tbl_extend('force', {}, base, { selection = selection })
+  if #units == 1 then
+    ctx.sentence, ctx.sentence_hash = units[1].text, units[1].hash
+    return M.explain_ctx(view, ctx, opts)
+  end
+  if #units > M.MAX_SENTENCES or text.word_count(selection) > M.MAX_WORDS then
+    return refuse(view, M.TEXT.too_long)
+  end
+  local sentences, hashes = {}, {}
+  for i, u in ipairs(units) do
+    sentences[i], hashes[i] = u.text, u.hash
+  end
+  ctx.kind, ctx.sentences, ctx.sentence_hashes = 'passage', sentences, hashes
+  ctx.sentence_hash = text.sha256(table.concat(hashes, '\n'))
+  return M.explain_ctx(view, ctx, opts)
+end
+
+--- Explain a selection {text, start, finish} in the source buffer. The
+--- highlight is clipped to the units it touches, never widened (research R2).
 function M.explain_source(view, sel, opts)
   if M.sync_buffer(view.buf, view.path) then
     return refuse(view, 'The file changed on disk and the view was reloaded. Select the text again.')
   end
   local lines = buf_lines(view.buf)
-  local unit = text.sentence_at(lines, sel.start[1], sel.start[2])
-  if not unit then
-    return refuse(view, 'Select a word or phrase inside a sentence.')
+  local units, sec = text.units_in_range(lines, sel.start, sel.finish)
+  if not units then
+    return refuse(view, M.TEXT.sections)
   end
-  if not before_or_equal(sel.finish, unit.finish) then
-    return refuse(view, 'The selection spans more than one sentence. Select a word or phrase within one sentence.')
+  if #units == 0 then
+    return refuse(view, M.TEXT.empty)
   end
-  local sec = unit.section
-  return M.explain_ctx(view, {
+  local s, f = later(sel.start, units[1].start), earlier(sel.finish, units[#units].finish)
+  local selection = sel.text
+  if not (vim.deep_equal(s, sel.start) and vim.deep_equal(f, sel.finish)) then
+    selection = M.range_text(view.buf, s, f)
+  end
+  if selection == '' then
+    return refuse(view, M.TEXT.empty)
+  end
+  return explain_units(view, {
     origin = 'source', heading_path = sec.heading_path, occurrence = sec.occurrence, section_text = sec.text,
-    selection = sel.text, sentence = unit.text, sentence_hash = unit.hash, current = text.unit_hashes(lines, sec),
-  }, opts)
+    current = text.unit_hashes(lines, sec),
+  }, units, selection, opts)
 end
 
 local function explain_key(view, visual, force)
@@ -679,6 +762,8 @@ local function brief_win_valid(view)
     and vim.api.nvim_win_get_buf(view.brief_win) == view.brief_buf
 end
 
+local CONTENT = { paragraph = true, decision = true, open_item = true }
+
 local function brief_explain(view, visual, force)
   local br, model = view.br, view.brief_model
   local win = vim.api.nvim_get_current_win()
@@ -691,34 +776,75 @@ local function brief_explain(view, visual, force)
   if not sel then
     return refuse(view, why)
   end
-  local info = model and model.kinds[sel.start[1]]
-  local content = { paragraph = true, decision = true, open_item = true }
-  if not (br and br.entry and info and content[info.kind]) then
+  if not (br and br.entry and model) then
     return refuse(view, 'Select a word or phrase in the brief text (not a title, label, footer or reference list).')
   end
-  if sel.finish[1] ~= sel.start[1] then
-    return refuse(view, 'The selection spans more than one line. Select a word or phrase within one sentence.')
+  for row = sel.start[1], sel.finish[1] do
+    local info = model.kinds[row]
+    if not (info and CONTENT[info.kind]) then
+      return refuse(view, 'Select a word or phrase in the brief text (not a title, label, footer or reference list).')
+    end
   end
-  local s, e = sel.start[2] + 1, sel.finish[2] + 1
-  if s < info.text_s or e > info.text_e then
+  -- a highlight ending in the next line's number or bullet ends with the
+  -- previous line's item text (Review 1 L2)
+  local fin = model.kinds[sel.finish[1]]
+  if sel.finish[1] > sel.start[1] and sel.finish[2] + 1 < fin.text_s then
+    local prev = model.kinds[sel.finish[1] - 1]
+    sel = vim.tbl_extend('force', sel, { finish = { sel.finish[1] - 1, prev.text_e - 1 } })
+  end
+  local first, last = model.kinds[sel.start[1]], model.kinds[sel.finish[1]]
+  -- byte columns, 1-based, of the highlight on its first and last lines;
+  -- the item prefix is clipped, the reference list is refused unless the
+  -- highlight is linewise (it then ends at the item text).
+  local s, e = math.max(sel.start[2] + 1, first.text_s), sel.finish[2] + 1
+  if sel.linewise then
+    e = math.min(e, last.text_e)
+  end
+  if sel.start[2] + 1 > first.text_e or e > last.text_e then
     return refuse(view, 'Select a word or phrase in the brief text, not in its reference list.')
   end
-  local item_text = info.item.text
-  local off_s, off_e = s - info.text_s + 1, e - info.text_s + 1
-  local sentence = item_text
-  local pos = 1
-  for _, sen in ipairs(text.split_sentences(item_text)) do
-    local a, b = item_text:find(sen, pos, true)
-    if a then
-      if off_s >= a and off_s <= b then
-        if off_e > b then
-          return refuse(view, 'The selection spans more than one sentence. Select a word or phrase within one sentence.')
+  if e < last.text_s or (sel.start[1] == sel.finish[1] and e < s) then
+    return refuse(view, 'Select a word or phrase in the brief text (not a title, label, footer or reference list).')
+  end
+  -- the sentences of each touched item that overlap the highlight
+  local units, us, ue = {}, nil, nil
+  for row = sel.start[1], sel.finish[1] do
+    local info = model.kinds[row]
+    local item_text = info.item.text
+    local off_s = row == sel.start[1] and s - info.text_s + 1 or 1
+    local off_e = row == sel.finish[1] and e - info.text_s + 1 or #item_text
+    local found, located, pos = false, false, 1
+    for _, sen in ipairs(text.split_sentences(item_text)) do
+      local a, b = item_text:find(sen, pos, true)
+      if a then
+        located, pos = true, b + 1
+        if a <= off_e and b >= off_s then
+          found = true
+          units[#units + 1] = { text = sen, hash = text.sha256(sen) }
+          us = us or { row, info.text_s + a - 2 }
+          ue = { row, info.text_s + b - 2 }
         end
-        sentence = sen
-        break
       end
-      pos = b + 1
     end
+    if not located then -- the item's text could not be split in place
+      units[#units + 1] = { text = item_text, hash = text.sha256(item_text) }
+      us = us or { row, info.text_s - 1 }
+      ue = { row, info.text_e - 1 }
+    end
+  end
+  -- the highlighted item text only, clipped to the touched sentences: never
+  -- a line's prefix or reference list
+  local hs, he = later({ sel.start[1], s - 1 }, us), earlier({ sel.finish[1], e - 1 }, ue)
+  local pieces = {}
+  for row = hs[1], he[1] do
+    local info = model.kinds[row]
+    local a = row == hs[1] and hs[2] or info.text_s - 1
+    local b = row == he[1] and he[2] or info.text_e - 1
+    pieces[#pieces + 1] = M.range_text(view.brief_buf, { row, a }, { row, b })
+  end
+  local selection = text.squash(table.concat(pieces, ' '))
+  if selection == '' then
+    return refuse(view, M.TEXT.empty)
   end
   local body = brief.brief_text(br.entry)
   local current = {}
@@ -727,10 +853,9 @@ local function brief_explain(view, visual, force)
       current[text.sha256(sen)] = sen
     end
   end
-  return M.explain_ctx(view, {
-    origin = 'brief', heading_path = M.BRIEF_HEADING, occurrence = 1, section_text = body, selection = sel.text,
-    sentence = sentence, sentence_hash = text.sha256(sentence), current = current,
-  }, { force = force })
+  return explain_units(view, {
+    origin = 'brief', heading_path = M.BRIEF_HEADING, occurrence = 1, section_text = body, current = current,
+  }, units, selection, { force = force })
 end
 
 local function brief_enter(view)
@@ -765,14 +890,14 @@ local function ensure_brief_window(view)
   if not (view.brief_buf and vim.api.nvim_buf_is_valid(view.brief_buf)) then
     view.brief_buf = scratch('specforge://brief/' .. view.buf, 'specforge-brief')
     local b = view.brief_buf
-    local function map(modes, lhs, fn)
-      vim.keymap.set(modes, lhs, fn, { buffer = b, nowait = true, silent = true })
+    local function map(modes, lhs, fn, desc)
+      vim.keymap.set(modes, lhs, fn, { buffer = b, nowait = true, silent = true, desc = desc })
     end
     map('n', '<CR>', function() brief_enter(view) end)
-    map('n', 'K', function() brief_explain(view, false, false) end)
-    map('x', 'K', function() brief_explain(view, true, false) end)
-    map('n', 'gK', function() brief_explain(view, false, true) end)
-    map('x', 'gK', function() brief_explain(view, true, true) end)
+    map('n', 'K', function() brief_explain(view, false, false) end, 'SpecForge: explain word')
+    map('x', 'K', function() brief_explain(view, true, false) end, 'SpecForge: explain selection or passage')
+    map('n', 'gK', function() brief_explain(view, false, true) end, 'SpecForge: explain again')
+    map('x', 'gK', function() brief_explain(view, true, true) end, 'SpecForge: explain selection or passage again')
     map('n', 'gS', function() M.brief(view, { force = true }) end)
     map('n', 'q', function()
       if view.tip then
@@ -983,9 +1108,9 @@ function M.attach(buf, project, relpath)
       vim.keymap.set(modes, lhs, fn, { buffer = buf, nowait = true, silent = true, desc = desc })
     end
     map('n', 'K', function() explain_key(view, false, false) end, 'SpecForge: explain word')
-    map('x', 'K', function() explain_key(view, true, false) end, 'SpecForge: explain selection')
+    map('x', 'K', function() explain_key(view, true, false) end, 'SpecForge: explain selection or passage')
     map('n', 'gK', function() explain_key(view, false, true) end, 'SpecForge: explain again')
-    map('x', 'gK', function() explain_key(view, true, true) end, 'SpecForge: explain selection again')
+    map('x', 'gK', function() explain_key(view, true, true) end, 'SpecForge: explain selection or passage again')
     map('n', 'gs', function() M.brief(view) end, 'SpecForge: file brief')
     map('n', 'gS', function() M.brief(view, { force = true }) end, 'SpecForge: regenerate file brief')
     vim.api.nvim_create_autocmd('BufWipeout', {

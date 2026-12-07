@@ -43,6 +43,26 @@ M.SCHEMAS = {
     required = { 'meaning', 'equivalent', 'undetermined' },
     additionalProperties = false,
   },
+  -- Feature 009: a plain-terms explanation of a highlighted passage.
+  passage = {
+    type = 'object',
+    properties = {
+      meaning = { type = 'string' },
+      notes = {
+        type = 'array',
+        maxItems = 8,
+        items = {
+          type = 'object',
+          properties = { term = { type = 'string' }, note = { type = 'string' } },
+          required = { 'term', 'note' },
+          additionalProperties = false,
+        },
+      },
+      undetermined = { type = 'boolean' },
+    },
+    required = { 'meaning', 'notes', 'undetermined' },
+    additionalProperties = false,
+  },
   -- Feature 007 (amended): the AI judge's answer (contracts/judge.md).
   judge = {
     type = 'object',
@@ -218,6 +238,51 @@ local function validate_brief(obj)
   return { what_it_is = what, decisions = decisions, open_items = open_items }
 end
 
+M.MAX_NOTES = 8
+
+--- Passage result (Feature 009, contracts/provider.md): exactly the schema's
+--- fields; notes with an empty term or note are dropped, at most 8 kept.
+local function validate_passage(obj)
+  for k in pairs(obj) do
+    if k ~= 'meaning' and k ~= 'notes' and k ~= 'undetermined' then
+      return nil, "invalid result: unexpected field '" .. tostring(k) .. "'"
+    end
+  end
+  if type(obj.undetermined) ~= 'boolean' then
+    return nil, "invalid result: field 'undetermined' must be true or false"
+  end
+  if obj.undetermined then
+    return { meaning = '', notes = {}, undetermined = true }
+  end
+  if type(obj.meaning) ~= 'string' then
+    return nil, "invalid result: field 'meaning' must be a string"
+  end
+  local notes = obj.notes
+  if type(notes) ~= 'table' or (next(notes) ~= nil and not vim.islist(notes)) then
+    return nil, "invalid result: field 'notes' must be a list"
+  end
+  local meaning = clean(obj.meaning)
+  if meaning == '' then
+    return nil, "invalid result: field 'meaning' is empty"
+  end
+  local out = {}
+  for i, n in ipairs(notes) do
+    if type(n) ~= 'table' or type(n.term) ~= 'string' or type(n.note) ~= 'string' then
+      return nil, string.format("invalid result: field 'notes[%d]' must have string 'term' and 'note'", i)
+    end
+    for k in pairs(n) do
+      if k ~= 'term' and k ~= 'note' then
+        return nil, string.format("invalid result: unexpected field 'notes[%d].%s'", i, tostring(k))
+      end
+    end
+    local term, note = clean(n.term), clean(n.note)
+    if term ~= '' and note ~= '' and #out < M.MAX_NOTES then
+      out[#out + 1] = { term = term, note = note }
+    end
+  end
+  return { meaning = meaning, notes = out, undetermined = false }
+end
+
 --- Validate a decoded result. Returns result or nil, error naming the field.
 function M.validate(kind, obj)
   if type(obj) ~= 'table' or vim.islist(obj) and #obj > 0 then
@@ -245,6 +310,8 @@ function M.validate(kind, obj)
       return nil, "invalid result: field 'equivalent' is empty"
     end
     return { meaning = meaning, equivalent = equivalent, undetermined = false }
+  elseif kind == 'passage' then
+    return validate_passage(obj)
   elseif kind == 'judge' then
     -- Exactly the schema's fields (Feature 007 amendment); anything else
     -- is invalid. Characters are counted in pure Lua: this runs in a fast
@@ -448,6 +515,29 @@ function M.explanation_prompt(language_code, language_name, selection, sentence,
     '',
     block(tag, 'selection', selection),
     block(tag, 'sentence', sentence),
+    block(tag, 'section', section_text),
+  }, '\n')
+end
+
+--- Passage prompt (Feature 009): instructions, helper language, the
+--- highlighted text, the sentences it touches and the section text.
+function M.passage_prompt(language_code, language_name, selection, sentences, section_text)
+  local joined = table.concat(sentences, '\n')
+  local tag = marker(selection, joined, section_text)
+  local lang = string.format('%s (%s)', language_name, language_code)
+  return table.concat({
+    'You help a developer understand a passage of an English software specification.',
+    data_rule(tag),
+    '',
+    string.format('Explain what the selected passage says. Answer in %s.', lang),
+    string.format('- "meaning": 2 to 4 sentences in %s that explain in plain terms what the passage says and why it matters here. Do not translate the passage.', lang),
+    string.format('- "notes": only for hard words and abbreviations in the passage, at most %d. Each note has the English "term" as written and a short "note" in %s. Leave the list empty if nothing needs a note.', M.MAX_NOTES, lang),
+    '- Keep requirement IDs, file paths, commands, code identifiers and quoted labels unchanged.',
+    '- If the sentences and section do not determine the meaning, set "undetermined" to true, leave "meaning" empty and "notes" empty. Do not guess.',
+    'Reply with only a JSON object: {"meaning": "...", "notes": [{"term": "...", "note": "..."}], "undetermined": false}',
+    '',
+    block(tag, 'selection', selection),
+    block(tag, 'sentences', joined),
     block(tag, 'section', section_text),
   }, '\n')
 end
