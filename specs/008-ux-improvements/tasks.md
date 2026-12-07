@@ -24,7 +24,7 @@ Story mapping (spec priority order): **US1** inbox question highlight (T5, P1) Â
 
 - [ ] T002 In `lua/specforge/ui.lua`, implement `M.setup()`:
   - for each style, `nvim_set_hl(0, name, { link = link, default = true })`;
-  - build `SpecForgeQuestion` as `{ bg = <Visual's bg, else CursorLine's bg>, bold = true, default = true }`, read through `nvim_get_hl(0, { name = 'Visual', link = false })` (research R2);
+  - build `SpecForgeQuestion` as `{ bg = <Visual's bg, else CursorLine's bg>, bold = true }`, read through `nvim_get_hl(0, { name = 'Visual', link = false })` (research R2). Remember the attributes last set: set the group (without `default`) only when it is empty or still equals them, so a developer's or colourscheme's definition wins and SpecForge's own band follows a new `Visual`;
   - create one `ColorScheme` autocommand in augroup `SpecForgeUI` (clear = true) that runs the same definitions again;
   - make it idempotent.
 - [ ] T003 In `lua/specforge/ui.lua`, implement:
@@ -70,7 +70,7 @@ Story mapping (spec priority order): **US1** inbox question highlight (T5, P1) Â
 
 - [ ] T009 [P] [US2] In `tests/support.lua`, let the fake server's `agent.start`:
   - move the agent through `launch_pending = true`, then `idle`, after a configurable delay (default 300 ms);
-  - support `opts.after_start = 'blocked'`, which leaves it `blocked` with a numbered menu on its screen.
+  - support `opts.after_start = 'blocked'`, which leaves it `blocked` with a numbered menu on its screen, and `opts.after_start = 'done'`, which reports `done` with an empty input box.
 
   Also make `pane.send_input` recordable and able to fail on demand, reusing the inbox's existing recording if there is one.
 - [ ] T010 [US2] Add U4 to `tests/workspaces.lua`. Configure `agent = { kind = 'claude' }` and run a start with the agent. Assert:
@@ -82,6 +82,7 @@ Story mapping (spec priority order): **US1** inbox question highlight (T5, P1) Â
   - (a) `agent = { kind = 'generic-x' }` with no template: no `pane.send_input`;
   - (b) `start_line = ''`: no send;
   - (c) `after_start = 'blocked'`: no send, reason "not ready (blocked)";
+  - (c2) `after_start = 'done'` (an idle agent in an unfocused pane): the line is typed, not copied;
   - (d) the send fails: one send, and no retry;
   - (e) `A` (`start_agent`) on an existing feature: no send and no register change.
 
@@ -93,8 +94,8 @@ Story mapping (spec priority order): **US1** inbox question highlight (T5, P1) Â
 - [ ] T013 [US2] In `lua/specforge/workspaces.lua` `validate_agent`, accept an optional `start_line`: a string of at most 256 characters with no control characters (`%c`), else return the reason "agent start_line must be one line of at most 256 characters". Keep it in the returned config. Update the `agent_config` comment.
 - [ ] T014 [US2] In `lua/specforge/workspaces.lua`, add `M.START_LINE_READY_MS = 30000`, `M.START_LINE_POLL_MS = 500` and `local function step_start_line(name, cfg)` per [contracts/start-line.md](contracts/start-line.md):
   1. Resolve the template: `cfg.start_line` if it is a string (`''` means skipped, "start line turned off"); else the preset module for `cfg.kind`, chosen the way `inbox.lua` picks adapters (not when `inbox.adapters[kind] == false`), and its `start_line`; else skipped, "no start line for this agent". Replace `{name}` with plain text.
-  2. Poll `herdr.fresh_snapshot` through `await` until the pane's agent has `launch_pending ~= true` and `agent_status == 'idle'`. Stop early as skipped on `blocked`, `working`, `done` or a missing pane, with reason "the agent was not ready (<state>)", and after the time limit with reason "the agent was not ready within 30 s".
-  3. If the preset has `start_ready`, run `herdr.read_pane(pane, 'visible')`. A falsy result means skipped, "the agent is showing a prompt".
+  2. Poll `herdr.fresh_snapshot` through `await` until the pane's agent has `launch_pending ~= true` and `agent_status` is `idle` or `done` (Herdr shows an idle agent in an unfocused pane as `done`). Keep polling on `working`, `starting` and `unknown`. Stop early as skipped on `blocked`, `ended` or a missing pane, with reason "the agent was not ready (<state>)"; on a snapshot error with "Herdr went away (<error>)"; and after the time limit with "the agent was not ready within 30 s".
+  3. If the preset has `start_ready`, run `herdr.read_pane(pane, 'visible')`. A falsy result means skipped, "the agent is showing a prompt or its input is not empty".
   4. Run `act(ctx.token, 'pane.send_input', { pane_id = pane, text = line })` with no `keys`. An error means skipped with `error_text(err)`. Never retry.
 
   Store `ctx.start_line = { state, line, pane_id, reason }`. Append the step after `step_focus()` in `M.start` only when `opts.agent`, and keep `ctx.root_pane` for it. Add `start_line = 'start line'` to `STEP_TEXT`, and include `ctx.start_line` in the outcome as `out.start_line`. If an earlier step failed, set `out.start_line = { state = 'copied', line = <resolved or default line>, reason = 'the start did not finish' }`.

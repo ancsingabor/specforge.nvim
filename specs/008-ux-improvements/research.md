@@ -21,7 +21,7 @@ Sources: the code on `main` at `f6244cc`, the 004–007 contracts, and the maint
 
 ## R2 — The question style: a background band plus bold
 
-- **Decision:** `SpecForgeQuestion` cannot be a plain link, because a link cannot add bold. `ui.lua` therefore builds it from the current `Visual` group: it takes `Visual`'s background, or `CursorLine`'s if `Visual` has none, and adds `bold = true`. It is rebuilt on `ColorScheme`, also with `default = true`. The mark covers the whole line (`line_hl_group`), so a wrapped question reads as one band (clarification Q1).
+- **Decision:** `SpecForgeQuestion` cannot be a plain link, because a link cannot add bold. `ui.lua` therefore builds it from the current `Visual` group: it takes `Visual`'s background, or `CursorLine`'s if `Visual` has none, and adds `bold = true`. It is rebuilt on `ColorScheme`. `default = true` alone would keep SpecForge's own stale band when a colourscheme does not run `:hi clear`, so `ui.lua` remembers the attributes it last set: if the group still holds exactly those (or nothing), it is redefined without `default`; if it holds anything else, that is the developer's or the colourscheme's definition and is left alone (FR-002). The mark covers the whole line (`line_hl_group`), so a wrapped question reads as one band (clarification Q1).
 - **Rationale:** this keeps the spirit of "follows the colourscheme" (FR-001) and gives the clarified look in any theme.
 - **Alternative considered:** two stacked groups, a `Visual` line highlight plus a bold text highlight. Rejected: two marks per line, and it looks the same.
 
@@ -48,11 +48,11 @@ Sources: the code on `main` at `f6244cc`, the 004–007 contracts, and the maint
 
 - **Decision:** add a new start step, `start_line`, after `agent` and `focus` in `workspaces.start`. Only `n` → "Start with agent" adds it (clarification Q5). The step runs inside the same action token. It:
   1. resolves the template (R5). With no template it is skipped, with the reason "no start line for this agent";
-  2. polls `herdr.fresh_snapshot` every 500 ms, for up to `START_LINE_READY_MS` = 30 s, until the new agent's pane reports `idle` with `launch_pending` false;
+  2. polls `herdr.fresh_snapshot` every 500 ms, for up to `START_LINE_READY_MS` = 30 s, until the new agent's pane reports `idle` or `done` with `launch_pending` false. Herdr shows an idle agent in an unfocused pane as `done` (006 live finding), which happens as soon as the developer switches back to Neovim. `working`, `starting` and `unknown` keep it polling, since an agent can look busy while it boots. It gives up at once on `blocked`, `ended`, a missing pane, or a snapshot error (Herdr went away);
   3. if the agent's adapter defines `start_ready(screen)`, reads the pane (`visible`) once and asks it. The `claude` preset says yes only when its input box is at the bottom and no numbered menu is shown;
   4. sends one `pane.send_input { pane_id, text = line }`, with no `keys`, so nothing is submitted.
 
-  Any other state (`blocked`, `working`, `ended`, or a time-out), a `start_ready` "no", or a send error makes the step **skipped** with a reason. It is never failed. The rest of the start stays valid, and the dashboard copies the line to the register (FR-014). There is no retry (III).
+  `blocked`, `ended`, a missing pane, a snapshot error, the time-out, a `start_ready` "no", or a send error makes the step **skipped** with a reason. It is never failed. The rest of the start stays valid, and the dashboard copies the line to the register (FR-014). There is no retry (III).
 - **Rationale:**
   - **Safety:** a new worktree can make Claude Code show its folder-trust menu first. In Claude Code's menus a number key answers at once (006 R4, confirmed). Feature names hold digits (`012-…`), so typing into that menu could choose an option. Herdr reports such a menu as `blocked`, and the preset's `start_ready` double-checks. Typing therefore happens only into an empty input box.
   - **Agnostic:** the generic path needs only Herdr's state. The screen check is an optional preset function.

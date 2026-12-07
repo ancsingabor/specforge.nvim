@@ -41,7 +41,7 @@ The developer opens an inbox item. The agent's own text (its question, its choic
 
 1. **Given** an open inbox item, **When** it is shown, **Then** the question lines use the question style, the choices and recent output use the agent-text style, and SpecForge's headings, labels, judge/decision lines and key hints use neither.
 2. **Given** a question that wraps over several lines, **When** it is shown, **Then** every wrapped line uses the question style, and the line after the question does not.
-3. **Given** the inbox list and the dashboard's Inbox section, **When** items are listed, **Then** the question excerpt on each line uses the question style and the rest of the line does not.
+3. **Given** the dashboard's Inbox section, **When** items are listed, **Then** the question excerpt on each line uses the question style and the rest of the line does not. The inbox view's own list shows no excerpt; only its `!` or `?` mark is styled.
 4. **Given** agent text that contains control characters or text that looks like SpecForge's own markers, **When** it is shown, **Then** it is sanitized as before and still styled as agent text. It never changes styles or the layout of SpecForge's own lines.
 
 ---
@@ -73,7 +73,7 @@ On the dashboard, each agent state has its own colour, features with at least on
 
 **Acceptance Scenarios**:
 
-1. **Given** agents in each state (blocked, waiting, working, idle, done, starting, unknown, ended), **When** the dashboard is shown, **Then** each agent's state word uses its state's style. With the defaults (FR-004), blocked is error-coloured, waiting warning-coloured, and unknown and ended comment-grey.
+1. **Given** agents in each state (blocked, waiting, working, idle, done, starting, unknown, ended), **When** the dashboard is shown, **Then** each agent's state word uses its state's style, and the 007 waiting mark (`?`) in the Inbox section uses the waiting style. With the defaults (FR-004), blocked is error-coloured, waiting warning-coloured, and unknown and ended comment-grey.
 2. **Given** a feature with at least one agent and one with none, **When** the dashboard is shown, **Then** the first feature's row uses the "feature with agents" style and the second does not.
 3. **Given** artifact rows, **When** the dashboard is shown, **Then** they use a dimmed style, and the row under the cursor stays readable.
 4. **Given** a colourscheme or the developer defines one of SpecForge's named styles, **When** the dashboard or inbox is shown, **Then** that definition is used, and changing the colourscheme does not remove SpecForge's defaults.
@@ -100,7 +100,7 @@ The developer sees in Herdr's sidebar that agents are grouped by Herdr workspace
 
 - A colourscheme is loaded or changed while the dashboard or inbox is open: SpecForge's default styles are restored without overriding the developer's own definitions.
 - A terminal without true colour or with a monochrome theme: every state and role still has its word or marker, so nothing depends on colour alone.
-- The agent is ready but the developer has already focused its pane and started typing before the start line arrives: SpecForge sends only the start line and never clears or submits the developer's input. The developer is told the line was typed.
+- The agent is ready but the developer has already focused its pane and started typing before the start line arrives: SpecForge never clears or submits the developer's input. When the preset can see the input box is not empty (the `claude` preset can), nothing is typed, the line is copied, and the message says why. A preset without that check types the line after the developer's text, and the message says it was typed.
 - The developer starts two features with agents at once: each line goes only to the agent started for that feature.
 - The developer adds an agent to an existing feature with `A`: the agent starts plain. Nothing is typed and nothing is copied, as today.
 - An inbox question longer than the screen: the question style covers all of it, and the existing bounds on shown text still apply.
@@ -126,7 +126,7 @@ The developer sees in Herdr's sidebar that agents are grouped by Herdr workspace
 
 - **FR-007**: In the inbox detail view, the lines holding the agent's question MUST use the question style: a subtle background band across the whole line, plus bold. By default the band links to the editor's visual-selection or cursor-line style. Every other line of agent-provided text (choices, recent output, context) MUST use the agent-text style, which is a softer colour with no background.
 - **FR-008**: SpecForge's own lines in the inbox (headings, labels, judge and decision lines, notices, key hints) MUST use neither the question style nor the agent-text style.
-- **FR-009**: In the inbox list and the dashboard's Inbox section, the question excerpt MUST use the question style.
+- **FR-009**: In the dashboard's Inbox section, the question excerpt MUST use the question style. The inbox view's list shows no excerpt, so only its `!` or `?` mark is styled (FR-004).
 - **FR-010**: Styling MUST apply after sanitizing and MUST depend only on where SpecForge placed the text, never on what the agent text contains.
 
 **Hand the next step to the new agent (F3)**
