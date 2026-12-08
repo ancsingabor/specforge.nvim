@@ -84,3 +84,33 @@
 - Agent rows say how they were placed: `[by tag]`, `[by branch]`, `[by current feature]`.
 - The `?` legend explains those three and `Herdr: <name>`.
 - Tests: only expected strings changed (agents, workspaces). All suites pass: agents 20, workspaces 16, inbox 11, waiting 13, observer 29, reader 54.
+
+## Independent Review 1
+
+**Reviewer:** an independent agent. It had no access to the implementer's reasoning and judged only against the 008 documents and the constitution. It ran headless with HOME and XDG folders isolated in a session scratch folder, used only the fake Herdr, had no network access, never ran the `herdr` CLI and never connected to a real Herdr socket. The repository was left unchanged. Four probes: multibyte columns, focus and highlight attributes; `start_ready` screens; FR-016 with a long feature name.
+
+**State reviewed:** `bffafb2`. Runners, 2026-12-08: observer 29, reader 54, agents 20, workspaces 16, inbox 11, waiting 13 passed; `tests/offline.sh` deny profile active, all passed. `tests/herdr_live.sh` was not run: its cleanup calls `herdr server stop`, and the reviewer could not confirm that it reaches only the isolated socket. The reviewer read Q-live-008 and relied on the recorded `Q-live-008 ok`.
+
+**Requirements:** FR-001 to FR-007, FR-009 to FR-015, FR-017, FR-018, SC-003 and SC-006 met. FR-008 and FR-016 are partly met (S2, S1). SC-001, SC-002, SC-004 and SC-005 are met by the dogfooding record.
+
+**Checked and holding:** the readiness gate (states that keep polling, states that skip at once, timeout after each poll, one `start_ready`, a read error counts as no); a single send with no keys under the live token, nothing sent when an earlier step fails, no `start_line` step in `A`; `claude.start_ready` true and false screens (boxed and ruled input, no-break space, tips list, `Try "…"`; typed text, `> 1. do this`, unboxed trust menu, shell prompt, empty screen); exact extmark columns with `▸ ▾ · … é`; a label equal to the feature after sanitizing adds nothing; position-only marks; `A`'s fresh early check; `validate_snapshot` with a missing or null label; vendor names only in the adapter (and L4).
+
+**Blockers:** none.
+
+**Should-fix:**
+- **S1. Feature names over 40 characters always get a "Herdr:" suffix.** `agents.lua` stores the label already cut to 40, and `dashboard.lua` compares the cut text with the feature. A 45-character feature with an identical label shows `· Herdr: 011-describe-highlighted-text-in-the-ed…`. Fix: compare the sanitized, uncut label; cut only for display.
+- **S2. SpecForge's own placeholders use the question style.** The inbox notice "question not read — press f to see the pane" is tagged `SpecForgeQuestion`, and on the dashboard `line_for` returns a question range for `(reading…)`, `(question not read)` and `(question could not be read)`. FR-008 says notices use neither style. Fix: no tag on the notice; `line_for` returns no range for placeholders.
+- **S3. The cursor can stay pinned to the feature row.** After a typed start, while the agent row is not listed, every render moves the cursor to the feature row, until the agent row appears. If it never appears (feature collapsed, pane closed, Herdr uncertain), the developer's cursor keeps being pulled back. Fix: use the fallback once, then clear it.
+
+**Limitations:**
+- **L1.** A `pane.send_input` with no reply is reported as copied, though the line may already be typed; pasting would duplicate it. The message could say "may already be typed".
+- **L2.** The readiness wait holds the action token up to about 30 s, so inbox answers are refused with "another action is running" meanwhile (by contract).
+- **L3.** `start_ready` is a heuristic (`Try "…"` counts as empty), with a small race if the developer types between the read and the send.
+- **L4.** The copied fallback `/speckit-specify SPECIFY_FEATURE_DIRECTORY=specs/<name> ` for an agent with no template is Spec Kit / Claude syntax in the core. It comes from 005 and the spec keeps "today's behaviour", but it sits in tension with FR-011.
+- **L5.** A very slow start (all steps plus the 30 s wait) could approach `herdr.ACTION_MAX_MS` (120 s); past it, the start's last request would fail as an internal step.
+
+**Notes:**
+- **N1.** `SpecForgeQuestion` copies only the GUI background, so with `notermguicolors` it is bold with no band. Copy `ctermbg` too.
+- **N2.** Dashboard notifications print to stderr in the headless suites (harmless; the observer suite silences them).
+- **N3.** A start without an agent still says "Next step copied: …" with no reason, as scenario 2 asks.
+- **N4.** When a dashboard Inbox line is cut inside the excerpt, the `…` is drawn in the question band too.
