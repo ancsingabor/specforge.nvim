@@ -739,6 +739,12 @@ test('U1: state words, active feature ids and artifact rows are styled; override
     check(next(vim.api.nvim_get_hl(0, { name = sdef[1] })) ~= nil, sdef[1] .. ' defined after :colorscheme')
   end
   check(vim.api.nvim_get_hl(0, { name = 'SpecForgeQuestion' }).bold, 'question style defined after :colorscheme')
+  -- Review 1 N1: the band has a 256-colour background too.
+  vim.cmd('highlight Visual guibg=#202020 ctermbg=17')
+  vim.cmd('highlight clear SpecForgeQuestion')
+  ui.setup()
+  local q = vim.api.nvim_get_hl(0, { name = 'SpecForgeQuestion' })
+  eq({ q.bg, q.ctermbg }, { 0x202020, 17 }, 'question band: GUI and cterm backgrounds')
   -- Dim: Comment's colour without its italic, rebuilt on :colorscheme; an override wins.
   vim.cmd('highlight Comment guifg=#123456 gui=italic')
   ui.setup()
@@ -768,7 +774,8 @@ test('U1: state words, active feature ids and artifact rows are styled; override
 end)
 
 test('U2: an agent row names its Herdr workspace only when it differs from the feature', function()
-  local P = make_checkout('u2', { features = { '003-a', '004-b', '005-c' } })
+  local LONGF = '006-' .. string.rep('y', 41) -- 45 characters, a name n accepts
+  local P = make_checkout('u2', { features = { '003-a', '004-b', '005-c', LONGF } })
   register(P)
   local long = string.rep('x', 60)
   F = fake_herdr({ snapshot = snapshot({
@@ -776,18 +783,21 @@ test('U2: an agent row names its Herdr workspace only when it differs from the f
     pane('w2:p1', 'w2', { agent = 'claude', status = 'idle', cwd = P, token = '004-b' }),
     pane('w3:p1', 'w3', { agent = 'claude', status = 'idle', cwd = P, token = '005-c' }),
     pane('w4:p1', 'w4', { agent = 'claude', status = 'idle', cwd = P, token = '005-c' }),
+    pane('w5:p1', 'w5', { agent = 'claude', status = 'idle', cwd = P, token = LONGF }),
   }, {
     { workspace_id = 'w1', label = '003-a', tokens = vim.empty_dict() },
     { workspace_id = 'w2', label = 'sf-dogfood', tokens = vim.empty_dict() },
     { workspace_id = 'w3', label = long, tokens = vim.empty_dict() },
     { workspace_id = 'w4', label = 'ab\27[31mcd\tef', tokens = vim.empty_dict() },
+    { workspace_id = 'w5', label = LONGF, tokens = vim.empty_dict() },
   }) })
   F.start()
   open_dashboard()
   expand_all()
   wait_until(function()
     expand_all()
-    return feature_text(P, '005-c'):find('(pane w4:p1)', 1, true) and not has('not yet observed')
+    return feature_text(P, '005-c'):find('(pane w4:p1)', 1, true) and feature_text(P, LONGF):find('(pane w5:p1)', 1, true)
+      and not has('not yet observed')
   end, 5000, 'agents placed\n' .. text())
   local st, ls = styled_lines()
   local function row(id)
@@ -803,6 +813,24 @@ test('U2: an agent row names its Herdr workspace only when it differs from the f
   eq(st[row('w2:p1')][2], { group = 'SpecForgeDim', text = '· Herdr: sf-dogfood' }, 'dimmed')
   check(row('w3:p1'):find('Herdr: ' .. string.rep('x', 39) .. '…  [by tag]', 1, true), 'cut to 40: ' .. row('w3:p1'))
   check(row('w4:p1'):find('Herdr: abcd ef  [by tag]', 1, true), 'sanitized: ' .. row('w4:p1'))
+  -- Review 1 S1: a long name that matches adds nothing (compared whole).
+  check(row('w5:p1') ~= '' and not row('w5:p1'):find('Herdr:', 1, true), 'long same name: nothing added: ' .. row('w5:p1'))
+  -- Review 1 S3: the feature-row fallback moves the cursor once only.
+  local frow = 'f:' .. P .. SEP .. '003-a'
+  S.focus_id, S.focus_alt = 'g:never-listed', frow
+  dashboard._render()
+  local win = vim.fn.bufwinid(S.buf)
+  eq(S.rows[vim.api.nvim_win_get_cursor(win)[1]].id, frow, 'fallback used')
+  local other
+  for lnum, r in pairs(S.rows) do
+    if r.id == 'g:w2:p1' then
+      other = lnum
+    end
+  end
+  vim.api.nvim_win_set_cursor(win, { other, 0 })
+  dashboard._render()
+  eq(S.rows[vim.api.nvim_win_get_cursor(win)[1]].id, 'g:w2:p1', 'the developer\'s cursor is kept afterwards')
+  S.focus_id = nil
 end)
 
 test('A9: every request any fake server received was on the allow-list', function()

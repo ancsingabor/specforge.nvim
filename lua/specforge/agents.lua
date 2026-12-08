@@ -303,7 +303,9 @@ function M.build(snapshot, checkouts, observations, own_pane_id, seen, cb)
     if type(w) == 'table' and w.workspace_id then
       ws_token[w.workspace_id] = token_of(w.tokens)
       -- Feature 008 (R7): the name Herdr's sidebar shows for the workspace.
-      local label = M.sanitize(w.label, M.WORKSPACE_LABEL_MAX)
+      -- Kept whole, so it compares with the feature; cut only for display
+      -- (Review 1 S1).
+      local label = M.sanitize(w.label)
       ws_label[w.workspace_id] = label ~= '' and label or nil
     end
   end

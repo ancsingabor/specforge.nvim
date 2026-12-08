@@ -1152,6 +1152,19 @@ test('U3: the question is a band, agent text is soft, SpecForge text is plain; b
     end
   end
   check(n >= 2, 'dashboard inbox lines found\n' .. table.concat(dl, '\n'))
+  -- Review 1 S2: SpecForge's own placeholders never take the question style.
+  local now = vim.uv.now()
+  for _, it in ipairs({
+    { type = 'blocked', agent_name = 'claude', feature = 'x', first_seen = now },
+    { type = 'blocked', agent_name = 'claude', feature = 'x', first_seen = now, parse = { understood = false } },
+    { type = 'waiting', agent_name = 'claude', feature = 'x', first_seen = now, wparse = { question = '' } },
+  }) do
+    local t, qcol = inbox.line_for(it)
+    check(t:find('%(.*%)$') and qcol == nil, 'placeholder not styled: ' .. t)
+  end
+  local t, qcol = inbox.line_for({ type = 'blocked', agent_name = 'claude', feature = 'x', first_seen = now,
+    parse = { understood = false }, blocked_label = 'Pick a model' })
+  check(qcol ~= nil, "the agent's own label is still styled: " .. t)
 end)
 
 T.report()

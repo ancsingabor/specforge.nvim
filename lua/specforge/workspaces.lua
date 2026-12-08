@@ -1000,6 +1000,10 @@ local function step_start_line(name, cfg)
       end
       local err = act(ctx.token, 'pane.send_input', { pane_id = pane, text = line })
       if err then
+        -- No reply: Herdr may have typed it anyway (Review 1 L1).
+        if err.code == 'transport' then
+          return skip('no reply from Herdr; the line may already be in the agent\'s input, check before pasting')
+        end
         return skip(error_text(err))
       end
       ctx.start_line = { state = 'typed', line = line, pane_id = pane }

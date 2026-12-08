@@ -687,26 +687,28 @@ function M.adapter_label(it)
 end
 
 --- The question as shown on one line, or why there is none.
+--- Second value: true when the text is the agent's, false for SpecForge's
+--- own placeholders, which never take the question style (Review 1 S2).
 function M.question_start(it)
   if it.type == 'waiting' then
     local q = it.wparse and it.wparse.question or ''
     if q == '' then
-      return '(question not read)'
+      return '(question not read)', false
     end
-    return vim.split(q, '\n', { plain = true })[1] or ''
+    return vim.split(q, '\n', { plain = true })[1] or '', true
   end
   if not it.parse then
-    return '(reading…)'
+    return '(reading…)', false
   end
   if it.parse.understood then
     -- Every question line, joined, so a permission prompt shows its
     -- command and not only "Do you want to proceed?" (dogfooding F2).
-    return table.concat((M.display(it.parse)), ' · ')
+    return table.concat((M.display(it.parse)), ' · '), true
   end
   if it.blocked_label then
-    return it.blocked_label
+    return it.blocked_label, true
   end
-  return '(question could not be read)'
+  return '(question could not be read)', false
 end
 
 --- Whether an answer is being checked or sent (005 actions wait for it).
@@ -742,9 +744,9 @@ end
 function M.line_for(it)
   local head = string.format('%s %s · %s · %s · ', M.mark(it), it.agent_name or 'agent',
     agents.sanitize(it.feature), M.age(it))
-  local q = M.question_start(it)
+  local q, from_agent = M.question_start(it)
   local text = head .. q .. policy_suffix(it)
-  if q == '' then
+  if q == '' or not from_agent then
     return text
   end
   return text, #head, #head + #q
@@ -1574,7 +1576,6 @@ function M._render_view()
       add('Waiting for a reply (reported by the agent, read by: ' .. by .. ')')
       if it.wparse.question == '' then
         add('  question not read — press f to see the pane')
-        tag(ui.QUESTION, true)
       end
       for _, l in ipairs(it.wparse.question ~= '' and vim.split(it.wparse.question, '\n', { plain = true }) or {}) do
         add_question(l)

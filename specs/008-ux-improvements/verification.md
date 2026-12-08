@@ -114,3 +114,11 @@
 - **N2.** Dashboard notifications print to stderr in the headless suites (harmless; the observer suite silences them).
 - **N3.** A start without an agent still says "Next step copied: …" with no reason, as scenario 2 asks.
 - **N4.** When a dashboard Inbox line is cut inside the excerpt, the `…` is drawn in the question band too.
+
+**Fixes after Review 1** (2026-12-08, at the maintainer's go-ahead: S1, S2, S3, N1 and L1 fixed; L2–L5 and N2–N4 accepted as recorded):
+- **S1:** `agents.build` keeps the sanitized Herdr name whole; the dashboard compares it whole with the feature and cuts it to 40 only for display. U2: a 45-character feature with the same name adds nothing.
+- **S2:** `inbox.question_start` also says whether its text is the agent's; `line_for` gives no question range for SpecForge's placeholders (`(reading…)`, `(question not read)`, `(question could not be read)`), and the inbox's "question not read — press f to see the pane" notice is no longer tagged. An agent-reported blocked label is still styled. U3 checks both.
+- **S3:** the feature-row fallback after a typed start moves the cursor once and is then cleared; only the agent row can still move it. U2 checks that a later render keeps the developer's cursor.
+- **N1:** `SpecForgeQuestion` takes `ctermbg` as well as `bg` (from `Visual`, else `CursorLine`). U1 checks both.
+- **L1:** a start-line send with no reply now says "no reply from Herdr; the line may already be in the agent's input, check before pasting".
+- Runs: `tests/offline.sh` deny profile active; observer 29, reader 54, agents 20, workspaces 16, inbox 11, waiting 13 passed.

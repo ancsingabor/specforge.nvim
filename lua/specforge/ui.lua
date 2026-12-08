@@ -71,12 +71,16 @@ local function attrs_of(name)
 end
 
 local function question_attrs()
+  -- GUI and 256-colour backgrounds, each from the first group that has one
+  -- (Review 1 N1: without termguicolors the band needs ctermbg).
   local attrs = { bold = true }
-  for _, name in ipairs({ 'Visual', 'CursorLine' }) do
-    local hl = attrs_of(name)
-    if hl.bg then
-      attrs.bg = hl.bg
-      break
+  for _, key in ipairs({ 'bg', 'ctermbg' }) do
+    for _, name in ipairs({ 'Visual', 'CursorLine' }) do
+      local hl = attrs_of(name)
+      if hl[key] then
+        attrs[key] = hl[key]
+        break
+      end
     end
   end
   return attrs

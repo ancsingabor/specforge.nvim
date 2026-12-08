@@ -264,7 +264,7 @@ local function agent_text(v, tail)
     text = text .. '  UNCERTAIN — ' .. uncertain_reason()
   end
   if v.workspace_label and v.workspace_label ~= v.feature then
-    local suffix = '  · Herdr: ' .. v.workspace_label
+    local suffix = '  · Herdr: ' .. agents.sanitize(v.workspace_label, agents.WORKSPACE_LABEL_MAX)
     marks[#marks + 1] = { #text + 2, #text + #suffix, ui.DIM }
     text = text .. suffix
   end
@@ -557,10 +557,13 @@ local function render()
       end
     end
     -- Feature 008: a second choice while the first row is not listed yet.
+    -- Used once: later renders keep the developer's cursor, and only the
+    -- agent row itself can still move it (Review 1 S3).
     if S.focus_id and S.focus_alt then
       for lnum, row in pairs(rows) do
         if row.id == S.focus_alt then
           target = lnum
+          S.focus_alt = nil
         end
       end
     end
