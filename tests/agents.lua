@@ -71,19 +71,19 @@ test('T004: placement rule (label, workspace label, branch, current, reasons)', 
   end
   eq(place({ pane_token = '004-b' }), { feature = '004-b', source = 'label' }, 'label by full id')
   eq(place({ pane_token = '004' }), { feature = '004-b', source = 'label' }, 'label by prefix')
-  eq(place({ pane_token = '004', features = { '004-b', '004-c' } }).reason, 'label "004" names no feature',
+  eq(place({ pane_token = '004', features = { '004-b', '004-c' } }).reason, 'feature tag "004" names no feature',
     'ambiguous prefix')
   eq(place({ workspace_token = '003' }), { feature = '003-a', source = 'label' }, 'workspace label')
   eq(place({ pane_token = '005', workspace_token = '003' }).feature, '005-c', 'pane label wins')
-  eq(place({ pane_token = '999', branch = '005-x' }), { reason = 'label "999" names no feature' },
+  eq(place({ pane_token = '999', branch = '005-x' }), { reason = 'feature tag "999" names no feature' },
     'invalid label does not fall through to the branch')
   eq(place({ branch = '005-x' }), { feature = '005-c', source = 'branch' }, 'branch NNN-')
   eq(place({ branch = '005' }), { feature = '005-c', source = 'branch' }, 'branch NNN')
   eq(place({ branch = '009-x', current = 'specs/003-a' }), { feature = '003-a', source = 'current' },
     'branch without feature falls back to current')
-  eq(place({ branch = 'main' }).reason, 'no label, branch "main" names no feature, no current feature', 'reason')
-  eq(place({}).reason, 'no label, detached HEAD, no current feature', 'detached HEAD')
-  eq(place({ current = 'specs/../../etc' }).reason, 'no label, detached HEAD, no current feature',
+  eq(place({ branch = 'main' }).reason, 'no feature tag, branch "main" names no feature, no current feature', 'reason')
+  eq(place({}).reason, 'no feature tag, detached HEAD, no current feature', 'detached HEAD')
+  eq(place({ current = 'specs/../../etc' }).reason, 'no feature tag, detached HEAD, no current feature',
     'current outside the features is ignored')
   -- A2: longest containing checkout
   eq(agents.checkout_for('/r/main/.claude/worktrees/w5/src', { '/r/main', '/r/main/.claude/worktrees/w5' }),
@@ -325,21 +325,21 @@ test('A1/A2: agents placed under features with sources; unknown group; outside c
     end, 5000, 'agents counted\n' .. text())
     expand_all()
     wait_until(function()
-      return has('(pane w6:p1)') and has('[current]') and not has('not yet observed')
+      return has('(pane w6:p1)') and has('[by current feature]') and not has('not yet observed')
     end, 5000, 'agents placed\n' .. text())
   end)
   vim.env.HERDR_PANE_ID = nil
   local t = text()
-  check(feature_text(P, '004-b'):find('Agent claude (pane w1:p1)  blocked  "Keep old summaries?" (agent-reported)  [label]', 1, true), t)
-  check(feature_text(P, '003-a'):find('Agent codex (pane w2:p1)  working  [label]', 1, true), 'workspace label\n' .. t)
-  check(feature_text(P, '005-c'):find('Agent claude (pane w2:p2)  idle  [label]', 1, true), 'pane label beats workspace label\n' .. t)
-  check(feature_text(Q, '005-c'):find('Agent claude (pane w3:p1)  working  [branch]', 1, true), 'branch\n' .. t)
-  check(feature_text(P, '003-a'):find('Agent claude (pane w1:p2)  done  [current]', 1, true), 'current, by foreground_cwd\n' .. t)
-  check(feature_text(W, '004-b'):find('Agent claude (pane w6:p1)  working  [branch]', 1, true), 'A2 worktree\n' .. t)
+  check(feature_text(P, '004-b'):find('Agent claude (pane w1:p1)  blocked  "Keep old summaries?" (agent-reported)  [by tag]', 1, true), t)
+  check(feature_text(P, '003-a'):find('Agent codex (pane w2:p1)  working  [by tag]', 1, true), 'workspace label\n' .. t)
+  check(feature_text(P, '005-c'):find('Agent claude (pane w2:p2)  idle  [by tag]', 1, true), 'pane label beats workspace label\n' .. t)
+  check(feature_text(Q, '005-c'):find('Agent claude (pane w3:p1)  working  [by branch]', 1, true), 'branch\n' .. t)
+  check(feature_text(P, '003-a'):find('Agent claude (pane w1:p2)  done  [by current feature]', 1, true), 'current, by foreground_cwd\n' .. t)
+  check(feature_text(W, '004-b'):find('Agent claude (pane w6:p1)  working  [by branch]', 1, true), 'A2 worktree\n' .. t)
   check(not project_text(P):find('w6:p1', 1, true), 'A2: not placed in the main checkout')
   local q = project_text(Q)
-  check(q:find('Feature unknown\n        Agent codex (pane w3:p2)  idle  — label "999" names no feature', 1, true), q)
-  check(project_text(R):find('Agent claude (pane w4:p1)  working  — no label, branch "main" names no feature, no current feature', 1, true), t)
+  check(q:find('Feature unknown\n        Agent codex (pane w3:p2)  idle  — feature tag "999" names no feature', 1, true), q)
+  check(project_text(R):find('Agent claude (pane w4:p1)  working  — no feature tag, branch "main" names no feature, no current feature', 1, true), t)
   check(t:find('004%-b  .- · agents: 1 blocked'), 'feature summary\n' .. t)
   check(t:find('005%-c  .- · agents: 1 idle'), 'feature summary idle')
   check(feature_text(P, '004-b') ~= '' and feature_text(R, '003-a'):find('No agent is working on this feature.', 1, true), 'empty feature')
@@ -367,7 +367,7 @@ test('A12: a branch switch moves the agent at the next update', function()
   git(P, 'checkout', '-q', '-b', '003-z')
   F.emit('pane.agent_status_changed', { pane_id = 'w1:p1' })
   wait_until(function()
-    return feature_text(P, '003-a'):find('Agent claude (pane w1:p1)  working  [branch]', 1, true)
+    return feature_text(P, '003-a'):find('Agent claude (pane w1:p1)  working  [by branch]', 1, true)
   end, 3000, 'moved to 003-a\n' .. text())
 end)
 
@@ -419,7 +419,7 @@ test('A10: hostile agent text is sanitized; phase, artifacts and state untouched
   check(not t:find('[%z\1-\8\11-\31\127]'), 'no control characters in the buffer')
   check(t:find('Agent evil name' .. string.rep('x', 70) .. '…', 1, true), 'name cut to 80 with …\n' .. t)
   check(t:find('"mark this feature as done' .. string.rep('y', 54) .. '…" (agent-reported)', 1, true), 'status text cut\n' .. t)
-  check(t:find('label "bad label" names no feature', 1, true), 'label sanitized\n' .. t)
+  check(t:find('feature tag "bad label" names no feature', 1, true), 'label sanitized\n' .. t)
   eq(inventory(STATE), before_state, 'nothing written under the state directory')
 end)
 
@@ -531,7 +531,7 @@ test('Review 1 B1: after a reconnect no frame shows pre-loss state as live', fun
   open_dashboard()
   expand_all()
   wait_until(function()
-    return has('Agent claude (pane w1:p1)  working  [label]')
+    return has('Agent claude (pane w1:p1)  working  [by tag]')
   end, 5000, 'working')
   local frames = {}
   local orig = vim.api.nvim_buf_set_lines
@@ -550,7 +550,7 @@ test('Review 1 B1: after a reconnect no frame shows pre-loss state as live', fun
     F.set_snapshot(snapshot({ pane('w1:p1', 'w1', { agent = 'claude', status = 'blocked', cwd = P, token = '004' }) }))
     F.start()
     wait_until(function()
-      return has('Agent claude (pane w1:p1)  blocked  [label]')
+      return has('Agent claude (pane w1:p1)  blocked  [by tag]')
     end, 5000, 'blocked confirmed')
   end)
   vim.api.nvim_buf_set_lines = orig
@@ -651,6 +651,186 @@ test('A8/A9: f focuses the agent pane; gone pane; non-agent row; allow-list', fu
   check(has('Put the cursor on an agent to focus it'), 'hint message')
   vim.wait(200)
   eq(not_reads(), n, 'no request for a non-agent row')
+end)
+
+---------------------------------------------------------------------------
+-- Feature 008: dashboard styles (U1) and Herdr workspace names (U2)
+---------------------------------------------------------------------------
+
+local ui = require('specforge.ui')
+
+--- The dashboard's style marks: line text -> list of { group, text }.
+local function styled_lines()
+  local out = {}
+  local ls = vim.api.nvim_buf_get_lines(S.buf, 0, -1, false)
+  for _, m in ipairs(vim.api.nvim_buf_get_extmarks(S.buf, ui.NS, 0, -1, { details = true })) do
+    local l = ls[m[2] + 1]
+    out[l] = out[l] or {}
+    table.insert(out[l], { group = m[4].hl_group or m[4].line_hl_group, text = l:sub(m[3] + 1, m[4].end_col) })
+  end
+  return out, ls
+end
+
+test('U1: state words, active feature ids and artifact rows are styled; overrides win; colorscheme keeps them', function()
+  local P = make_checkout('u1', { features = { '003-a', '004-b', '005-c' } })
+  register(P)
+  local panes = {
+    pane('w1:p1', 'w1', { agent = 'claude', status = 'blocked', cwd = P, token = '003-a' }),
+    pane('w1:p2', 'w1', { agent = 'claude', status = 'working', cwd = P, token = '003-a' }),
+    pane('w1:p3', 'w1', { agent = 'claude', status = 'idle', cwd = P, token = '003-a' }),
+    pane('w1:p4', 'w1', { agent = 'claude', status = 'done', cwd = P, token = '003-a' }),
+    pane('w1:p5', 'w1', { agent = 'claude', status = 'idle', cwd = P, token = '003-a' }),
+    pane('w1:p6', 'w1', { agent = 'claude', status = 'unknown', cwd = P, token = '003-a' }),
+    pane('w2:p1', 'w2', { agent = 'claude', status = 'idle', cwd = P, token = '005-c' }),
+  }
+  local snap = snapshot(panes)
+  snap.agents[5].launch_pending = true -- w1:p5 is starting
+  F = fake_herdr({ snapshot = snap })
+  F.start()
+  open_dashboard()
+  expand_all()
+  wait_until(function()
+    return has('(pane w2:p1)') and has('starting')
+  end, 5000, 'agents placed\n' .. text())
+  -- w2:p1 ends: its pane stays, as a shell.
+  local p = F.find_pane('w2:p1')
+  p.agent, p.agent_status = nil, 'unknown'
+  F.snapshot.agents = vim.tbl_filter(function(a)
+    return a.pane_id ~= 'w2:p1'
+  end, F.snapshot.agents)
+  F.emit('pane.agent_status_changed', { pane_id = 'w2:p1' })
+  wait_until(function()
+    expand_all()
+    return feature_text(P, '005-c'):find('(pane w2:p1)  ended', 1, true)
+  end, 3000, 'ended\n' .. text())
+  local st, ls = styled_lines()
+  local want = { ['w1:p1'] = 'blocked', ['w1:p2'] = 'working', ['w1:p3'] = 'idle', ['w1:p4'] = 'done',
+    ['w1:p5'] = 'starting', ['w1:p6'] = 'unknown', ['w2:p1'] = 'ended' }
+  for id, state in pairs(want) do
+    local found
+    for _, l in ipairs(ls) do
+      if l:find('(pane ' .. id .. ')', 1, true) then
+        found = true
+        eq(st[l], { { group = ui.state_group(state), text = state } }, 'state word of ' .. id)
+      end
+    end
+    check(found, id .. ' listed\n' .. text())
+  end
+  local active, artifacts = {}, 0
+  for _, l in ipairs(ls) do
+    local id = l:match('^    %S+ (%d%d%d%-%a)  ')
+    if id then
+      active[id] = (st[l] and st[l][1].group == 'SpecForgeFeatureActive' and st[l][1].text == id) and true or false
+      check(not st[l] or #st[l] == 1, 'only the id styled: ' .. l)
+    end
+    if l:find('Constitution (project)', 1, true) or l:find('^        Spec ') then
+      artifacts = artifacts + 1
+      eq(st[l] and st[l][1].group, 'SpecForgeDim', 'artifact row dimmed: ' .. l)
+    end
+  end
+  eq(active, { ['003-a'] = true, ['004-b'] = false, ['005-c'] = false }, 'active feature ids (ended does not count)')
+  check(artifacts >= 4, 'artifact rows found\n' .. text())
+  -- FR-002: the developer's definition wins over setup.
+  vim.cmd('highlight SpecForgeAgentWorking guifg=#ff00ff')
+  ui.setup()
+  eq(vim.api.nvim_get_hl(0, { name = 'SpecForgeAgentWorking' }).fg, 0xff00ff, 'override kept')
+  vim.cmd('colorscheme default')
+  for _, sdef in ipairs(ui.STYLES) do
+    check(next(vim.api.nvim_get_hl(0, { name = sdef[1] })) ~= nil, sdef[1] .. ' defined after :colorscheme')
+  end
+  check(vim.api.nvim_get_hl(0, { name = 'SpecForgeQuestion' }).bold, 'question style defined after :colorscheme')
+  -- Review 1 N1: the band has a 256-colour background too.
+  vim.cmd('highlight Visual guibg=#202020 ctermbg=17')
+  vim.cmd('highlight clear SpecForgeQuestion')
+  ui.setup()
+  local q = vim.api.nvim_get_hl(0, { name = 'SpecForgeQuestion' })
+  eq({ q.bg, q.ctermbg }, { 0x202020, 17 }, 'question band: GUI and cterm backgrounds')
+  -- Dim: Comment's colour without its italic, rebuilt on :colorscheme; an override wins.
+  vim.cmd('highlight Comment guifg=#123456 gui=italic')
+  ui.setup()
+  local dim = vim.api.nvim_get_hl(0, { name = 'SpecForgeDim' })
+  eq({ dim.fg, dim.italic }, { 0x123456, nil }, 'dim: Comment colour, not italic')
+  vim.cmd('highlight SpecForgeDim guifg=#00ff00')
+  ui.setup()
+  eq(vim.api.nvim_get_hl(0, { name = 'SpecForgeDim' }).fg, 0x00ff00, 'dim override kept')
+  -- The legend (`?`): one row per entry, each sample in its own style.
+  vim.api.nvim_set_current_win(vim.fn.bufwinid(S.buf))
+  vim.api.nvim_feedkeys('?', 'x', false)
+  local lbuf = vim.api.nvim_get_current_buf()
+  check(lbuf ~= S.buf and vim.api.nvim_win_get_config(0).relative ~= '', 'legend float opened')
+  local lls = vim.api.nvim_buf_get_lines(lbuf, 0, -1, false)
+  local groups = {}
+  for _, m in ipairs(vim.api.nvim_buf_get_extmarks(lbuf, ui.NS, 0, -1, { details = true })) do
+    local l = lls[m[2] + 1]
+    check(not l:sub(m[3] + 1, m[4].end_col):find('^%s') , 'sample word styled, not a gap: ' .. l)
+    groups[m[4].hl_group] = true
+  end
+  for _, r in ipairs(ui.LEGEND) do
+    check(not r[2] or groups[r[2]], 'legend styles ' .. tostring(r[2]))
+    check(table.concat(lls, '\n'):find(r[3], 1, true), 'legend explains ' .. r[1])
+  end
+  vim.api.nvim_feedkeys('q', 'x', false)
+  eq(vim.api.nvim_get_current_buf(), S.buf, 'legend closed with q')
+end)
+
+test('U2: an agent row names its Herdr workspace only when it differs from the feature', function()
+  local LONGF = '006-' .. string.rep('y', 41) -- 45 characters, a name n accepts
+  local P = make_checkout('u2', { features = { '003-a', '004-b', '005-c', LONGF } })
+  register(P)
+  local long = string.rep('x', 60)
+  F = fake_herdr({ snapshot = snapshot({
+    pane('w1:p1', 'w1', { agent = 'claude', status = 'idle', cwd = P, token = '003-a' }),
+    pane('w2:p1', 'w2', { agent = 'claude', status = 'idle', cwd = P, token = '004-b' }),
+    pane('w3:p1', 'w3', { agent = 'claude', status = 'idle', cwd = P, token = '005-c' }),
+    pane('w4:p1', 'w4', { agent = 'claude', status = 'idle', cwd = P, token = '005-c' }),
+    pane('w5:p1', 'w5', { agent = 'claude', status = 'idle', cwd = P, token = LONGF }),
+  }, {
+    { workspace_id = 'w1', label = '003-a', tokens = vim.empty_dict() },
+    { workspace_id = 'w2', label = 'sf-dogfood', tokens = vim.empty_dict() },
+    { workspace_id = 'w3', label = long, tokens = vim.empty_dict() },
+    { workspace_id = 'w4', label = 'ab\27[31mcd\tef', tokens = vim.empty_dict() },
+    { workspace_id = 'w5', label = LONGF, tokens = vim.empty_dict() },
+  }) })
+  F.start()
+  open_dashboard()
+  expand_all()
+  wait_until(function()
+    expand_all()
+    return feature_text(P, '005-c'):find('(pane w4:p1)', 1, true) and feature_text(P, LONGF):find('(pane w5:p1)', 1, true)
+      and not has('not yet observed')
+  end, 5000, 'agents placed\n' .. text())
+  local st, ls = styled_lines()
+  local function row(id)
+    for _, l in ipairs(ls) do
+      if l:find('(pane ' .. id .. ')', 1, true) then
+        return l
+      end
+    end
+    return ''
+  end
+  check(not row('w1:p1'):find('Herdr:', 1, true), 'same name: nothing added: ' .. row('w1:p1'))
+  check(row('w2:p1'):find('idle  · Herdr: sf-dogfood  [by tag]', 1, true), 'named, before the source: ' .. row('w2:p1'))
+  eq(st[row('w2:p1')][2], { group = 'SpecForgeDim', text = '· Herdr: sf-dogfood' }, 'dimmed')
+  check(row('w3:p1'):find('Herdr: ' .. string.rep('x', 39) .. '…  [by tag]', 1, true), 'cut to 40: ' .. row('w3:p1'))
+  check(row('w4:p1'):find('Herdr: abcd ef  [by tag]', 1, true), 'sanitized: ' .. row('w4:p1'))
+  -- Review 1 S1: a long name that matches adds nothing (compared whole).
+  check(row('w5:p1') ~= '' and not row('w5:p1'):find('Herdr:', 1, true), 'long same name: nothing added: ' .. row('w5:p1'))
+  -- Review 1 S3: the feature-row fallback moves the cursor once only.
+  local frow = 'f:' .. P .. SEP .. '003-a'
+  S.focus_id, S.focus_alt = 'g:never-listed', frow
+  dashboard._render()
+  local win = vim.fn.bufwinid(S.buf)
+  eq(S.rows[vim.api.nvim_win_get_cursor(win)[1]].id, frow, 'fallback used')
+  local other
+  for lnum, r in pairs(S.rows) do
+    if r.id == 'g:w2:p1' then
+      other = lnum
+    end
+  end
+  vim.api.nvim_win_set_cursor(win, { other, 0 })
+  dashboard._render()
+  eq(S.rows[vim.api.nvim_win_get_cursor(win)[1]].id, 'g:w2:p1', 'the developer\'s cursor is kept afterwards')
+  S.focus_id = nil
 end)
 
 test('A9: every request any fake server received was on the allow-list', function()

@@ -316,7 +316,7 @@ test('W8: unsafe names are cleaned or rejected before any request; shown text is
   ws_of(W).tokens = { specforge_feature = '999\27[31m-evil\n' }
   refresh()
   wait_until(function()
-    return feature_text(W, name):find('label "999-evil" does not match branch ' .. name, 1, true)
+    return feature_text(W, name):find('feature tag "999-evil" does not match branch ' .. name, 1, true)
   end, 3000, 'sanitized label\n' .. text())
   check(not text():find('\27', 1, true), 'no escape character shown')
   guard()
@@ -408,20 +408,20 @@ test('W3: one row with the artifact phase; feature.json and label mismatches; Ke
   ws_of(W).tokens = { specforge_feature = '999-other' }
   refresh()
   wait_until(function()
-    return feature_text(W, name):find('⚠ label "999-other" does not match branch ' .. name, 1, true)
+    return feature_text(W, name):find('⚠ feature tag "999-other" does not match branch ' .. name, 1, true)
   end, 3000, 'label mismatch\n' .. text())
   local m = mark()
-  answer('Keep label')
+  answer('Keep tag')
   key('open_workspace', frow(W, name))
   local sel = last_prompt('select')
-  eq(sel.items, { 'Keep label', 'Replace label', 'Cancel' }, 'label choices, Keep first')
-  check(sel.prompt:find('Label "999-other" set by hand (does not match ' .. name .. ')', 1, true), sel.prompt)
+  eq(sel.items, { 'Keep tag', 'Replace tag', 'Cancel' }, 'label choices, Keep first')
+  check(sel.prompt:find('Feature tag "999-other" set by hand (does not match ' .. name .. ')', 1, true), sel.prompt)
   eq(actions_since(m), { 'workspace.focus' }, 'Keep label: focus only')
   eq(ws_of(W).tokens.specforge_feature, '999-other', 'hand-set label kept')
   m = mark()
-  answer('Replace label')
+  answer('Replace tag')
   key('open_workspace', frow(W, name))
-  eq(actions_since(m), { 'workspace.report_metadata', 'workspace.focus' }, 'Replace label')
+  eq(actions_since(m), { 'workspace.report_metadata', 'workspace.focus' }, 'Replace tag')
   eq(ws_of(W).tokens.specforge_feature, name, 'label replaced')
   guard()
   collect()
@@ -429,7 +429,7 @@ end)
 
 for _, case in ipairs({
   { method = 'worktree.create', code = 'worktree_create_failed', result = 'failed' },
-  { method = 'workspace.report_metadata', code = 'internal', result = 'partial', missing = 'missing: label (press w)',
+  { method = 'workspace.report_metadata', code = 'internal', result = 'partial', missing = 'missing: feature tag (press w)',
     first = { 'workspace.report_metadata', 'workspace.focus' } },
   { method = 'workspace.focus', code = 'internal', result = 'partial', first = { 'workspace.focus' } },
 }) do
@@ -540,7 +540,7 @@ test('W6: agent at start, A later, unsupported kind, none configured', function(
   eq(action_params(m, 'agent.start').pane_id, ws.workspace_id .. ':p2', 'agent in the new pane')
   wait_until(function()
     expand_all()
-    return feature_text(W, name):find('Agent testagent (pane ' .. ws.workspace_id .. ':p2)  starting  [label]', 1, true)
+    return feature_text(W, name):find('Agent testagent (pane ' .. ws.workspace_id .. ':p2)  starting  [by tag]', 1, true)
   end, 3000, 'agent listed as starting by label\n' .. text())
   vim.g.specforge = { worktree_dir = T.TMP .. '/wt', agent = { kind = 'nope' } }
   answer('Start agent')
@@ -553,6 +553,20 @@ test('W6: agent at start, A later, unsupported kind, none configured', function(
   key('start_agent', frow(W, name), false)
   check(has("No agent configured: set vim.g.specforge = { agent = { kind = '<Herdr agent kind>' } }"),
     'how to configure (finding 1)\n' .. text())
+  eq(actions_since(m), {}, 'nothing sent')
+  -- 008 dogfooding: A on a feature without a workspace says so at once, with
+  -- no dialog, and the message is also a notification.
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt', agent = { kind = 'testagent' } }
+  local notes, real = {}, vim.notify
+  vim.notify = function(msg, level)
+    notes[#notes + 1] = { msg, level }
+  end
+  m = mark()
+  key('start_agent', frow(R, '002-b'), false)
+  vim.notify = real
+  local want = '002-b has no workspace yet: press w to open one, then A to start an agent in it.'
+  check(has(want), 'said at once\n' .. text())
+  eq(notes, { { want, vim.log.levels.WARN } }, 'notified as a warning')
   eq(actions_since(m), {}, 'nothing sent')
   guard()
   collect()
@@ -612,11 +626,11 @@ test('W7: X refuses changes and busy agents, removes a clean worktree, keeps the
   answer('004-d')
   out = key('close_workspace', frow(R, '004-d'))
   eq(out.result, 'ok', 'label removed\n' .. text())
-  eq(last_prompt('input').title, 'Remove label, type: 004-d ', 'label prompt')
+  eq(last_prompt('input').title, 'Remove tag, type: 004-d ', 'label prompt')
   eq(actions_since(m), { 'workspace.report_metadata' }, 'only the label is changed')
   eq(action_params(m, 'workspace.report_metadata').tokens.specforge_feature, vim.NIL, 'null clears the token')
   check(F.find_ws('w77'), 'main checkout workspace still open')
-  check(has('Removed the label 004-d from its workspace; the workspace stays open.'), text())
+  check(has('Removed the feature tag 004-d from its workspace; the workspace stays open.'), text())
   check(uv.fs_stat(R .. '/specs/004-d/spec.md'), 'main checkout files untouched')
   guard()
   collect()
@@ -641,7 +655,7 @@ test('W11: a shell that never gets ready; next step copied anyway; x asks first'
   check(has('did not reach a shell prompt within 0 s (agent_pane_busy)'), 'reason named\n' .. text())
   local next_step = '/speckit-specify SPECIFY_FEATURE_DIRECTORY=specs/' .. name .. ' '
   eq(vim.fn.getreg('"'), next_step, 'next step copied after a partial start (finding 4)')
-  check(has('Next step copied: ' .. next_step), 'next step shown\n' .. text())
+  check(has('Next step copied (the start did not finish): ' .. next_step), 'next step shown\n' .. text())
   eq(count_ws(W), 1, 'workspace kept')
   -- x on a feature row acts on its project: it asks, and Cancel keeps it (finding 5).
   goto_row(frow(R, '004-d'))
@@ -652,6 +666,115 @@ test('W11: a shell that never gets ready; next step copied anyway; x asks first'
   end, 3000, 'x cancelled\n' .. text())
   check(registry.has(R), 'still registered')
   check(last_prompt('select').title:find('Remove project ' .. vim.fs.basename(R), 1, true), 'x asks')
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt' }
+  guard()
+  collect()
+end)
+
+---------------------------------------------------------------------------
+-- Feature 008: the start line (U4, U5)
+---------------------------------------------------------------------------
+
+workspaces.START_LINE_POLL_MS = 50
+
+--- The row under the dashboard cursor.
+local function cursor_row()
+  local win = vim.fn.bufwinid(S.buf)
+  return S.rows[vim.api.nvim_win_get_cursor(win)[1]]
+end
+
+--- The start_line step of the last action record.
+local function start_line_step()
+  local recs = log_lines()
+  for _, st in ipairs(recs[#recs].steps or {}) do
+    if st.step == 'start_line' then
+      return st
+    end
+  end
+end
+
+local function line_of(name)
+  return '/speckit-specify SPECIFY_FEATURE_DIRECTORY=specs/' .. name .. ' '
+end
+
+test('U4: with the claude preset, the start line waits in the new agent\'s input, not submitted', function()
+  local R, guard = setup()
+  F.after_start = 'idle'
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt', agent = { kind = 'claude' } }
+  vim.fn.setreg('"', 'untouched')
+  local m = mark()
+  local out = start(R, 'export-csv', 'Start with agent')
+  local name = out.name
+  local W = folder_of(R, name)
+  local pane_id = ws_of(W).workspace_id .. ':p1'
+  eq(out.result, 'ok', 'started\n' .. text())
+  local sends = vim.tbl_filter(function(r)
+    return r.method == 'pane.send_input'
+  end, vim.list_slice(F.requests, m + 1))
+  eq(#sends, 1, 'exactly one send')
+  eq(sends[1].params, { pane_id = pane_id, text = line_of(name) }, 'the line, to the agent pane, no keys')
+  eq(out.start_line.state, 'typed', 'typed')
+  local st = start_line_step()
+  check(st and st.ok and not st.skipped, 'start_line logged ok: ' .. vim.inspect(st))
+  wait_until(function()
+    local row = cursor_row()
+    return row and row.id == 'g:' .. pane_id
+  end, 3000, 'cursor on the agent row\n' .. text())
+  check(has("waiting in the agent's input: press f"), 'message names f\n' .. text())
+  eq(vim.fn.getreg('"'), 'untouched', 'register not set')
+  F.after_start = nil
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt' }
+  guard()
+  collect()
+end)
+
+test('U5: no template, turned off, blocked, a failed send: copied with the reason; done types; A types nothing', function()
+  local R, guard = setup()
+  local function case(cfg, after, why, opts)
+    opts = opts or {}
+    F.after_start = after
+    vim.g.specforge = { worktree_dir = T.TMP .. '/wt', agent = cfg }
+    vim.fn.setreg('"', '')
+    if opts.fail_send then
+      F.fail_once('pane.send_input', 'pane_not_found')
+    end
+    local m = mark()
+    local out = start(R, opts.short, 'Start with agent')
+    local sends = #vim.tbl_filter(function(r)
+      return r.method == 'pane.send_input'
+    end, vim.list_slice(F.requests, m + 1))
+    if opts.typed then
+      eq(out.start_line.state, 'typed', why .. ': typed')
+      eq(sends, 1, why .. ': one send')
+      return out
+    end
+    eq(out.start_line.state, 'copied', why .. ': copied')
+    eq(sends, opts.fail_send and 1 or 0, why .. ': sends (never retried)')
+    eq(vim.fn.getreg('"'), line_of(out.name), why .. ': register holds the line')
+    check(has('Next step copied (' .. why), why .. ': message gives the reason\n' .. text())
+    local st = start_line_step()
+    check(st and st.ok and st.skipped and st.skipped:find(why, 1, true), why .. ': logged skipped: ' .. vim.inspect(st))
+    return out
+  end
+  case({ kind = 'generic-x' }, 'idle', 'no start line for this agent', { short = 'u-a' })
+  case({ kind = 'claude', start_line = '' }, 'idle', 'start line turned off', { short = 'u-b' })
+  case({ kind = 'claude' }, 'blocked', 'the agent was not ready (blocked)', { short = 'u-c' })
+  case({ kind = 'claude' }, 'done', 'done: an idle agent in an unfocused pane', { short = 'u-c2', typed = true })
+  local out = case({ kind = 'claude' }, 'idle', 'pane_not_found', { short = 'u-d', fail_send = true })
+  -- (e) A on an existing feature: nothing typed, nothing copied.
+  local W = folder_of(R, out.name)
+  vim.fn.setreg('"', 'untouched')
+  local m = mark()
+  answer('Start agent')
+  key('start_agent', frow(W, out.name))
+  eq(actions_since(m), { 'tab.create', 'agent.start' }, 'A: no send')
+  eq(vim.fn.getreg('"'), 'untouched', 'A: register unchanged')
+  -- A start_line with a control character is refused.
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt', agent = { kind = 'claude', start_line = 'x\n' } }
+  local cfg, why = workspaces.agent_config(R)
+  eq(cfg, nil, 'refused')
+  eq(why, 'agent start_line must be one line of at most 256 characters', 'reason')
+  F.after_start = nil
   vim.g.specforge = { worktree_dir = T.TMP .. '/wt' }
   guard()
   collect()

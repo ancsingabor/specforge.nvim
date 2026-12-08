@@ -17,6 +17,28 @@ local herdr = require('specforge.herdr')
 local S = dashboard._state
 local SEP = '\0'
 local pane, snapshot -- forward: fixture helpers used by the fake server
+
+-- Feature 008: a claude agent's screen once it is ready (an empty input
+-- box), and its folder-trust menu.
+local CLAUDE_READY_SCREEN = table.concat({
+  '╭──────────────────────────────╮',
+  '│ ✻ Welcome to Claude Code!    │',
+  '╰──────────────────────────────╯',
+  '',
+  '────────────────────────────────',
+  '> ',
+  '────────────────────────────────',
+  '  ? for shortcuts',
+}, '\n')
+local CLAUDE_TRUST_SCREEN = table.concat({
+  '╭──────────────────────────────────────────╮',
+  '│ Do you trust the files in this folder?   │',
+  '│                                          │',
+  '│ ❯ 1. Yes, proceed                        │',
+  '│   2. No, exit                            │',
+  '╰──────────────────────────────────────────╯',
+  '   Enter to confirm · Esc to exit',
+}, '\n')
 ---------------------------------------------------------------------------
 -- Runner
 ---------------------------------------------------------------------------
@@ -335,6 +357,8 @@ local function fake_herdr(opts)
   fs.lose_reply_next = {} -- method -> true: run the action, then answer an error
   fs.unsupported_kinds = opts.unsupported_kinds or {}
   fs.busy_starts = 0 -- agent.start answers agent_pane_busy this many times (shell still loading)
+  fs.after_start = opts.after_start -- Feature 008: nil keeps a started agent launching
+  fs.start_delay_ms = opts.start_delay_ms
 
   --- The next call of `method` fails with error `code`.
   function fs.fail_once(method, code)
@@ -540,6 +564,25 @@ local function fake_herdr(opts)
       p.agent, p.agent_status = params.kind, 'unknown'
       table.insert(snap().agents, { pane_id = p.pane_id, agent = params.kind, agent_status = 'unknown',
         launch_pending = true, name = params.name })
+      -- Feature 008: after start_delay_ms the agent finishes launching and
+      -- reports fs.after_start ('idle', 'done' or 'blocked' with a menu).
+      if fs.after_start then
+        local state, pane_id = fs.after_start, p.pane_id
+        vim.defer_fn(function()
+          local ag
+          for _, a in ipairs(snap().agents) do
+            if a.pane_id == pane_id then
+              ag = a
+            end
+          end
+          local q = find_pane(pane_id)
+          if not (ag and q) then
+            return
+          end
+          ag.launch_pending, ag.agent_status, q.agent_status = false, state, state
+          fs.set_screen(pane_id, 'visible', state == 'blocked' and CLAUDE_TRUST_SCREEN or CLAUDE_READY_SCREEN)
+        end, fs.start_delay_ms or 300)
+      end
       return { type = 'agent_started', agent = { pane_id = p.pane_id, name = params.name, launch_pending = true },
         argv = vim.list_extend({ params.kind }, params.args or {}) }
     end,
@@ -849,6 +892,7 @@ return {
   fake_herdr = fake_herdr,
   write = write, git = git, make_checkout = make_checkout, make_worktree = make_worktree, register = register,
   pane = pane, snapshot = snapshot, inventory = inventory, preserving = preserving,
+  CLAUDE_READY_SCREEN = CLAUDE_READY_SCREEN, CLAUDE_TRUST_SCREEN = CLAUDE_TRUST_SCREEN,
   lines = lines, text = text, has = has, open_dashboard = open_dashboard, expand_all = expand_all,
   project_text = project_text, feature_text = feature_text, goto_row = goto_row, press = press,
 }

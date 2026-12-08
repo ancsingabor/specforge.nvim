@@ -4,7 +4,8 @@
 -- agent events, events_lost and pane.focus (004), the action methods of
 -- Feature 005 (Q-live-005), and pane.read and pane.send_input with a
 -- line-reading fake agent (Q-live-006), and a finished turn that asks
--- something, read and replied to (Q-live-007). Exits nonzero on failure.
+-- something, read and replied to (Q-live-007), and text sent with no keys
+-- that waits unsubmitted (Q-live-008). Exits nonzero on failure.
 local uv = vim.uv
 local script = debug.getinfo(1, 'S').source:sub(2)
 local ROOT = uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(vim.fn.fnamemodify(script, ':p')))))
@@ -561,6 +562,55 @@ wait(function()
   return a and a.state_change_seq > seq_idle
 end, 5000, 'the agent works again (state_change_seq up)')
 io.stdout:write('herdr_live: Q-live-007 ok\n')
+
+-- Q-live-008 (Feature 008): text sent with no keys waits on the prompt
+-- line and is not run (the start line is typed, never submitted).
+local dir8 = LIVE_TMP .. '/q8'
+vim.fn.mkdir(dir8, 'p')
+dir8 = uv.fs_realpath(dir8)
+sh({ 'herdr', 'workspace', 'create', '--cwd', dir8, '--no-focus' })
+local p8
+wait(function()
+  for _, pp in ipairs(snapshot().panes) do
+    local cwd = pp.foreground_cwd or pp.cwd
+    if cwd and (uv.fs_realpath(cwd) or cwd) == dir8 then
+      p8 = pp.pane_id
+      return true
+    end
+  end
+end, 5000, 'a pane in the Q-live-008 workspace')
+local function read8()
+  local done, e, t
+  herdr.read_pane(p8, 'visible', nil, function(err, tx)
+    done, e, t = true, err, tx
+  end)
+  wait(function()
+    return done
+  end, 5000, 'pane.read')
+  if e then
+    die('pane.read: ' .. e)
+  end
+  return t or ''
+end
+wait(function()
+  return vim.trim(read8()) ~= ''
+end, 10000, 'the shell prompt in the Q-live-008 pane')
+vim.wait(1000) -- a real shell needs a moment before it takes input
+local PROBE8 = 'sf-008-probe'
+local ierr8 = act('pane.send_input', { pane_id = p8, text = 'echo ' .. PROBE8 })
+if ierr8 then
+  die('pane.send_input (no keys): ' .. ierr8.code .. ': ' .. ierr8.message)
+end
+wait(function()
+  return read8():find('echo ' .. PROBE8, 1, true) ~= nil
+end, 5000, 'the text on the prompt line')
+vim.wait(1000)
+for _, l in ipairs(vim.split(read8(), '\n', { plain = true })) do
+  if vim.trim(l) == PROBE8 then
+    die('text sent with no keys was run: ' .. vim.inspect(read8()))
+  end
+end
+io.stdout:write('herdr_live: Q-live-008 ok\n')
 
 io.stdout:write('herdr_live: ok (' .. version .. ')\n')
 os.exit(0)

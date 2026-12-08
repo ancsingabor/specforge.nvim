@@ -28,6 +28,17 @@ M.AGENT_READY_MS = 15000
 M.AGENT_RETRY_MS = 300
 M.PARTS = { 'branch', 'worktree', 'workspace', 'label', 'registered' }
 
+-- What the developer reads for a part (008 dogfooding): SpecForge's hidden
+-- workspace token is the "feature tag", so "label" stays Herdr's own name.
+local PART_TEXT = { label = 'feature tag' }
+function M.part_text(parts)
+  local out = {}
+  for i, p in ipairs(parts) do
+    out[i] = PART_TEXT[p] or p
+  end
+  return table.concat(out, ', ')
+end
+
 ---------------------------------------------------------------------------
 -- Names (data model: Feature name)
 ---------------------------------------------------------------------------
@@ -444,11 +455,21 @@ local function validate_agent(a)
       return nil, 'agent args must be strings of at most 256 characters'
     end
   end
-  return { kind = a.kind, args = vim.list_slice(args) }
+  local line = a.start_line
+  if line ~= nil and (type(line) ~= 'string' or #line > 256 or line:find('%c')) then
+    return nil, 'agent start_line must be one line of at most 256 characters'
+  end
+  return { kind = a.kind, args = vim.list_slice(args), start_line = line }
 end
 
 --- project_agents[main_checkout], else agent, else nil. Returns config, or
 --- nil and a reason when one is set but invalid.
+--- A configuration is { kind, args, start_line }. start_line (Feature 008,
+--- optional) is the text typed, not submitted, into an agent started with
+--- n -> "Start with agent": one line of at most 256 characters, where
+--- {name} becomes the feature name. '' turns typing off. When absent, the
+--- agent kind's preset default is used (the claude preset ships
+--- '/speckit-specify SPECIFY_FEATURE_DIRECTORY=specs/{name} ').
 function M.agent_config(main_checkout)
   local g = type(vim.g.specforge) == 'table' and vim.g.specforge or {}
   local per
@@ -597,8 +618,9 @@ end
 
 local STEP_TEXT = {
   worktree = 'worktree', branch = 'branch', workspace = 'workspace', register = 'registered',
-  label = 'label', ['feature.json'] = 'Spec Kit current feature', agent = 'agent', focus = 'focus',
-  tab = 'tab', remove = 'worktree removed', unregister = 'unregistered', unlabel = 'label removed',
+  label = 'feature tag', ['feature.json'] = 'Spec Kit current feature', agent = 'agent', focus = 'focus',
+  start_line = 'start line',
+  tab = 'tab', remove = 'worktree removed', unregister = 'unregistered', unlabel = 'feature tag removed',
 }
 
 --- Friendly error text for a Herdr error (contract: Errors).
@@ -718,7 +740,7 @@ function M.describe(out)
   if fail then
     text = text .. '; ' .. fail
     if st and #st.missing > 0 then
-      text = text .. '. Missing now: ' .. table.concat(st.missing, ', ') .. '. Press w on the feature to finish'
+      text = text .. '. Missing now: ' .. M.part_text(st.missing) .. '. Press w on the feature to finish'
     end
   end
   return text
@@ -871,6 +893,125 @@ local function step_agent(name, cfg)
   }
 end
 
+---------------------------------------------------------------------------
+-- Start line (Feature 008, research R4, contracts/start-line.md)
+---------------------------------------------------------------------------
+
+M.START_LINE_READY_MS = 30000
+M.START_LINE_POLL_MS = 500
+
+--- The preset module for an agent kind, picked like the inbox adapter, or
+--- nil when there is none or the developer turned it off.
+local function preset_for(kind)
+  local inbox = require('specforge.inbox')
+  local v = inbox.config().adapters[kind]
+  if v == nil or v == false then
+    return nil
+  end
+  local a = inbox.adapter_for(kind)
+  if a == require('specforge.adapters.generic') then
+    return nil
+  end
+  return a
+end
+
+--- The filled-in start line for a configuration and its preset, or nil and
+--- why there is none.
+function M.start_line_for(name, cfg)
+  local preset = cfg and preset_for(cfg.kind)
+  local template
+  if cfg and type(cfg.start_line) == 'string' then
+    if cfg.start_line == '' then
+      return nil, 'start line turned off', preset
+    end
+    template = cfg.start_line
+  elseif preset and type(preset.start_line) == 'string' and preset.start_line ~= '' then
+    template = preset.start_line
+  else
+    return nil, 'no start line for this agent', preset
+  end
+  return (template:gsub('{name}', function()
+    return name
+  end)), nil, preset
+end
+
+--- Type the start line into the new agent's input, without submitting it.
+--- Never fails the start and never retries (constitution III).
+local function step_start_line(name, cfg)
+  return {
+    step = 'start_line',
+    run = function(ctx)
+      local pane = ctx.root_pane
+      local line, why, preset = M.start_line_for(name, cfg)
+      local function skip(reason)
+        ctx.start_line = { state = 'copied', line = line, pane_id = pane, reason = reason }
+        return true, nil, reason
+      end
+      if not line then
+        return skip(why)
+      end
+      local t0 = vim.uv.now()
+      while true do
+        local snap, serr = await(function(k)
+          herdr.fresh_snapshot(k)
+        end)
+        if not snap then
+          return skip('Herdr went away (' .. herdr._one_line(type(serr) == 'table' and (serr.message or serr.code)
+            or tostring(serr)) .. ')')
+        end
+        local p
+        for _, x in ipairs(snap.panes or {}) do
+          if x.pane_id == pane then
+            p = x
+          end
+        end
+        local pending = false
+        for _, a in ipairs(snap.agents or {}) do
+          if a.pane_id == pane and a.launch_pending == true then
+            pending = true
+          end
+        end
+        local state = p and p.agent_status
+        if not p then
+          return skip('the agent was not ready (pane gone)')
+        elseif state == 'blocked' or state == 'ended' then
+          return skip('the agent was not ready (' .. state .. ')')
+        elseif not pending and (state == 'idle' or state == 'done') then
+          break
+        end
+        if vim.uv.now() - t0 >= M.START_LINE_READY_MS then
+          return skip(string.format('the agent was not ready within %d s', math.floor(M.START_LINE_READY_MS / 1000)))
+        end
+        await(function(k)
+          vim.defer_fn(k, M.START_LINE_POLL_MS)
+        end)
+      end
+      if preset and type(preset.start_ready) == 'function' then
+        local rerr, text = await(function(k)
+          herdr.read_pane(pane, 'visible', nil, k)
+        end)
+        local ok, ready = false, false
+        if not rerr and type(text) == 'string' then
+          ok, ready = pcall(preset.start_ready, vim.split(text, '\n', { plain = true }))
+        end
+        if not (ok and ready) then
+          return skip('the agent is showing a prompt or its input is not empty')
+        end
+      end
+      local err = act(ctx.token, 'pane.send_input', { pane_id = pane, text = line })
+      if err then
+        -- No reply: Herdr may have typed it anyway (Review 1 L1).
+        if err.code == 'transport' then
+          return skip('no reply from Herdr; the line may already be in the agent\'s input, check before pasting')
+        end
+        return skip(error_text(err))
+      end
+      ctx.start_line = { state = 'typed', line = line, pane_id = pane }
+      return true
+    end,
+  }
+end
+
 local function finish_with(cb)
   return function(out)
     cb(out)
@@ -951,8 +1092,16 @@ function M.start(checkout, opts, cb)
       steps[#steps + 1] = step_agent(name, opts.agent)
     end
     steps[#steps + 1] = step_focus()
-    return run_co({ action = 'start', project = project, feature = name, checkout = project, steps = steps,
+    if opts.agent then
+      steps[#steps + 1] = step_start_line(name, opts.agent) -- Feature 008
+    end
+    local out = run_co({ action = 'start', project = project, feature = name, checkout = project, steps = steps,
       folder = folder })
+    if opts.agent then
+      out.start_line = out.ctx and out.ctx.start_line
+        or { state = 'copied', line = (M.start_line_for(name, opts.agent)), reason = 'the start did not finish' }
+    end
+    return out
   end, finish_with(cb))
 end
 
@@ -981,7 +1130,7 @@ function M.open_plan(repo, st, opts)
     out[#out + 1] = { step = 'register', text = 'Register  ' .. folder }
   end
   if not st.label and not st.label_mismatch then
-    out[#out + 1] = { step = 'label', text = 'Label     ' .. M.TOKEN .. '=' .. st.name }
+    out[#out + 1] = { step = 'label', text = 'Tag       ' .. M.TOKEN .. '=' .. st.name }
   end
   return out
 end
@@ -1064,7 +1213,7 @@ function M.open(checkout, name, opts, cb)
           steps[#steps + 1] = step_label(name)
         else
           steps[#steps + 1] = { step = 'label', run = function()
-            return true, nil, 'kept hand-set label'
+            return true, nil, 'kept hand-set feature tag'
           end }
         end
       end
@@ -1167,8 +1316,8 @@ function M.close(checkout, name, confirm, cb)
         end
       end
       if not ws then
-        return refuse('close', project, name, st.worktree and 'the feature is in the main checkout and no workspace carries its label'
-          or 'the feature has no worktree and no labelled workspace')
+        return refuse('close', project, name, st.worktree and 'the feature is in the main checkout and no workspace carries its feature tag'
+          or 'the feature has no worktree and no workspace with its feature tag')
       end
     elseif not ws then
       return refuse('close', project, name, 'Open this feature in a workspace once (w), then close it')
