@@ -142,3 +142,14 @@
 - **N7.** If the agent row never appears, `focus_id` stays set and could move the cursor when that row appears much later (for example after expanding the feature); the next action overwrites it.
 
 **Verdict:** accept.
+
+## Maintainer decision
+
+**Accepted** by the maintainer on 2026-12-08, after dogfooding (T027), Review 1 and Review 2. The final tested state is the commit that records this decision. These limitations and notes are approved:
+- **Review 1 L2:** the readiness wait holds the action token up to about 30 s, so inbox answers are refused meanwhile (by contract).
+- **Review 1 L3:** `start_ready` is a heuristic (`Try "…"` counts as empty), with a small race if the developer types between the read and the send.
+- **Review 1 L4:** the copied fallback for an agent without a template is Spec Kit / Claude syntax in the core (from 005). Follow-up: copy only a configured or preset template.
+- **Review 1 L5:** a very slow start could approach the 120 s action limit.
+- **Review 1 N2–N4, Review 2 N5–N7:** notification text in headless test output; no reason in "Next step copied" without an agent; `…` drawn in the band when an Inbox line is cut; the reason cut to 80 characters in the dashboard message; names over 80 characters compared cut; a pending agent-row focus that can apply late.
+
+VISION.md now lists 008 as done, and the Project Tree candidate (worktrees under their project, agent roll-up counts) is recorded for ordering. No third review. The branch is merged into `main`.
