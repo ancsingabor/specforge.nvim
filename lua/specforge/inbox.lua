@@ -20,6 +20,7 @@ local uv = vim.uv
 local herdr = require('specforge.herdr')
 local agents = require('specforge.agents')
 local audit = require('specforge.audit')
+local ui = require('specforge.ui')
 
 local M = {}
 
@@ -736,10 +737,27 @@ local function policy_suffix(it)
   return ok and policy.suffix(it) or ''
 end
 
---- The dashboard's line for an item (contracts/dashboard.md).
+--- The dashboard's line for an item (contracts/dashboard.md), and the
+--- 0-based byte range of the question excerpt in it (008, nil when empty).
 function M.line_for(it)
-  return string.format('%s %s · %s · %s · %s%s', M.mark(it), it.agent_name or 'agent',
-    agents.sanitize(it.feature), M.age(it), M.question_start(it), policy_suffix(it))
+  local head = string.format('%s %s · %s · %s · ', M.mark(it), it.agent_name or 'agent',
+    agents.sanitize(it.feature), M.age(it))
+  local q = M.question_start(it)
+  local text = head .. q .. policy_suffix(it)
+  if q == '' then
+    return text
+  end
+  return text, #head, #head + #q
+end
+
+--- The style of an item's marker (008): ! blocked, ? waiting, ~ none.
+function M.mark_group(it)
+  local m = M.mark(it)
+  if m == '!' then
+    return ui.state_group('blocked')
+  elseif m == '?' then
+    return ui.state_group('waiting')
+  end
 end
 
 ---------------------------------------------------------------------------
@@ -1491,9 +1509,23 @@ function M._render_view()
   local win = vim.fn.bufwinid(V.buf)
   local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
   local lines = {}
+  local marks = {}
   local sel_line
   local function add(s)
     lines[#lines + 1] = s
+  end
+  -- Feature 008: style the line just added. Marks come only from this
+  -- layout, never from what the text contains (FR-010).
+  local function tag(group, whole, col_start, col_end)
+    if not group then
+      return
+    end
+    if whole then
+      marks[#marks + 1] = { line = #lines - 1, whole_line = true, group = group }
+    else
+      marks[#marks + 1] = { line = #lines - 1, col_start = col_start or 0, col_end = col_end or #lines[#lines],
+        group = group }
+    end
   end
   -- A question line, wrapped at the window width (T070: no 80-character cut).
   local function add_question(l)
@@ -1502,12 +1534,14 @@ function M._render_view()
     for word in l:gmatch('%S+') do
       if cur ~= '' and vim.fn.strchars(cur) + 1 + vim.fn.strchars(word) > room then
         add('  ' .. cur)
+        tag(ui.QUESTION, true)
         cur = word
       else
         cur = cur == '' and word or (cur .. ' ' .. word)
       end
     end
     add('  ' .. cur)
+    tag(ui.QUESTION, true)
   end
   add(string.format('Inbox — %d waiting', live and #list or 0))
   add('[j/k] select  [1-9] answer  [t] text/reply  [y] accept  [m] rule  [s] skip  [f] pane  [L] audit  [q] close')
@@ -1528,6 +1562,8 @@ function M._render_view()
         sel_line = #lines + 1
       end
       add(l)
+      local mc = #(x == it and '>' or ' ') + 1
+      tag(M.mark_group(x), false, mc, mc + #M.mark(x))
     end
     add(string.rep('─', math.max(10, math.min(width, 60))))
     local parse = shown_parse(it)
@@ -1538,6 +1574,7 @@ function M._render_view()
       add('Waiting for a reply (reported by the agent, read by: ' .. by .. ')')
       if it.wparse.question == '' then
         add('  question not read — press f to see the pane')
+        tag(ui.QUESTION, true)
       end
       for _, l in ipairs(it.wparse.question ~= '' and vim.split(it.wparse.question, '\n', { plain = true }) or {}) do
         add_question(l)
@@ -1574,6 +1611,7 @@ function M._render_view()
         add('Choices')
         for i, c in ipairs(cs) do
           add(string.format('  %d  %s', i, c))
+          tag(ui.AGENT_TEXT, false, #string.format('  %d  ', i))
         end
       end
       local keys = {}
@@ -1589,6 +1627,7 @@ function M._render_view()
     else
       if it.blocked_label then
         add('  ' .. it.blocked_label)
+        tag(ui.AGENT_TEXT)
       end
       add('  ' .. UNREAD)
       add('Keys: s skip · f open pane')
@@ -1615,6 +1654,7 @@ function M._render_view()
               blank = true
             else
               add('  ' .. l)
+              tag(ui.AGENT_TEXT)
               blank = false
             end
           end
@@ -1631,6 +1671,7 @@ function M._render_view()
   end
   vim.bo[V.buf].modifiable = true
   vim.api.nvim_buf_set_lines(V.buf, 0, -1, false, lines)
+  ui.apply(V.buf, marks)
   vim.bo[V.buf].modifiable = false
   vim.bo[V.buf].modified = false
   if win ~= -1 and sel_line then

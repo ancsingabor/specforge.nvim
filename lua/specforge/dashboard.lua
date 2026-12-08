@@ -22,15 +22,19 @@ local agents = require('specforge.agents')
 local workspaces = require('specforge.workspaces')
 local inbox = require('specforge.inbox')
 local audit = require('specforge.audit')
+local ui = require('specforge.ui')
 
 local M = {}
 
 -- Two lines, so a normal window shows every key (dogfooding 006 F1).
 local HINTS = {
   '[j/k] move  [Enter] expand/open  [n] new feature  [w] workspace  [A] agent  [X] close ws  [f] focus agent',
-  '[i] inbox  [L] audit  [R] rules  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [q] close',
+  '[i] inbox  [L] audit  [R] rules  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [?] colours  [q] close',
 }
 local MAX_MESSAGES = 40
+
+-- How an agent was placed (Feature 004 FR-002), as the agent row says it.
+local SOURCE_TEXT = { label = 'by tag', branch = 'by branch', current = 'by current feature' }
 
 local S = {
   buf = nil,
@@ -69,11 +73,15 @@ local function name_of(path)
   return vim.fs.basename(path)
 end
 
-local function message(text)
+-- The Messages section at the bottom keeps the history; each message is also
+-- shown as a notification, because the bottom of a long dashboard is often
+-- off-screen (008 dogfooding).
+local function message(text, level)
   table.insert(S.messages, 1, os.date('%H:%M:%S ') .. text)
   while #S.messages > MAX_MESSAGES do
     table.remove(S.messages)
   end
+  pcall(vim.notify, text, level or vim.log.levels.INFO, { title = 'SpecForge' })
 end
 M._message = message
 
@@ -242,15 +250,25 @@ local function agent_summary(path, fid)
   return table.concat(parts, ', ')
 end
 
+--- An agent row's text, and its style marks relative to the text's start
+--- (008): the state word, and the dimmed "· Herdr: <label>" suffix when the
+--- agent's Herdr workspace is named differently from its feature (FR-016).
 local function agent_text(v, tail)
-  local text = string.format('Agent %s (pane %s)  %s', agents.sanitize(v.name), agents.sanitize(v.pane_id), v.state)
+  local text = string.format('Agent %s (pane %s)  ', agents.sanitize(v.name), agents.sanitize(v.pane_id))
+  local marks = { { #text, #text + #v.state, ui.state_group(v.state) } }
+  text = text .. v.state
   if v.status_text then
     text = text .. '  "' .. agents.sanitize(v.status_text) .. '" (agent-reported)'
   end
   if rows_uncertain() then
     text = text .. '  UNCERTAIN — ' .. uncertain_reason()
   end
-  return text .. tail
+  if v.workspace_label and v.workspace_label ~= v.feature then
+    local suffix = '  · Herdr: ' .. v.workspace_label
+    marks[#marks + 1] = { #text + 2, #text + #suffix, ui.DIM }
+    text = text .. suffix
+  end
+  return text .. tail, marks
 end
 
 local function agent_row(v)
@@ -308,7 +326,7 @@ workspace_text = function(path, fid)
     if st.summary == 'complete' then
       parts[#parts + 1] = 'complete'
     else
-      parts[#parts + 1] = 'missing: ' .. table.concat(st.missing, ', ') .. ' (press w)'
+      parts[#parts + 1] = 'missing: ' .. workspaces.part_text(st.missing) .. ' (press w)'
     end
     text = 'Workspace ' .. table.concat(parts, ' · ')
   end
@@ -316,18 +334,31 @@ workspace_text = function(path, fid)
     text = text .. ' · ⚠ Spec Kit current feature is ' .. agents.sanitize(st.mismatch) .. ', not specs/' .. fid
   end
   if st.label_mismatch then
-    text = text .. ' · ⚠ label "' .. agents.sanitize(st.label_mismatch) .. '" does not match branch ' .. fid
+    text = text .. ' · ⚠ feature tag "' .. agents.sanitize(st.label_mismatch) .. '" does not match branch ' .. fid
   end
   return text
 end
 
 local function build()
-  local lines, rows = {}, {}
-  local function add(text, row)
+  local lines, rows, marks = {}, {}, {}
+  -- Feature 008: a line may carry style marks { col_start, col_end, group }
+  -- (0-based bytes), placed only from this layout (FR-010).
+  local function add(text, row, lmarks)
     lines[#lines + 1] = text
     if row then
       rows[#lines] = row
     end
+    for _, m in ipairs(lmarks or {}) do
+      if m[3] then
+        marks[#marks + 1] = { line = #lines - 1, col_start = m[1], col_end = math.min(m[2], #text), group = m[3] }
+      end
+    end
+  end
+  local function shift(lmarks, by)
+    for _, m in ipairs(lmarks) do
+      m[1], m[2] = m[1] + by, m[2] + by
+    end
+    return lmarks
   end
   add('SpecForge — Spec Kit projects (read-only)')
   for _, h in ipairs(HINTS) do
@@ -358,7 +389,12 @@ local function build()
   if #waiting > 0 or #replied > 0 then
     add(string.format('Inbox (%d)', #waiting))
     for _, it in ipairs(waiting) do
-      add(fit('  ' .. inbox.line_for(it)), { kind = 'inbox', id = 'i:' .. it.pane_id, pane_id = it.pane_id })
+      local text, qcol, qend = inbox.line_for(it)
+      local lmarks = { { 2, 2 + #inbox.mark(it), inbox.mark_group(it) } }
+      if qcol then
+        lmarks[2] = { 2 + qcol, 2 + qend, ui.QUESTION }
+      end
+      add(fit('  ' .. text), { kind = 'inbox', id = 'i:' .. it.pane_id, pane_id = it.pane_id }, lmarks)
     end
     for i, r in ipairs(replied) do
       if i > 3 then
@@ -387,9 +423,9 @@ local function build()
       else
         local c = obs.constitution
         local cid = 'c:' .. path
-        add(string.format('    Constitution (project)  %s  %s%s', c.rel, state_text(c),
-          S.item_errors[cid] and ('  ERROR: ' .. S.item_errors[cid]) or ''),
-          { kind = 'artifact', id = cid, path = path, art = c })
+        local ctext = string.format('    Constitution (project)  %s  %s%s', c.rel, state_text(c),
+          S.item_errors[cid] and ('  ERROR: ' .. S.item_errors[cid]) or '')
+        add(ctext, { kind = 'artifact', id = cid, path = path, art = c }, { { 4, #ctext, ui.DIM } })
         if obs.features_error then
           add('    Features: ' .. (obs.features_retained and 'OUTDATED — ' or 'unavailable — ') .. obs.features_error)
         end
@@ -415,17 +451,27 @@ local function build()
           if f.outdated then
             status = status .. ' · OUTDATED — ' .. f.outdated
           end
+          local fmarks = {}
+          if not rows_uncertain() then
+            for _, v in ipairs(feature_agents(path, f.id)) do
+              if v.state ~= 'ended' then
+                local col = #head - #f.id - 2
+                fmarks[1] = { col, col + #f.id, ui.FEATURE_ACTIVE }
+                break
+              end
+            end
+          end
           add(head .. status .. ' · agents: ' .. agent_summary(path, f.id),
-            { kind = 'feature', id = fid, path = path, fid = f.id })
+            { kind = 'feature', id = fid, path = path, fid = f.id }, fmarks)
           if fopen then
             if #f.artifacts == 0 and not f.reserved then
               add('        No artifacts could be listed.')
             end
             for _, art in ipairs(f.artifacts) do
               local aid = 'a:' .. path .. '\0' .. art.rel
-              add(string.format('        %-28s %s%s', art.label .. (art.phase and ' (' .. art.rel:match('[^/]+$') .. ')' or ''),
-                state_text(art), S.item_errors[aid] and ('  ERROR: ' .. S.item_errors[aid]) or ''),
-                { kind = 'artifact', id = aid, path = path, art = art })
+              local atext = string.format('        %-28s %s%s', art.label .. (art.phase and ' (' .. art.rel:match('[^/]+$') .. ')' or ''),
+                state_text(art), S.item_errors[aid] and ('  ERROR: ' .. S.item_errors[aid]) or '')
+              add(atext, { kind = 'artifact', id = aid, path = path, art = art }, { { 8, #atext, ui.DIM } })
             end
             add('        ' .. workspace_text(path, f.id),
               { kind = 'workspace', id = 'w:' .. path .. '\0' .. f.id, path = path, fid = f.id })
@@ -437,7 +483,8 @@ local function build()
                 add('        No agent is working on this feature.')
               end
               for _, v in ipairs(list) do
-                add('        ' .. agent_text(v, '  [' .. v.source .. ']'), agent_row(v))
+                local text, amarks = agent_text(v, '  [' .. (SOURCE_TEXT[v.source] or v.source) .. ']')
+                add('        ' .. text, agent_row(v), shift(amarks, 8))
               end
             end
           end
@@ -447,7 +494,8 @@ local function build()
       if unknown and #unknown > 0 then
         add('    Feature unknown')
         for _, v in ipairs(unknown) do
-          add('        ' .. agent_text(v, '  — ' .. agents.sanitize(v.reason)), agent_row(v))
+          local text, amarks = agent_text(v, '  — ' .. agents.sanitize(v.reason))
+          add('        ' .. text, agent_row(v), shift(amarks, 8))
         end
       end
     end
@@ -466,7 +514,7 @@ local function build()
       add('  ' .. m)
     end
   end
-  return lines, rows
+  return lines, rows, marks
 end
 
 local function current_row()
@@ -485,9 +533,10 @@ local function render()
     return
   end
   local keep = current_row()
-  local lines, rows = build()
+  local lines, rows, marks = build()
   vim.bo[S.buf].modifiable = true
   vim.api.nvim_buf_set_lines(S.buf, 0, -1, false, lines)
+  ui.apply(S.buf, marks)
   vim.bo[S.buf].modifiable = false
   vim.bo[S.buf].modified = false
   S.rows = rows
@@ -503,7 +552,15 @@ local function render()
       for lnum, row in pairs(rows) do
         if row.id == S.focus_id then
           target = lnum
-          S.focus_id = nil
+          S.focus_id, S.focus_alt = nil, nil
+        end
+      end
+    end
+    -- Feature 008: a second choice while the first row is not listed yet.
+    if S.focus_id and S.focus_alt then
+      for lnum, row in pairs(rows) do
+        if row.id == S.focus_alt then
+          target = lnum
         end
       end
     end
@@ -1198,8 +1255,8 @@ local function done_with(on_done, ...)
   end
 end
 
-local function say(text)
-  message(text)
+local function say(text, level)
+  message(text, level)
   render()
 end
 
@@ -1305,7 +1362,8 @@ end
 --- After an action: report, re-read membership, observations, Git and the
 --- snapshot, and put the cursor on `focus_id` when given.
 local function after_action(out, focus_id, text, on_done)
-  say(text or workspaces.describe(out))
+  local failed = out and (out.error or out.result == 'refused' or out.result == 'failed' or out.result == 'partial')
+  say(text or workspaces.describe(out), failed and vim.log.levels.WARN or nil)
   if focus_id then
     S.focus_id = focus_id
   end
@@ -1351,7 +1409,7 @@ local function confirm_start(path, prep, on_done)
     string.format('Start feature %s in %s?', prep.name, project_name(repo, path)),
     string.format('  Branch    %s (new, from %s)', prep.name, base),
     '  Worktree  ' .. prep.folder,
-    '  Workspace one new Herdr workspace, labelled ' .. prep.name,
+    '  Workspace one new Herdr workspace, feature tag ' .. prep.name,
   }
   local items = { 'Start' }
   if prep.agent then
@@ -1385,27 +1443,38 @@ local function confirm_start(path, prep, on_done)
     end, function(out)
       local st = out.status
       local ready = st and st.worktree and st.workspace
-      local next_step = '/speckit-specify SPECIFY_FEATURE_DIRECTORY=specs/' .. prep.name .. ' '
-      if ready then
+      -- Feature 008 (F3): the start line was typed into the new agent, or
+      -- is copied with the reason.
+      local sl = out.start_line
+      local typed = sl and sl.state == 'typed'
+      local next_step = sl and sl.line or ('/speckit-specify SPECIFY_FEATURE_DIRECTORY=specs/' .. prep.name .. ' ')
+      local copied = ''
+      if ready and not typed then
         -- The workspace is usable even when a later step (the agent)
         -- failed, so the next step is copied either way (finding 4).
         vim.fn.setreg('"', next_step)
+        copied = '. Next step copied' .. (sl and sl.reason and (' (' .. agents.sanitize(sl.reason) .. ')') or '')
+          .. ': ' .. next_step .. '<describe the feature>'
       end
       if out.result == 'ok' then
         local focus = prep.folder
+        local fid = 'f:' .. focus .. '\0' .. prep.name
         S.expanded['p:' .. focus] = true
-        return after_action(out, 'f:' .. focus .. '\0' .. prep.name, 'Started ' .. prep.name
-          .. '. Next step copied: ' .. next_step .. '<describe the feature>', on_done)
+        if typed then
+          -- The cursor goes to the agent row, else the feature row (R6).
+          S.expanded[fid] = true
+          S.focus_alt = fid
+          return after_action(out, 'g:' .. sl.pane_id, 'Started ' .. prep.name
+            .. '. The next step is waiting in the agent\'s input: press f on the agent to open it.', on_done)
+        end
+        return after_action(out, fid, 'Started ' .. prep.name .. copied, on_done)
       end
       local focus = st and st.registered and st.worktree
       if focus then
         S.expanded['p:' .. focus] = true
       end
-      local text = workspaces.describe(out)
-      if ready then
-        text = text .. '. Next step copied: ' .. next_step .. '<describe the feature>'
-      end
-      after_action(out, focus and ('f:' .. focus .. '\0' .. prep.name) or nil, text, on_done)
+      after_action(out, focus and ('f:' .. focus .. '\0' .. prep.name) or nil, workspaces.describe(out) .. copied,
+        on_done)
     end)
   end)
 end
@@ -1445,7 +1514,7 @@ function M.new_feature(on_done)
         local ex = prep.existing
         local lines = {
           string.format('A feature named %s already exists in %s.', ex, project_name(prep.repo, path)),
-          string.format('  Open %s: finish what is missing (worktree, workspace, label) or focus it.', ex),
+          string.format('  Open %s: finish what is missing (worktree, workspace, feature tag) or focus it.', ex),
           string.format('  Start %s: a new, separate feature from %s.', prep.name, prep.base or '?'),
         }
         local open_item, new_item = 'Open ' .. ex, 'Start ' .. prep.name .. ' as a new feature'
@@ -1523,8 +1592,8 @@ function open_feature(path, fid, on_done)
       end
       local items
       if st.label_mismatch then
-        lines[#lines + 1] = string.format('  Label "%s" set by hand (does not match %s)', agents.sanitize(st.label_mismatch), fid)
-        items = { 'Keep label', 'Replace label' }
+        lines[#lines + 1] = string.format('  Feature tag "%s" set by hand (does not match %s)', agents.sanitize(st.label_mismatch), fid)
+        items = { 'Keep tag', 'Replace tag' }
       else
         items = { 'Open' }
       end
@@ -1548,7 +1617,7 @@ function open_feature(path, fid, on_done)
             ask()
           end)
         end
-        run_open(path, fid, { base = base, replace_label = choice == 'Replace label' }, on_done)
+        run_open(path, fid, { base = base, replace_label = choice == 'Replace tag' }, on_done)
       end)
     end
     ask()
@@ -1574,19 +1643,28 @@ function M.start_agent(on_done)
     return done_with(on_done)
   end
   local fid = row.fid
-  vim.ui.select({ 'Start agent', 'Cancel' }, {
-    prompt = string.format('Start agent %s in the workspace of %s?', cfg.kind, fid),
-  }, function(choice)
-    if choice ~= 'Start agent' then
-      local out = workspaces.refuse('start_agent', main, fid, 'cancelled at the confirmation', 'cancelled')
-      say('Start agent cancelled.')
-      return done_with(on_done, out)
+  -- Say at once when there is no workspace, before asking (008 dogfooding).
+  -- Read Git and Herdr fresh: the dashboard's copy may predate a workspace
+  -- that was just created. workspaces.start_agent checks again.
+  workspaces.inspect(row.path, fid, vim.list_slice(S.order), function(info)
+    if info.status and not info.status.workspace then
+      say(fid .. ' has no workspace yet: press w to open one, then A to start an agent in it.', vim.log.levels.WARN)
+      return done_with(on_done)
     end
-    say('Starting agent ' .. cfg.kind .. ' for ' .. fid .. '…')
-    acting(function(k)
-      workspaces.start_agent(row.path, fid, k)
-    end, function(out)
-      after_action(out, nil, out.result == 'ok' and ('Started agent ' .. cfg.kind .. ' for ' .. fid .. '.') or nil, on_done)
+    vim.ui.select({ 'Start agent', 'Cancel' }, {
+      prompt = string.format('Start agent %s in the workspace of %s?', cfg.kind, fid),
+    }, function(choice)
+      if choice ~= 'Start agent' then
+        local out = workspaces.refuse('start_agent', main, fid, 'cancelled at the confirmation', 'cancelled')
+        say('Start agent cancelled.')
+        return done_with(on_done, out)
+      end
+      say('Starting agent ' .. cfg.kind .. ' for ' .. fid .. '…')
+      acting(function(k)
+        workspaces.start_agent(row.path, fid, k)
+      end, function(out)
+        after_action(out, nil, out.result == 'ok' and ('Started agent ' .. cfg.kind .. ' for ' .. fid .. '.') or nil, on_done)
+      end)
     end)
   end)
 end
@@ -1605,7 +1683,7 @@ function M.close_workspace(on_done)
   local function confirm(name, k, label_only, ignored)
     local lines
     if label_only then
-      lines = { 'Remove the label ' .. name .. ' from its workspace? The workspace stays open; nothing is removed.',
+      lines = { 'Remove the feature tag ' .. name .. ' from its workspace? The workspace stays open; nothing is removed.',
         '  Type the feature name to confirm: ' .. name }
     else
       lines = { 'Close ' .. name .. '? Its workspace is closed and its worktree removed; the branch is kept.' }
@@ -1617,7 +1695,7 @@ function M.close_workspace(on_done)
       lines[#lines + 1] = '  Type the feature name to confirm: ' .. name
     end
     -- The name to type is at the end, so a prompt cut from the left keeps it.
-    confirm_input(lines, (label_only and 'Remove label, type: ' or 'Remove worktree, type: ') .. name .. ' ', k)
+    confirm_input(lines, (label_only and 'Remove tag, type: ' or 'Remove worktree, type: ') .. name .. ' ', k)
   end
   acting(function(k)
     workspaces.close(row.path, fid, confirm, k)
@@ -1625,7 +1703,7 @@ function M.close_workspace(on_done)
     if out.result == 'ok' then
       local text = out.worktree and not out.main_only
         and ('Closed ' .. fid .. ': workspace closed, worktree removed, branch kept.')
-        or ('Removed the label ' .. fid .. ' from its workspace; the workspace stays open.')
+        or ('Removed the feature tag ' .. fid .. ' from its workspace; the workspace stays open.')
       return after_action(out, nil, text, on_done)
     end
     after_action(out, nil, nil, on_done)
@@ -1666,6 +1744,45 @@ end
 -- Opening (T004)
 ---------------------------------------------------------------------------
 
+-- The colour legend (`?`): a small float over the dashboard, each sample in
+-- its own style, so it also shows what the current theme does with it.
+function M.open_legend()
+  local lines, marks = ui.legend()
+  local width = 0
+  for _, l in ipairs(lines) do
+    width = math.max(width, vim.fn.strdisplaywidth(l))
+  end
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = 'wipe'
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = false
+  ui.apply(buf, marks)
+  local host = dashboard_win() or 0
+  local hw, hh = vim.api.nvim_win_get_width(host), vim.api.nvim_win_get_height(host)
+  local w, h = math.min(width + 2, math.max(hw - 4, 20)), math.min(#lines, math.max(hh - 2, 3))
+  local win = vim.api.nvim_open_win(buf, true, {
+    relative = 'win',
+    win = host,
+    row = math.max(math.floor((hh - h) / 2) - 1, 0),
+    col = math.max(math.floor((hw - w) / 2), 0),
+    width = w,
+    height = h,
+    style = 'minimal',
+    border = 'rounded',
+    title = ' colours ',
+  })
+  local function close()
+    if vim.api.nvim_win_is_valid(win) then
+      vim.api.nvim_win_close(win, true)
+    end
+  end
+  for _, k in ipairs({ 'q', '?', '<Esc>' }) do
+    vim.keymap.set('n', k, close, { buffer = buf, nowait = true, silent = true })
+  end
+  vim.api.nvim_create_autocmd('WinLeave', { buffer = buf, once = true, callback = close })
+  return win, buf
+end
+
 local function create_buffer()
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].buftype = 'nofile'
@@ -1693,6 +1810,7 @@ local function create_buffer()
   map('i', function() M.open_inbox() end, 'Open the inbox')
   map('L', function() M.open_audit() end, 'Open the audit trail')
   map('R', function() require('specforge.rules').open_view(dashboard_win()) end, 'Open the reply rules')
+  map('?', function() M.open_legend() end, 'Show what the colours mean')
   map('q', M.close, 'Close dashboard')
   vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = buf,
@@ -1771,7 +1889,7 @@ function M._reset()
   S.session = S.session + 1
   S.members, S.order, S.registry_errors = {}, {}, {}
   S.projects, S.expanded, S.item_errors, S.messages, S.rows = {}, {}, {}, {}, {}
-  S.repos, S.focus_id, S.agent_warned = {}, nil, {}
+  S.repos, S.focus_id, S.focus_alt, S.agent_warned = {}, nil, nil, {}
   S.pending, S.acting = nil, false
   S.refreshes = 0
 end

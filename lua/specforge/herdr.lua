@@ -484,6 +484,10 @@ function M.validate_snapshot(r)
     if w.tokens ~= nil and type(w.tokens) ~= 'table' then
       return at .. '.tokens'
     end
+    -- Feature 008 (R7): the name Herdr's sidebar shows, optional.
+    if w.label ~= nil and type(w.label) ~= 'string' then
+      return at .. '.label'
+    end
   end
   for i, a in ipairs(s.agents) do
     if type(a) ~= 'table' or type(a.pane_id) ~= 'string' then

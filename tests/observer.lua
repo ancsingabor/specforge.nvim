@@ -977,6 +977,7 @@ test('US4: registration survives restart, removal survives a second restart, rep
     end
   ]], a, b))
   local out = session_wait([==[
+    vim.notify = function() end -- messages are also notifications (008); keep the output to the counts
     local d = require('specforge.dashboard')
     local done; d.open(function() done = true end); wait(function() return done end)
     local S = d._state

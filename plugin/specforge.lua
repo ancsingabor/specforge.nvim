@@ -39,3 +39,8 @@ vim.api.nvim_create_autocmd('VimLeavePre', {
     end
   end,
 })
+
+-- Feature 008: SpecForge's named styles, defined before any view opens.
+pcall(function()
+  require('specforge.ui').setup()
+end)

@@ -1053,4 +1053,105 @@ test('I9: without Herdr the inbox says why, the dashboard works and the audit vi
   check(not (audit._view.buf and vim.api.nvim_buf_is_valid(audit._view.buf)), 'audit view closed')
 end)
 
+---------------------------------------------------------------------------
+-- Feature 008: styles in the inbox view and the dashboard's Inbox (U3)
+---------------------------------------------------------------------------
+
+local ui = require('specforge.ui')
+
+--- The style marks of buf, by 0-based line: { group, col, end_col, whole }.
+local function marks_of(buf)
+  local out = {}
+  for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, ui.NS, 0, -1, { details = true })) do
+    local d = m[4]
+    out[m[2]] = out[m[2]] or {}
+    table.insert(out[m[2]], { group = d.line_hl_group or d.hl_group, col = m[3], end_col = d.end_col,
+      whole = d.line_hl_group ~= nil })
+  end
+  return out
+end
+
+local function groups_on(marks, l)
+  local g = {}
+  for _, m in ipairs(marks[l] or {}) do
+    g[#g + 1] = m.group
+  end
+  return g
+end
+
+test('U3: the question is a band, agent text is soft, SpecForge text is plain; by position only', function()
+  setup()
+  -- A long command wraps; agent text imitates SpecForge's key line.
+  local long = ' rm ' .. string.rep('scratch-file ', 30)
+  local screen = CLAUDE_PERM2:gsub(' rm scratch%.txt', long)
+  F.set_screen(C, 'visible', context(20) .. '\nKeys: x pretend\n' .. screen)
+  reblock(C)
+  open_inbox(C)
+  wait_until(function()
+    return view_has('Recent output') and view_has('Keys: x pretend')
+  end, 3000, 'context read\n' .. view_text())
+  local buf = inbox._view.buf
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local marks = marks_of(buf)
+  local qhead, choices, keys
+  for i, l in ipairs(lines) do
+    if l:find('^Question %(reported by the agent') then
+      qhead = i - 1
+    elseif l == 'Choices' then
+      choices = i - 1
+    elseif l:find('^Keys: 1') then
+      keys = i - 1
+    end
+  end
+  check(qhead and choices and keys, 'layout found\n' .. view_text())
+  check(choices - qhead > 3, 'the question wraps over several lines\n' .. view_text())
+  for l = qhead + 1, choices - 1 do
+    eq(groups_on(marks, l), { 'SpecForgeQuestion' }, 'question line ' .. l .. ' is a band')
+    check(marks[l][1].whole, 'whole line')
+  end
+  for _, l in ipairs({ 0, 1, qhead, choices, keys }) do
+    eq(groups_on(marks, l), {}, 'SpecForge line ' .. l .. ' plain: ' .. lines[l + 1])
+  end
+  for l = choices + 1, keys - 1 do
+    eq(groups_on(marks, l), { 'SpecForgeAgentText' }, 'choice ' .. lines[l + 1])
+    eq(marks[l][1].col, #'  1  ', 'the choice text, not its number')
+  end
+  local saw_fake_keys = false
+  for i, l in ipairs(lines) do
+    if l:find('Recent output', 1, true) then
+      eq(groups_on(marks, i - 1), {}, 'the Recent output heading is plain')
+    elseif l:find('ctx line') or l:find('Keys: x pretend', 1, true) then
+      eq(groups_on(marks, i - 1), { 'SpecForgeAgentText' }, 'context ' .. l)
+      saw_fake_keys = saw_fake_keys or l:find('Keys: x', 1, true) ~= nil
+    elseif l:find('^[> ] [!?~] ') then
+      eq(groups_on(marks, i - 1), { 'SpecForgeAgentBlocked' }, 'list mark ' .. l)
+      eq({ marks[i - 1][1].col, marks[i - 1][1].end_col }, { 2, 3 }, 'only the mark')
+    end
+  end
+  check(saw_fake_keys, 'agent text that looks like a key line is styled as agent text')
+  -- The dashboard's Inbox section: the mark and the question excerpt only.
+  local dl = vim.api.nvim_buf_get_lines(S.buf, 0, -1, false)
+  local dm = marks_of(S.buf)
+  local n = 0
+  for _, it in ipairs(inbox.items()) do
+    local t, qcol, qend = inbox.line_for(it)
+    for i, l in ipairs(dl) do
+      if l:sub(1, 2 + qcol) == ('  ' .. t):sub(1, 2 + qcol)
+        and l:find('^  ! ') and dm[i - 1] then
+        local got = {}
+        for _, m in ipairs(dm[i - 1]) do
+          got[m.group] = { m.col, m.end_col }
+        end
+        if got.SpecForgeQuestion and got.SpecForgeQuestion[1] == 2 + qcol then
+          n = n + 1
+          eq(got.SpecForgeAgentBlocked, { 2, 3 }, 'dashboard mark styled')
+          eq(got.SpecForgeQuestion[2], math.min(2 + qend, #l), 'the excerpt only, cut to the line')
+          check(vim.tbl_count(got) == 2, 'nothing else styled: ' .. l)
+        end
+      end
+    end
+  end
+  check(n >= 2, 'dashboard inbox lines found\n' .. table.concat(dl, '\n'))
+end)
+
 T.report()

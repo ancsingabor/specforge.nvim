@@ -936,6 +936,28 @@ case('W5: show mode marks what the judge would do; nothing is sent; y accepts; r
   check(view_has('  reason (from fake, derived): fits S1'), 'reason line')
   check(view_has('facts: phase Task list present · next task T002 Add the audit filter'), 'facts line')
   check(view_has('Keys: t reply · y accept · m save as rule · s skip · f open pane'), 'keys line')
+  -- Feature 008 (U3): the question is a band; the judge's lines and keys are plain.
+  do
+    local ui = require('specforge.ui')
+    local buf = inbox._view.buf
+    local styled = {}
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, ui.NS, 0, -1, { details = true })) do
+      styled[m[2]] = m[4].line_hl_group or m[4].hl_group
+    end
+    local q = 0
+    for i, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+      if l:find(CONTQ, 1, true) or l:find('^  CASE1') then
+        eq(styled[i - 1], 'SpecForgeQuestion', 'waiting question band: ' .. l)
+        q = q + 1
+      elseif l:find('^Judge') or l:find('^  rule ') or l:find('^  reason') or l:find('^Keys:')
+        or l:find('^Waiting for a reply') or l:find('facts:', 1, true) then
+        eq(styled[i - 1], nil, 'SpecForge line plain: ' .. l)
+      elseif l:find('^[> ] %? ') then
+        eq(styled[i - 1], 'SpecForgeAgentWaiting', 'waiting mark: ' .. l)
+      end
+    end
+    check(q >= 1, 'question line found\n' .. view_text())
+  end
   open_inbox(P[8])
   check(view_has('Judge (show only): asks you — no rule fits'), 'asks line')
   check(view_has('  suggested kind (derived): fake kind'), 'suggested kind')

@@ -144,7 +144,7 @@ The developer sees in Herdr's sidebar that agents are grouped by Herdr workspace
 **Scope and documents**
 
 - **FR-017**: This slice MUST NOT change which agents or items are listed, what is sent to agents (other than FR-013), judge or rule decisions, or the audit trail.
-- **FR-018**: VISION.md MUST list 008 as UX Improvements and move "Evidence Hooks & Completion Gate" to 009.
+- **FR-018**: VISION.md MUST list 008 as UX Improvements and move "Evidence Hooks & Completion Gate" to a later slice. (Written as 009; after main's 009 Explain Highlighted Text was merged in, Evidence Hooks is 010.)
 
 ### Key Entities
 

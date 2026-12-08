@@ -24,6 +24,9 @@ end
 
 --- Make untrusted text safe to show on one line: no control characters or
 --- escape sequences, whitespace collapsed, at most 80 characters (or max).
+--- Feature 008: Herdr workspace names on agent rows are cut to this length.
+M.WORKSPACE_LABEL_MAX = 40
+
 function M.sanitize(s, max)
   local limit = max or M.MAX_TEXT
   if type(s) ~= 'string' then
@@ -101,7 +104,7 @@ function M.place(ctx)
     if hit then
       return { feature = hit, source = 'label' }
     end
-    return { reason = 'label "' .. M.sanitize(label) .. '" names no feature' }
+    return { reason = 'feature tag "' .. M.sanitize(label) .. '" names no feature' }
   end
   local b = ctx.branch
   if type(b) == 'string' then
@@ -120,7 +123,7 @@ function M.place(ctx)
     end
   end
   local bpart = type(b) == 'string' and ('branch "' .. M.sanitize(b) .. '" names no feature') or 'detached HEAD'
-  return { reason = 'no label, ' .. bpart .. ', no current feature' }
+  return { reason = 'no feature tag, ' .. bpart .. ', no current feature' }
 end
 
 ---------------------------------------------------------------------------
@@ -295,11 +298,17 @@ end
 --- (Feature 006 lists their blocked agents too).
 function M.build(snapshot, checkouts, observations, own_pane_id, seen, cb)
   local views, new_seen = M.views(snapshot, own_pane_id, seen)
-  local ws_token = {}
+  local ws_token, ws_label = {}, {}
   for _, w in ipairs(snapshot.workspaces or {}) do
     if type(w) == 'table' and w.workspace_id then
       ws_token[w.workspace_id] = token_of(w.tokens)
+      -- Feature 008 (R7): the name Herdr's sidebar shows for the workspace.
+      local label = M.sanitize(w.label, M.WORKSPACE_LABEL_MAX)
+      ws_label[w.workspace_id] = label ~= '' and label or nil
     end
+  end
+  for _, v in ipairs(views) do
+    v.workspace_label = ws_label[v.workspace_id]
   end
   local result = { by_feature = {}, unknown = {}, outside = 0, outside_views = {}, total = #views, seen = new_seen }
   local groups, order = {}, {}

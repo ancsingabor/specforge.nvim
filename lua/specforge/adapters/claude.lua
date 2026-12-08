@@ -8,7 +8,16 @@
 -- Feature 007 (research R4) adds the waiting functions: the assistant
 -- message (from its ⏺ marker) above the input box at the bottom is waiting
 -- when its last paragraph asks something. Best-effort (FR-003).
+-- Feature 008 (research R4, R5) adds the start line: the text typed, not
+-- submitted, into a new agent started with `n` -> "Start with agent", and
+-- start_ready(screen), which says yes only to an empty input box with no
+-- menu, so a digit is never typed into a menu (the folder-trust menu
+-- answers a number key at once).
 local M = { name = 'claude' }
+
+-- {name} is the feature name. The trailing space is kept, so the
+-- developer's description follows directly.
+M.start_line = '/speckit-specify SPECIFY_FEATURE_DIRECTORY=specs/{name} '
 
 M.BOTTOM = 12 -- the menu's last option must be within this many lines of the bottom
 M.MAX_QUESTION = 6
@@ -306,6 +315,55 @@ function M.read_waiting(screen)
   end
   para = vim.list_slice(para, math.max(1, #para - M.MAX_QUESTION + 1))
   return { waiting = true, question = table.concat(para, '\n') }
+end
+
+--- Feature 008: true only when the input box is at the bottom with an empty
+--- prompt line, and no numbered menu is shown in or below it. Pure.
+function M.start_ready(screen)
+  if type(screen) ~= 'table' or M.read(screen).understood then
+    return false
+  end
+  local bottom = #screen
+  while bottom > 0 and vim.trim(screen[bottom]) == '' do
+    bottom = bottom - 1
+  end
+  local prompt
+  for i = bottom, math.max(1, bottom - M.BOTTOM + 1), -1 do
+    if is_prompt(screen[i]) then
+      prompt = i
+      break
+    end
+  end
+  if not prompt then
+    return false
+  end
+  local top
+  for i = prompt - 1, math.max(1, prompt - 3), -1 do
+    if is_box_line(screen[i]) then
+      top = i
+      break
+    end
+  end
+  if not top then
+    return false
+  end
+  for i = top, bottom do
+    if option(screen[i]) then
+      return false
+    end
+  end
+  -- The prompt's content without the box, the marker and no-break spaces.
+  local s = strip_box(screen[prompt]):gsub('\194\160', ' ')
+  s = vim.trim(s)
+  if starts(s, '>') then
+    s = s:sub(2)
+  elseif starts(s, '❯') then
+    s = s:sub(#'❯' + 1)
+  end
+  s = vim.trim(s)
+  -- A fresh session may show a dimmed suggestion ('Try "…"'), which is not
+  -- input. strip_ansi removes the dimming, so match its shape.
+  return s == '' or s:match('^Try ".*"$') ~= nil
 end
 
 -- R4: confirm the two-step delivery in dogfooding (T046)
