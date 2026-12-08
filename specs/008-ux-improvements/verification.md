@@ -122,3 +122,23 @@
 - **N1:** `SpecForgeQuestion` takes `ctermbg` as well as `bg` (from `Visual`, else `CursorLine`). U1 checks both.
 - **L1:** a start-line send with no reply now says "no reply from Herdr; the line may already be in the agent's input, check before pasting".
 - Runs: `tests/offline.sh` deny profile active; observer 29, reader 54, agents 20, workspaces 16, inbox 11, waiting 13 passed.
+
+## Independent Review 2
+
+**Reviewer:** an independent agent, doing a confirmation-only review (constitution VI): it checked only the Review 1 fixes (`ea67951..09e9517`) and every caller they touch. It ran headless with HOME and XDG folders isolated in a session scratch folder, used only the fake Herdr, had no network access, never ran the `herdr` CLI or `tests/herdr_live.sh`, and left the repository unchanged. One probe: a scratch copy of the workspaces suite with a `pane.send_input` that reaches the fake and then reports `transport`.
+
+**State reviewed:** `09e9517`, clean tree. `tests/offline.sh` deny profile active: observer 29, reader 54, agents 20, workspaces 16, inbox 11, waiting 13 passed. The L1 probe: 13 cases passed.
+
+**Fixes:**
+- **S1 confirmed.** The whole sanitized name is compared; it is cut to 40 only for display; `workspace_label` has no other reader. A different name is still cut and sanitized.
+- **S2 confirmed.** `question_start` marks the three placeholders as not the agent's; `line_for` (one caller, the dashboard) gives them no range; in the inbox view `SpecForgeQuestion` is applied only in `add_question`, which receives agent text only.
+- **S3 confirmed.** The fallback is cleared after its first use; later renders keep the developer's row; the agent row can still take the cursor.
+- **N1 confirmed.** `bg` and `ctermbg` are each taken from `Visual`, else `CursorLine`; the FR-002 rule compares the whole definition, so SpecForge's own band is rebuilt and anyone else's is kept.
+- **L1 confirmed.** A `transport` error gives copied with "no reply from Herdr; the line may already be in the agent's input, check before pasting"; exactly one send, no retry; other errors unchanged.
+
+**New findings:** none that block. Notes:
+- **N5.** The dashboard message cuts the reason to 80 characters, so the L1 text ends "check before…"; the action log keeps it whole.
+- **N6.** The whole name is still capped at 80 by `sanitize`'s default, so a feature name over 80 characters with an identical Herdr name would get a suffix. Names SpecForge creates are at most 56 characters.
+- **N7.** If the agent row never appears, `focus_id` stays set and could move the cursor when that row appears much later (for example after expanding the feature); the next action overwrites it.
+
+**Verdict:** accept.
