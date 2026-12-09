@@ -62,7 +62,54 @@ What the new checks cover:
 - **Not a 010 issue:** `sf-dogfood` has no Spec Kit scripts or `speckit-*` skills, so `/speckit-specify` is unknown there. Plain prompts were used instead.
 - **Observed:** a question asked through Claude's menu shows as blocked (`!`), not waiting. This is correct: Herdr reports a menu as blocked.
 
+## Independent Review 1
+
+**Reviewer:** an independent agent. It had no access to the implementer's reasoning and judged only against the 010 documents, the constitution and the code. It ran headless with HOME and XDG folders isolated and HERDR_* unset, with no network. It did not run `herdr_live.sh`, and it left the repository unchanged. Three scratch probes: whether `git diff` writes the index, alternative Git calls, and the `tree()` state at startup.
+
+**State reviewed:** `0deb905`, clean tree. `tests/offline.sh` exited 0: observer 29, reader 54, agents 22, workspaces 19, inbox 11, waiting 13, so 148 of 148 passed.
+
+**Requirements:**
+- Met: FR-001 to FR-004, FR-006 to FR-017, D1 and D2, plus SC-001, SC-002 and SC-004. FR-001 has a transient defect (S1).
+- FR-005: **not met**. `git diff` writes the worktree's index (B1).
+- SC-003: met. The unregistered-main and unreadable-Git fixtures were not also run with Herdr running.
+- SC-005: partly met. It was dogfooded with 3+1 worktrees only (N4).
+
+**Checked and holding:**
+- `read_self` runs only from the dashboard read, only for registered linked worktrees, and with argv only. The actions' reads are unchanged.
+- Grouping edge cases: bare repository, separate clones, sub-project, missing main checkout, detached main, and canonical symlinked paths.
+- The layout cache: atomic write, validation, written only on change, paths and branches only.
+- The roll-up totals add up to the header: each registered path is rendered once.
+- Byte-offset marks with multibyte characters; ids and keys as in the contract; Git text sanitized.
+- The guard-test exemption is sound for its purpose. Only `git` from `workspaces.lua` is exempt, and the nested spawn and pipes are covered while that synchronous call runs.
+
+**Blockers:**
+- **B1:** `workspaces.lua` `read_self`: porcelain `git diff <merge-base>` refreshes the worktree's index when a tracked file under `specs/` is stat-dirty. `GIT_OPTIONAL_LOCKS=0` does not stop it.
+  - The probe changed `.git/worktrees/wt/index`.
+  - This breaks FR-005's "MUST NOT change … its index", and it takes `index.lock`, so an agent's `git add` or `git commit` can fail during a refresh.
+  - Fix: `git -c diff.autoRefreshIndex=false diff --numstat --no-renames <mb> -- specs/` and read the path field (stat-only files are still filtered out).
+  - Test: P1 touches a committed spec in A, refreshes, then asserts that A's index bytes are unchanged and that the feature is not listed. Tighten `read_only_since`.
+
+**Should-fix:**
+- **S1:** `tree()`: when a worktree's read lands before the main checkout's, or the main checkout's read fails, a registered main checkout is shown twice. It appears once as a flat row and once as a group with `main_checkout not registered`. Both rows have the same id `p:<main>`.
+  - This happens on every first open (parallel refreshes). It persists if the main checkout's Git read fails or times out.
+  - Fix: `main_registered = S.members[main]`, and render a registered main checkout inside its group even when its read is unusable, skipping its flat entry.
+  - Test: in P1, `S.repos[R] = nil`, render, then assert one `p:<R>` row and no "not registered" text.
+
+**Notes / low:**
+- **L1:** spec folders with non-ASCII names come out quoted (no `core.quotePath=false` / `-z`), so they are missed as "changed". Add `-c core.quotePath=false`.
+- **L2:** rule (a) does an exact `w.current == 'specs/<id>'` match, so a trailing `/` in `feature_directory` fails. Strip it in `read_current`.
+- **L3:** a lone registered worktree, with no other member present, goes to the top level when missing, although the cache knows its main checkout. This is FR-007's fallback; record it as a limitation.
+- **L4:** `merge-base HEAD <branch>` uses the short name, which is ambiguous when a tag has the same name. Pass `refs/heads/<branch>`.
+- **L5:** the guard exemption trusts any `git` from `workspaces.lua`, including writes. Nothing is hidden today. Suggest checking the subcommand against the read-only set.
+- **L6:** after `x`, the header total and the row sums can differ until the next snapshot.
+- **N1:** while live but stale, the header reads `… N agents: uncertain`. FR-012 holds; the contract's header section should show this form.
+- **N2:** stale P3 text in this file ("only `1 blocked` and `1 waiting` are styled"), outdated since D1.
+- **N3:** the reserved entry (005) now also shows without Herdr. This is consistent with FR-005, but worth a note.
+- **N4:** more Git per refresh, now also without Herdr. SC-005 is not measured at 10 or more worktrees.
+
+**Verdict:** one blocker (B1). Fix it with its regression test, and preferably S1 too, before Review 2.
+
 ## Reviews
 
-- Review 1: pending
+- Review 1: recorded above (`0deb905`)
 - Review 2: pending
