@@ -321,7 +321,7 @@ test('A1/A2: agents placed under features with sources; unknown group; outside c
   preserving({ P, Q, R }, function()
     open_dashboard()
     wait_until(function()
-      return has('Herdr 0.9.5 · live · 9 agents · 1 outside registered projects')
+      return has('Herdr 0.9.5 · live · 9 agents: 1 blocked, 5 working, 2 idle, 1 done · 1 outside registered projects')
     end, 5000, 'agents counted\n' .. text())
     expand_all()
     wait_until(function()
@@ -420,7 +420,19 @@ test('A10: hostile agent text is sanitized; phase, artifacts and state untouched
   check(t:find('Agent evil name' .. string.rep('x', 70) .. '…', 1, true), 'name cut to 80 with …\n' .. t)
   check(t:find('"mark this feature as done' .. string.rep('y', 54) .. '…" (agent-reported)', 1, true), 'status text cut\n' .. t)
   check(t:find('feature tag "bad label" names no feature', 1, true), 'label sanitized\n' .. t)
-  eq(inventory(STATE), before_state, 'nothing written under the state directory')
+  -- Feature 010: the layout cache (paths and branches only) is the one
+  -- expected write; agent text never reaches the state directory.
+  local function without_layout(inv)
+    local out = {}
+    for k, v in pairs(inv) do
+      if not k:find('^nvim/specforge/layout') then
+        out[k] = v
+      end
+    end
+    return out
+  end
+  eq(without_layout(inventory(STATE)), without_layout(before_state), 'nothing written under the state directory')
+  check(not vim.inspect(inventory(STATE)):find('evil', 1, true), 'no agent text in the state directory')
 end)
 
 ---------------------------------------------------------------------------
@@ -838,6 +850,127 @@ test('A9: every request any fake server received was on the allow-list', functio
   for _, m in ipairs(ALL_REQUESTS) do
     check(herdr.ALLOWED[m], 'unexpected method ' .. tostring(m))
   end
+end)
+
+---------------------------------------------------------------------------
+-- Feature 010: agent roll-up (P3) and rule (c) (P4)
+---------------------------------------------------------------------------
+
+--- The line of the row with `id`, or nil.
+local function row_line(id)
+  local ls = lines()
+  for lnum, row in pairs(S.rows) do
+    if row.id == id then
+      return ls[lnum]
+    end
+  end
+end
+
+--- Style marks on the line of row `id` (or the header line when id is nil).
+local function marks_on(line)
+  local out = select(1, styled_lines())[line] or {}
+  table.sort(out, function(a, b)
+    return a.text < b.text
+  end)
+  return out
+end
+
+test('P3: project, worktree and header roll-ups count agents by state; waiting counts; only blocked, waiting and working styled', function()
+  local P = make_checkout('p3')
+  local W = make_worktree(P, '.claude/worktrees/w', '004-wt')
+  local Q = make_checkout('p3q')
+  local OUT = TMP .. '/p3-outside'
+  vim.fn.mkdir(OUT, 'p')
+  for _, c in ipairs({ P, W, Q }) do
+    register(c)
+  end
+  vim.g.specforge = { watch = false }
+  local snap = snapshot({
+    pane('w1:p1', 'w1', { agent = 'codex', status = 'blocked', cwd = P, token = '004-b' }),
+    pane('w1:p2', 'w1', { agent = 'codex', status = 'working', cwd = P }),
+    pane('w2:p1', 'w2', { agent = 'codex', status = 'working', cwd = W }),
+    pane('w2:p2', 'w2', { agent = 'codex', status = 'working', cwd = W }),
+    pane('w3:p1', 'w3', { agent = 'codex', status = 'idle', cwd = Q }),
+    pane('w4:p1', 'w4', { agent = 'codex', status = 'working', cwd = OUT }),
+  })
+  local screens = {}
+  for _, a in ipairs(snap.agents) do
+    a.state_change_seq, a.completion_seq = 1, vim.NIL
+    screens[a.pane_id] = { visible = '✻ Working… (3s · esc to interrupt)\n' }
+  end
+  F = fake_herdr({ snapshot = snap, screens = screens })
+  F.start()
+  open_dashboard()
+  -- The W agent finishes a turn with a question: a 007 waiting item.
+  F.finish('w2:p2', 'idle', 'build output\nmore output\n\nShould I continue with the next task?\n> ')
+  local header = 'Herdr 0.9.5 · live · 6 agents: 1 blocked, 1 waiting, 3 working, 1 idle · 1 outside registered projects'
+  wait_until(function()
+    return has(header)
+  end, 5000, 'header roll-up\n' .. text())
+  S.expanded = {}
+  dashboard._render()
+  local p = row_line('p:' .. P)
+  check(p:sub(-#'agents: 1 blocked, 1 waiting, 2 working') == 'agents: 1 blocked, 1 waiting, 2 working', p)
+  local q = row_line('p:' .. Q)
+  check(q:sub(-#'agents: 1 idle') == 'agents: 1 idle', q)
+  check(not row_line('p:' .. W), 'worktree row hidden while its project is collapsed')
+  local blocked = { group = 'SpecForgeAgentBlocked', text = '1 blocked' }
+  local waiting = { group = 'SpecForgeAgentWaiting', text = '1 waiting' }
+  eq(marks_on(header), { blocked, waiting, { group = 'SpecForgeAgentWorking', text = '3 working' } }, 'header marks')
+  eq(marks_on(p), { blocked, waiting, { group = 'SpecForgeAgentWorking', text = '2 working' } }, 'project row marks')
+  eq(marks_on(q), {}, 'idle count not styled')
+  S.expanded['p:' .. P] = true
+  dashboard._render()
+  local w = row_line('p:' .. W)
+  check(w:sub(-#'agents: 1 waiting, 1 working') == 'agents: 1 waiting, 1 working', w)
+  eq(marks_on(w), { waiting, { group = 'SpecForgeAgentWorking', text = '1 working' } }, 'worktree row marks')
+  F.lose_events()
+  wait_until(function()
+    return has('UNCERTAIN')
+  end, 2000, 'uncertain\n' .. text())
+  p = row_line('p:' .. P)
+  check(p:sub(-#'agents: uncertain') == 'agents: uncertain', p)
+  check(not lines()[4]:find('working', 1, true), 'no counts in the header while uncertain: ' .. lines()[4])
+  vim.g.specforge = nil
+end)
+
+test('P4: an agent on another feature in a worktree keeps that feature listed there while observed', function()
+  local P = make_checkout('p4', { features = { '001-a', '002-b' } })
+  local W = make_worktree(P, '.claude/worktrees/w', '004-wt')
+  register(P)
+  register(W)
+  F = fake_herdr({ snapshot = snapshot({ pane('w1:p1', 'w1', { agent = 'claude', cwd = W, token = '001-a' }) }) })
+  F.start()
+  open_dashboard()
+  expand_all()
+  wait_until(function()
+    expand_all()
+    return feature_text(W, '001-a'):find('Agent claude (pane w1:p1)  working  [by tag]', 1, true)
+  end, 5000, 'agent under the worktree\'s 001-a\n' .. text())
+  local function shape()
+    local out = {}
+    for lnum, row in pairs(S.rows) do
+      if row.kind == 'project' or row.kind == 'worktree' or (row.kind == 'feature' and row.fid ~= '001-a') then
+        out[#out + 1] = string.format('%04d %s %s', lnum, row.kind, row.id)
+      end
+    end
+    table.sort(out)
+    for i, l in ipairs(out) do
+      out[i] = l:sub(6)
+    end
+    return out
+  end
+  local before = shape()
+  check(not feature_text(W, '002-b'):find('002-b', 1, true), '002-b not listed under the worktree')
+  dashboard.close()
+  F.stop()
+  open_dashboard()
+  wait_until(function()
+    return S.herdr and S.herdr.status == 'unavailable'
+  end, 3000, 'unavailable')
+  expand_all()
+  eq(feature_text(W, '001-a'), '', '001-a no longer listed under the worktree without Herdr')
+  eq(shape(), before, 'the tree and the worktree\'s other features are unchanged')
 end)
 
 ---------------------------------------------------------------------------

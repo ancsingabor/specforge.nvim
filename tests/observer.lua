@@ -231,11 +231,23 @@ local function text()
 end
 
 local function goto_row(id)
-  for lnum, row in pairs(S.rows) do
-    if row.id == id then
-      vim.api.nvim_set_current_win(vim.fn.bufwinid(S.buf))
-      vim.api.nvim_win_set_cursor(0, { lnum, 0 })
-      return row
+  -- Feature 010: a worktree's rows are nested under its project row; when
+  -- the row is not shown, expand every project row and look once more.
+  for attempt = 1, 2 do
+    for lnum, row in pairs(S.rows) do
+      if row.id == id then
+        vim.api.nvim_set_current_win(vim.fn.bufwinid(S.buf))
+        vim.api.nvim_win_set_cursor(0, { lnum, 0 })
+        return row
+      end
+    end
+    if attempt == 1 then
+      for _, row in pairs(S.rows) do
+        if row.kind == 'project' then
+          S.expanded[row.id] = true
+        end
+      end
+      dashboard._render()
     end
   end
   fail('row not found: ' .. id .. '\n' .. text())
@@ -716,14 +728,20 @@ test('US2: opening from each worktree opens that worktree copy', function()
   registry.add(main)
   registry.add(base .. '/wt')
   open_dashboard()
+  -- Feature 010: the worktree is nested under its project row.
   local t = text()
-  check(t:find('repo  ' .. main .. '  observed', 1, true), 'main worktree row shows its folder path')
-  check(t:find('wt  ' .. base .. '/wt  observed', 1, true), 'second worktree row shows its folder path')
+  check(t:find('▸ repo  ' .. main .. '  ', 1, true), 'project row shows the main checkout path\n' .. t)
+  goto_row('p:' .. main)
+  press('<CR>')
+  t = text()
+  check(t:find('    ▸ wt  wt  ' .. base .. '/wt  not observed', 1, true), 'worktree row nested, with branch and path\n' .. t)
   check(find_feature(S.projects[base .. '/wt'].obs, '002-only-wt'), 'local feature listed in its worktree')
   check(not find_feature(S.projects[main].obs, '002-only-wt'), 'feature of the other worktree absent')
   for dir, content in pairs({ [main] = 'main copy', [base .. '/wt'] = 'worktree copy' }) do
-    goto_row('p:' .. dir)
-    press('<CR>')
+    if dir ~= main then
+      goto_row('p:' .. dir)
+      press('<CR>')
+    end
     goto_row('f:' .. dir .. SEP .. '001-a')
     press('<CR>')
     goto_row('a:' .. dir .. SEP .. 'specs/001-a/spec.md')
@@ -925,7 +943,7 @@ end)
 --- Child sessions run with the same network/subprocess guards as the parent
 --- (FR-008): any call fails the session with exit code 3.
 local CHILD_GUARD = [==[
-local __calls = {}
+local __calls, __git = {}, 0
 for _, g in ipairs({
   { vim.uv, 'new_tcp' }, { vim.uv, 'new_udp' }, { vim.uv, 'new_pipe' }, { vim.uv, 'getaddrinfo' },
   { vim.uv, 'spawn' }, { vim, 'system' }, { vim.fn, 'jobstart' }, { vim.fn, 'system' },
@@ -933,8 +951,19 @@ for _, g in ipairs({
 }) do
   local orig = g[1][g[2]]
   g[1][g[2]] = function(...)
-    -- Feature 004: the Herdr boundary's local Unix socket is the one exemption.
-    if not (g[2] == 'new_pipe' and debug.getinfo(2, 'S').source:find('/lua/specforge/herdr.lua', 1, true)) then
+    -- Feature 010 (R1): read-only git run by specforge.workspaces is exempt,
+    -- with the pipes and spawn vim.system makes for it.
+    local a1 = ...
+    if g[1] == vim and g[2] == 'system' and type(a1) == 'table' and a1[1] == 'git'
+      and debug.traceback():find('/lua/specforge/workspaces.lua', 1, true) then
+      __git = __git + 1
+      local r = { pcall(orig, ...) }
+      __git = __git - 1
+      if not r[1] then error(r[2], 0) end
+      return unpack(r, 2)
+    end
+    -- Feature 004: the Herdr boundary's local Unix socket is exempt.
+    if __git == 0 and not (g[2] == 'new_pipe' and debug.getinfo(2, 'S').source:find('/lua/specforge/herdr.lua', 1, true)) then
       __calls[#__calls + 1] = g[2]
     end
     return orig(...)
@@ -1003,7 +1032,7 @@ test('US4: removal of a missing checkout, idempotent remove, corrupt records do 
   vim.fn.delete(base .. '/approved/a', 'rf')
   open_dashboard()
   check(S.projects[a].error:find('missing', 1, true), 'missing checkout reported')
-  goto_row('p:' .. a)
+  goto_row('m:' .. a) -- Feature 010: a missing folder has its own row (R4)
   answer(nil, { 'Remove' }) -- x asks first (005 dogfooding, finding 5)
   press('x')
   eq(S.order, { b }, 'missing checkout removed by stored identity')
@@ -1087,13 +1116,26 @@ test('SC-004: each observer operation preserves inventory and bytes; no network 
     { vim, 'system' }, { vim.fn, 'jobstart' }, { vim.fn, 'system' }, { vim.fn, 'systemlist' },
     { io, 'popen' }, { os, 'execute' },
   }
-  local saved = {}
+  local saved, in_git = {}, 0
   for i, g in ipairs(guarded) do
     saved[i] = g[1][g[2]]
     g[1][g[2]] = function(...)
+      -- Feature 010 (R1): read-only git run by specforge.workspaces for the
+      -- project tree is exempt, with the pipes and spawn vim.system makes.
+      local a1 = ...
+      if g[1] == vim and g[2] == 'system' and type(a1) == 'table' and a1[1] == 'git'
+        and debug.traceback():find('/lua/specforge/workspaces.lua', 1, true) then
+        in_git = in_git + 1
+        local r = { pcall(saved[i], ...) }
+        in_git = in_git - 1
+        if not r[1] then
+          error(r[2], 0)
+        end
+        return unpack(r, 2)
+      end
       -- Feature 004: pipes opened by the Herdr boundary (a local Unix socket,
-      -- here one that does not exist) are the one exemption.
-      if not (g[2] == 'new_pipe' and debug.getinfo(2, 'S').source:find('/lua/specforge/herdr.lua', 1, true)) then
+      -- here one that does not exist) are exempt.
+      if in_git == 0 and not (g[2] == 'new_pipe' and debug.getinfo(2, 'S').source:find('/lua/specforge/herdr.lua', 1, true)) then
         calls[#calls + 1] = g[2]
       end
       return saved[i](...)

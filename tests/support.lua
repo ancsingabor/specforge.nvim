@@ -824,12 +824,13 @@ local function expand_all()
   dashboard._render()
 end
 
---- The lines of one project (from its row up to the next project row).
+--- The lines of one checkout (from its project or worktree row up to the
+--- next such row; Feature 010 nests worktrees under their project).
 local function project_text(path)
   local out, inside = {}, false
   for lnum, l in ipairs(lines()) do
     local row = S.rows[lnum]
-    if row and row.kind == 'project' then
+    if row and (row.kind == 'project' or row.kind == 'worktree' or row.kind == 'missing') then
       inside = row.path == path
     end
     if inside then
@@ -841,12 +842,14 @@ end
 
 --- The lines under one feature row (its row and the indented rows below).
 local function feature_text(path, id)
-  local out, inside = {}, false
+  local out, inside, indent = {}, false, nil
   for lnum, l in ipairs(lines()) do
     local row = S.rows[lnum]
-    if row and (row.kind == 'feature' or row.kind == 'project') then
+    local lead = #l:match('^ *')
+    if row and (row.kind == 'feature' or row.kind == 'project' or row.kind == 'worktree') then
       inside = row.kind == 'feature' and row.id == 'f:' .. path .. SEP .. id
-    elseif l:match('^    %S') then
+      indent = lead
+    elseif inside and lead <= indent then
       inside = false
     end
     if inside then
@@ -857,11 +860,23 @@ local function feature_text(path, id)
 end
 
 local function goto_row(id)
-  for lnum, row in pairs(S.rows) do
-    if row.id == id then
-      vim.api.nvim_set_current_win(vim.fn.bufwinid(S.buf))
-      vim.api.nvim_win_set_cursor(0, { lnum, 0 })
-      return row
+  -- Feature 010: a worktree's rows are nested under its project row; when
+  -- the row is not shown, expand every project row and look once more.
+  for attempt = 1, 2 do
+    for lnum, row in pairs(S.rows) do
+      if row.id == id then
+        vim.api.nvim_set_current_win(vim.fn.bufwinid(S.buf))
+        vim.api.nvim_win_set_cursor(0, { lnum, 0 })
+        return row
+      end
+    end
+    if attempt == 1 then
+      for _, row in pairs(S.rows) do
+        if row.kind == 'project' then
+          S.expanded[row.id] = true
+        end
+      end
+      dashboard._render()
     end
   end
   fail('row not found: ' .. id .. '\n' .. text())
