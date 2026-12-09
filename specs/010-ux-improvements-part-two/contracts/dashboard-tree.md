@@ -14,6 +14,7 @@ Herdr <version> · live · <N> agent[s][: <count> <state>, …][ · <M> outside 
 - `<N>` is today's total (`S.agents.total`), outside agents included. The counts cover the same agents, so they add up to `<N>`. `<M>` is today's outside count (analysis I2).
 - When N is 0: `… · live · 0 agents`.
 - Uncertain, connecting, unavailable and incompatible: unchanged (no counts).
+- Live, but agents not yet re-read after reconnecting (004 FR-005): `… · live · <N> agent[s]: uncertain`, with no counts (Review 1 N1).
 
 ## Project row (main checkout), depth 0
 

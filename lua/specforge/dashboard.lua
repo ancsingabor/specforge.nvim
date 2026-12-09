@@ -465,7 +465,7 @@ end
 ---   { kind = 'missing', path, branch }
 --- A missing entry (also inside a repo) is { path, branch, git_record }.
 local function tree()
-  local top, by_key, missing = {}, {}, {}
+  local top, by_key, missing, rest = {}, {}, {}, {}
   for _, path in ipairs(S.order) do
     local repo = S.repos[path]
     if not vim.uv.fs_stat(path) then
@@ -480,11 +480,30 @@ local function tree()
       end
       g.members[#g.members + 1] = path
       if path == repo.main_checkout then
-        g.main_registered, g.repo = true, repo
+        g.repo = repo
       else
         g.worktrees[#g.worktrees + 1] = path
       end
     else
+      rest[#rest + 1] = path
+    end
+  end
+  -- Review 1 S1: "registered" comes from the registry, not from the main
+  -- checkout's own Git read. A registered main checkout whose read is
+  -- pending or failed stays the group's project row (with its status), so
+  -- it is never shown twice nor called unregistered.
+  local mains = {}
+  for _, g in ipairs(top) do
+    g.main_registered = S.members[g.main] == true and vim.uv.fs_stat(g.main) ~= nil
+    if g.main_registered then
+      mains[g.main] = g
+      if not vim.tbl_contains(g.members, g.main) then
+        table.insert(g.members, 1, g.main)
+      end
+    end
+  end
+  for _, path in ipairs(rest) do
+    if not mains[path] then
       top[#top + 1] = { kind = 'flat', path = path }
     end
   end
@@ -787,6 +806,10 @@ local function build()
       local mw = e.repo.worktrees[1]
       local branch = safe(mw.branch or 'detached')
       local status = e.main_registered and project_status(project(main)) or 'main checkout not registered (a to register)'
+      local mrepo = e.main_registered and S.repos[main]
+      if type(mrepo) == 'table' and mrepo.error then
+        status = status .. ' · ' .. safe(mrepo.error)
+      end
       local text, tmarks = with_rollup(string.format('%s %s  %s  %s  %s', open and '▾' or '▸',
         safe(name_of(main)), safe(main), branch, status), vim.list_extend(vim.list_slice(e.members),
           vim.tbl_map(function(m)

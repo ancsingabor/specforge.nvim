@@ -127,9 +127,16 @@ end
 M._git_calls = {} -- argument lists of every git call (tests, W10)
 
 --- Read-only git in `dir`. Returns code, stdout (trimmed), stderr.
+--- Leading `'-c', '<key>=<value>'` pairs are extra configuration; the
+--- recorded call (M._git_calls) starts at the subcommand.
 local function git(dir, ...)
   local args = { 'git', '-c', 'core.fsmonitor=false', '-C', dir, ... }
-  M._git_calls[#M._git_calls + 1] = { ... }
+  local rec = { ... }
+  while rec[1] == '-c' do
+    table.remove(rec, 1)
+    table.remove(rec, 1)
+  end
+  M._git_calls[#M._git_calls + 1] = rec
   local res = await(function(k)
     local ok = pcall(vim.system, args, { text = true, timeout = 5000, env = { GIT_OPTIONAL_LOCKS = '0' } }, k)
     if not ok then
@@ -235,10 +242,14 @@ end
 --- Inside a coroutine: the features a registered linked worktree's branch
 --- changed since its fork point from the main checkout's branch (or HEAD
 --- when detached), committed, uncommitted or untracked (research R3).
---- Read-only: merge-base, diff --name-only, ls-files.
+--- Read-only: merge-base, diff --numstat, ls-files. The diff runs with
+--- diff.autoRefreshIndex=false, so a stat-dirty file never makes Git write
+--- the worktree's index (Review 1 B1); --numstat compares contents, so such
+--- a file is not listed. core.quotePath=false keeps non-ASCII paths
+--- unquoted (L1). The base is a full ref, never a same-named tag (L4).
 local function read_self(checkout, repo)
   local main = repo.worktrees[1]
-  local base = main.branch or main.head
+  local base = main.branch and ('refs/heads/' .. main.branch) or main.head
   if not base then
     return { changed_error = 'main checkout has no branch or commit' }
   end
@@ -249,16 +260,21 @@ local function read_self(checkout, repo)
   if code ~= 0 or mb == '' then
     return { changed_error = first_line(err) ~= '' and first_line(err) or 'git merge-base failed' }
   end
-  local dcode, dout, derr = git(checkout, 'diff', '--name-only', '--no-renames', mb, '--', 'specs/')
+  local dcode, dout, derr = git(checkout, '-c', 'diff.autoRefreshIndex=false', '-c', 'core.quotePath=false', 'diff',
+    '--numstat', '--no-renames', mb, '--', 'specs/')
   if dcode ~= 0 then
     return { changed_error = first_line(derr) ~= '' and first_line(derr) or 'git diff failed' }
   end
-  local lcode, lout, lerr = git(checkout, 'ls-files', '--others', '--exclude-standard', '--', 'specs/')
+  local lcode, lout, lerr = git(checkout, '-c', 'core.quotePath=false', 'ls-files', '--others', '--exclude-standard', '--',
+    'specs/')
   if lcode ~= 0 then
     return { changed_error = first_line(lerr) ~= '' and first_line(lerr) or 'git ls-files failed' }
   end
   local paths = {}
-  for l in (dout .. '\n' .. lout):gmatch('[^\n]+') do
+  for l in dout:gmatch('[^\n]+') do
+    paths[#paths + 1] = l:match('^[^\t]*\t[^\t]*\t(.+)$') -- added, deleted, path
+  end
+  for l in lout:gmatch('[^\n]+') do
     paths[#paths + 1] = l
   end
   return { changed = M.changed_features(paths) }
@@ -295,7 +311,8 @@ local function read_current(checkout)
   if not obj or type(obj.feature_directory) ~= 'string' then
     return nil
   end
-  local dir = obj.feature_directory:gsub('^%./', '')
+  -- Review 1 L2: a trailing slash (specs/<id>/) names the same folder.
+  local dir = obj.feature_directory:gsub('^%./', ''):gsub('/+$', '')
   if dir:sub(1, #checkout + 1) == checkout .. '/' then
     dir = dir:sub(#checkout + 2)
   end

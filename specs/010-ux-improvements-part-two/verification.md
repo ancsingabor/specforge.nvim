@@ -28,7 +28,7 @@ What the new checks cover:
 - **P3** (US2, FR-009–FR-012):
   - the header reads `6 agents: 1 blocked, 1 waiting, 3 working, 1 idle · 1 outside registered projects`;
   - the project, worktree and other-project rows have their roll-ups;
-  - only `1 blocked` and `1 waiting` are styled;
+  - only `1 blocked`, `1 waiting` and the working count are styled (working since D1);
   - while uncertain, the row says "uncertain" and the header shows no counts.
 - **P4** (FR-004 (c), FR-005 exception): a worktree lists another feature only while an agent is observed on it there. Without Herdr, the rest of the tree is unchanged.
 - **P5** (FR-016): a non-Git Spec Kit folder and a sub-project inside a checkout stay flat. The non-Git folder's row names the reason.
@@ -108,6 +108,16 @@ What the new checks cover:
 - **N4:** more Git per refresh, now also without Herdr. SC-005 is not measured at 10 or more worktrees.
 
 **Verdict:** one blocker (B1). Fix it with its regression test, and preferably S1 too, before Review 2.
+
+**Fixes after Review 1** (2026-12-09, at the maintainer's go-ahead: B1, S1, L1, L2, L4, N1 and N2 fixed; L3, L5, L6, N3 and N4 accepted as recorded):
+- **B1:** `read_self` now runs `git -c diff.autoRefreshIndex=false -c core.quotePath=false diff --numstat --no-renames <merge-base> -- specs/` and reads the path field. Git no longer refreshes the worktree's index, and a stat-dirty file is not counted as changed. P1 touches a committed spec in A and asserts that A's index hash is unchanged and that the feature is not listed. Before the fix, this check failed: the index changed. `read_only_since` now requires `diff --numstat`. Leading `-c` options are left out of the recorded Git call, so W10 and P1/P2 still see the subcommand first.
+- **S1:** `tree()` takes "registered" from the registry (`S.members`) for a main checkout that exists. A registered main checkout whose Git read is pending or failed stays the group's project row, with its Git reason, and gets no flat duplicate. P1 renders with the main checkout's read missing, and then failed. It checks that there is exactly one `p:<main>` row and no "not registered" text.
+- **L1:** `core.quotePath=false` on the diff and `ls-files` calls. A scratch probe detected `011-árvíz` as changed, while plain `git status` quotes it.
+- **L2:** `read_current` strips a trailing `/` from `feature_directory`.
+- **L4:** the fork point uses `refs/heads/<branch>`.
+- **N1:** the contract's header section now shows the "live … N agents: uncertain" form.
+- **N2:** the P3 text above is updated for D1.
+- Runs: `tests/offline.sh` deny profile active. Observer 29, reader 54, agents 22, workspaces 19, inbox 11 and waiting 13 passed.
 
 ## Reviews
 

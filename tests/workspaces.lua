@@ -925,7 +925,7 @@ local function read_only_since(from)
     local args = workspaces._git_calls[i]
     check(READ_ONLY_GIT[args[1]], 'git ' .. table.concat(args, ' '))
     check(args[1] ~= 'worktree' or args[2] == 'list', 'git ' .. table.concat(args, ' '))
-    check(args[1] ~= 'diff' or args[2] == '--name-only', 'git ' .. table.concat(args, ' '))
+    check(args[1] ~= 'diff' or args[2] == '--numstat', 'git ' .. table.concat(args, ' '))
   end
 end
 
@@ -949,10 +949,33 @@ test('P1: worktrees nest under their project with only their own or changed feat
   for _, p in ipairs({ R, A, B, C }) do
     register(p)
   end
+  -- Review 1 B1: a committed spec touched without a change (stat-dirty)
+  -- must not make the read refresh A's index, nor count as changed.
+  local A_INDEX = R .. '/.git/worktrees/003-c/index'
+  local future = os.time() + 120
+  assert(uv.fs_utime(A .. '/specs/004-d/spec.md', future, future))
+  local function index_sha()
+    return vim.fn.sha256(table.concat(vim.fn.readfile(A_INDEX, 'b'), '\n'))
+  end
+  local index_before = index_sha()
   local calls = #workspaces._git_calls
   open_dashboard() -- Herdr stopped
   read_only_since(calls)
+  eq(index_sha(), index_before, 'A\'s index unchanged by the read (Review 1 B1)')
   eq(row_ids('project'), { 'p:' .. R, 'p:' .. C }, 'two top-level entries: the main checkout and the clone')
+  -- Review 1 S1: while the main checkout's read is pending or failed, it is
+  -- still one registered project row, never a "not registered" one.
+  local main_read = S.repos[R]
+  for _, pending in ipairs({ false, { error = 'Cannot list worktrees' } }) do
+    S.repos[R] = pending or nil
+    dashboard._render()
+    eq(#vim.tbl_filter(function(id)
+      return id == 'p:' .. R
+    end, row_ids()), 1, 'one row for the main checkout (Review 1 S1)\n' .. text())
+    check(not has('not registered'), 'not called unregistered\n' .. text())
+  end
+  S.repos[R] = main_read
+  dashboard._render()
   eq(row_ids('worktree'), {}, 'worktrees hidden while the project is collapsed')
   goto_row('p:' .. R)
   dashboard.activate()
