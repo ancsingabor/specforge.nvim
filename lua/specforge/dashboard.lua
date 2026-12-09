@@ -5,8 +5,7 @@
 -- focuses an agent's pane. Agent state lives only while the buffer exists.
 -- Feature 005 adds feature workspaces: a Workspace row under each feature
 -- and the keys n (new feature), w (open in workspace), A (start agent) and
--- X (close workspace). Git is read (through specforge.workspaces) only
--- while Herdr is live, so without Herdr nothing runs a process (001 FR-008).
+-- X (close workspace). Git is read through specforge.workspaces, read-only.
 -- Feature 006 adds the Human Inbox: an "Inbox (N)" section at the top while
 -- agents are blocked, and the keys i (inbox view) and L (audit trail). Both
 -- views open in a split below the dashboard and close with it.
@@ -14,6 +13,14 @@
 -- judge's marks and its "Judge replied" lines, and hands the Herdr
 -- connection to specforge.watch while the dashboard is closed; R opens the
 -- reply rules view (specforge.rules).
+-- Feature 010 (Project Tree): registered folders are grouped by their Git
+-- common directory (R2, FR-001–FR-003). The main checkout is the project
+-- row (id p:<main>); registered linked worktrees are nested `worktree` rows
+-- (id p:<path>), each listing only its own, changed or agent-bearing
+-- features (R3, FR-004). A missing folder is a `missing` row (id m:<path>),
+-- placed from Git's record or the layout cache (R4, FR-007, FR-008).
+-- Folders Git cannot read stay flat (FR-016). Project, worktree and flat
+-- rows and the header roll up their agents by state (R5, FR-009–FR-012).
 local observer = require('specforge.observer')
 local registry = require('specforge.registry')
 local reader = require('specforge.reader')
@@ -23,6 +30,7 @@ local workspaces = require('specforge.workspaces')
 local inbox = require('specforge.inbox')
 local audit = require('specforge.audit')
 local ui = require('specforge.ui')
+local layout = require('specforge.layout')
 
 local M = {}
 
@@ -53,11 +61,12 @@ local S = {
   seen = {}, -- pane_id -> last agent view (ended tracking)
   build_token = 0,
   stale = true, -- agent rows not yet rebuilt from a snapshot confirmed while live
-  repos = {}, -- checkout path -> workspaces.read_repo result (read while Herdr is live)
+  repos = {}, -- checkout path -> workspaces.read_repo result (read on every refresh, 010 R1)
   focus_id = nil, -- row to put the cursor on at the next render that shows it
   agent_warned = {}, -- invalid agent configurations already reported
   pending = nil, -- lines of the confirmation now open, shown at the top
   acting = false, -- a confirmed action is running
+  layout = {}, -- 010 R4: path -> { common_dir, main_checkout, branch } of the last read (layout.lua)
 }
 M._state = S
 
@@ -181,23 +190,43 @@ local function project_status(p)
   return table.concat(parts, ' · ')
 end
 
-local function herdr_line()
+local rollup -- forward (defined below; the header counts agents, 010 R5)
+
+--- The Herdr line and its style marks (relative to the line's start).
+local function herdr_line_marks()
   local h = S.herdr
   if not h or h.status == 'connecting' then
-    return 'Herdr: connecting…'
+    return 'Herdr: connecting…', {}
   end
   local v = agents.sanitize(h.version or '?')
   if h.status == 'live' then
     local a = S.agents
-    local line = string.format('Herdr %s · live · %d agent%s', v, a and a.total or 0, (a and a.total == 1) and '' or 's')
+    local total = a and a.total or 0
+    local line = string.format('Herdr %s · live · %d agent%s', v, total, total == 1 and '' or 's')
+    local marks = {}
+    -- Feature 010 (R5, analysis I2): the counts cover the same agents as the
+    -- total (registered checkouts plus those outside), so they add up to it.
+    if a and total > 0 then
+      local counts, cmarks = rollup(S.order, a.outside_views)
+      if counts ~= 'none' then
+        for _, m in ipairs(cmarks) do
+          marks[#marks + 1] = { m[1] + #line + 2, m[2] + #line + 2, m[3] }
+        end
+        line = line .. ': ' .. counts
+      end
+    end
     if a and a.outside > 0 then
       line = line .. string.format(' · %d outside registered projects', a.outside)
     end
-    return line
+    return line, marks
   elseif h.status == 'uncertain' then
-    return string.format('Herdr %s · UNCERTAIN — %s', v, agents.sanitize(h.reason))
+    return string.format('Herdr %s · UNCERTAIN — %s', v, agents.sanitize(h.reason)), {}
   end
-  return string.format('Herdr: %s — %s', h.status, agents.sanitize(h.reason))
+  return string.format('Herdr: %s — %s', h.status, agents.sanitize(h.reason)), {}
+end
+
+local function herdr_line()
+  return (herdr_line_marks())
 end
 
 --- Agents placed under one feature, or nil when Herdr is not observed.
@@ -222,7 +251,9 @@ local function uncertain_reason()
   return 're-reading after reconnecting'
 end
 
-local function agent_summary(path, fid)
+--- 008's word for a Herdr state without counts, or nil while the agents
+--- are observed and certain.
+local function herdr_word()
   local h = S.herdr
   if not h or h.status == 'connecting' then
     return 'connecting…'
@@ -232,6 +263,14 @@ local function agent_summary(path, fid)
     return 'Herdr incompatible'
   elseif rows_uncertain() then
     return 'uncertain'
+  end
+  return nil
+end
+
+local function agent_summary(path, fid)
+  local word = herdr_word()
+  if word then
+    return word
   end
   local list = feature_agents(path, fid)
   if #list == 0 then
@@ -339,6 +378,193 @@ workspace_text = function(path, fid)
   return text
 end
 
+---------------------------------------------------------------------------
+-- Feature 010: the project tree (contracts/dashboard-tree.md)
+---------------------------------------------------------------------------
+
+-- Roll-up order (research R5): what needs the developer first.
+local ROLLUP_ORDER = { 'blocked', 'waiting', 'working', 'idle', 'done', 'starting', 'unknown', 'ended' }
+
+--- The agents of the checkouts `paths` (plus the views in `extra`) by
+--- state: text and style marks relative to the text (FR-009–FR-012, R5).
+--- An agent with an open 007 waiting item counts as waiting, every other
+--- agent under its Herdr state. Only "<n> blocked", "<n> waiting" and
+--- "<n> working" are styled (dogfooding 010: needs you now, needs an
+--- answer, busy). Without observed, certain agents: 008's word, no counts.
+rollup = function(paths, extra)
+  local word = herdr_word()
+  if word then
+    return word, {}
+  end
+  local waiting = {}
+  for _, it in ipairs(inbox.items()) do
+    if it.type == 'waiting' then
+      waiting[it.pane_id] = true
+    end
+  end
+  local counts = {}
+  local function count(v)
+    local st = waiting[v.pane_id] and 'waiting' or v.state
+    counts[st] = (counts[st] or 0) + 1
+  end
+  local a = S.agents
+  for _, p in ipairs(paths) do
+    for _, list in pairs(a and a.by_feature[p] or {}) do
+      for _, v in ipairs(list) do
+        count(v)
+      end
+    end
+    for _, v in ipairs(a and a.unknown[p] or {}) do
+      count(v)
+    end
+  end
+  for _, v in ipairs(extra or {}) do
+    count(v)
+  end
+  local text, marks = '', {}
+  local order = vim.list_slice(ROLLUP_ORDER)
+  for st in pairs(counts) do
+    if not vim.tbl_contains(order, st) then
+      order[#order + 1] = st -- a state this version does not know, last
+    end
+  end
+  for _, st in ipairs(order) do
+    if counts[st] then
+      local part = counts[st] .. ' ' .. st
+      if text ~= '' then
+        text = text .. ', '
+      end
+      if st == 'blocked' or st == 'waiting' or st == 'working' then
+        marks[#marks + 1] = { #text, #text + #part, ui.state_group(st) }
+      end
+      text = text .. part
+    end
+  end
+  return text ~= '' and text or 'none', marks
+end
+
+--- Git output (paths, branch names) made one-line and safe, kept whole.
+local function safe(text)
+  return agents.sanitize(text, 4096)
+end
+
+--- The worktree entry of `path` in its repository read, or nil.
+local function worktree_entry(repo, path)
+  for _, w in ipairs(type(repo) == 'table' and repo.worktrees or {}) do
+    if w.path == path then
+      return w
+    end
+  end
+  return nil
+end
+
+--- Group the registered folders as Git lays them out (research R2, R4).
+--- Returns the top entries in display order:
+---   { kind = 'repo', main, main_registered, repo, members, worktrees, missing }
+---   { kind = 'flat', path }
+---   { kind = 'missing', path, branch }
+--- A missing entry (also inside a repo) is { path, branch, git_record }.
+local function tree()
+  local top, by_key, missing = {}, {}, {}
+  for _, path in ipairs(S.order) do
+    local repo = S.repos[path]
+    if not vim.uv.fs_stat(path) then
+      missing[#missing + 1] = path
+    elseif type(repo) == 'table' and not repo.error and worktree_entry(repo, path) then
+      local g = by_key[repo.common_dir]
+      if not g then
+        g = { kind = 'repo', main = repo.main_checkout, main_registered = false, repo = repo, members = {},
+          worktrees = {}, missing = {} }
+        by_key[repo.common_dir] = g
+        top[#top + 1] = g
+      end
+      g.members[#g.members + 1] = path
+      if path == repo.main_checkout then
+        g.main_registered, g.repo = true, repo
+      else
+        g.worktrees[#g.worktrees + 1] = path
+      end
+    else
+      top[#top + 1] = { kind = 'flat', path = path }
+    end
+  end
+  for _, path in ipairs(missing) do
+    local placed = false
+    for _, g in ipairs(top) do
+      local w = g.kind == 'repo' and worktree_entry(g.repo, path)
+      if w then
+        g.missing[#g.missing + 1] = { path = path, branch = w.branch, git_record = w.prunable == true }
+        placed = true
+        break
+      end
+    end
+    local cached = not placed and S.layout[path]
+    if cached and by_key[cached.common_dir] then
+      table.insert(by_key[cached.common_dir].missing, { path = path, branch = cached.branch })
+      placed = true
+    end
+    if not placed then
+      top[#top + 1] = { kind = 'missing', path = path, branch = cached and cached.branch or nil }
+    end
+  end
+  for _, g in ipairs(top) do
+    if g.kind == 'repo' then
+      table.sort(g.worktrees)
+      table.sort(g.missing, function(a, b)
+        return a.path < b.path
+      end)
+    end
+  end
+  table.sort(top, function(a, b)
+    return (a.main or a.path) < (b.main or b.path)
+  end)
+  return top
+end
+M._tree = tree
+
+--- Which of a linked worktree's features it lists (FR-004, research R3):
+--- (a) its own (branch, Spec Kit current feature, reserved), (b) changed on
+--- its branch, (c) with an agent placed there (only while observed).
+--- Returns the list, the set of ids listed only for (b), and a note when
+--- the changes could not be read.
+local function worktree_features(path, obs)
+  local repo = S.repos[path]
+  local w = worktree_entry(repo, path) or {}
+  local self = type(repo) == 'table' and repo.self or {}
+  local changed = {}
+  for _, id in ipairs(self.changed or {}) do
+    changed[id] = true
+  end
+  local list, changed_only = {}, {}
+  for _, f in ipairs(obs.features) do
+    local own = f.reserved or f.id == w.branch or w.current == 'specs/' .. f.id
+    local has_agents = herdr_observed() and #feature_agents(path, f.id) > 0
+    if own or changed[f.id] or has_agents then
+      list[#list + 1] = f
+      if not own and not has_agents then
+        changed_only[f.id] = true
+      end
+    end
+  end
+  local note = self.changed_error and ('changes not computed: ' .. agents.sanitize(self.changed_error)) or nil
+  return list, changed_only, note
+end
+
+--- The Herdr workspace of a checkout, as the worktree row says it.
+local function checkout_workspace(path)
+  if not herdr_live() or not S.herdr.snapshot then
+    return 'not observed'
+  end
+  for _, ws in ipairs(S.herdr.snapshot.workspaces or {}) do
+    local cp = type(ws.worktree) == 'table' and ws.worktree.checkout_path or nil
+    if type(cp) == 'string' and (workspaces.canonical(cp) or cp) == path then
+      local label = agents.sanitize(ws.label)
+      return 'Workspace ' .. agents.sanitize(ws.workspace_id) .. (label ~= '' and (' "' .. label .. '"') or '')
+    end
+  end
+  return 'no workspace'
+end
+
 local function build()
   local lines, rows, marks = {}, {}, {}
   -- Feature 008: a line may carry style marks { col_start, col_end, group }
@@ -360,11 +586,20 @@ local function build()
     end
     return lmarks
   end
+  --- A row's text followed by " · agents: <roll-up>", with the marks.
+  local function with_rollup(text, paths)
+    local counts, cmarks = rollup(paths)
+    text = text .. ' · agents: '
+    return text .. counts, shift(cmarks, #text)
+  end
   add('SpecForge — Spec Kit projects (read-only)')
   for _, h in ipairs(HINTS) do
     add(h)
   end
-  add(herdr_line())
+  do
+    local hl, hlm = herdr_line_marks()
+    add(hl, nil, hlm)
+  end
   add('')
   if S.pending then
     for _, l in ipairs(S.pending) do
@@ -410,92 +645,179 @@ local function build()
   if #S.order == 0 then
     add('No projects registered. Press a to add a checkout, or d to discover projects under a folder you approve.')
   end
-  for _, path in ipairs(S.order) do
+
+  --- One checkout's expanded body, `depth` levels (4 spaces each) deeper
+  --- than 001's layout. filter (a linked worktree): features(path, obs)
+  --- returns the listed features, the changed-only set and a note.
+  local function checkout_body(path, depth, filter)
+    local pad = string.rep(' ', 4 * depth)
     local p = project(path)
-    local pid = 'p:' .. path
-    local open = S.expanded[pid]
-    add(string.format('%s %s  %s  %s', open and '▾' or '▸', name_of(path), path, project_status(p)),
-      { kind = 'project', id = pid, path = path })
-    if open then
-      local obs = p.obs
-      if not obs then
-        add('    ' .. (p.error and ('No observation available: ' .. p.error) or 'Not observed yet.'))
+    local obs = p.obs
+    if not obs then
+      add(pad .. '    ' .. (p.error and ('No observation available: ' .. p.error) or 'Not observed yet.'))
+    else
+      local features, changed_only, note = obs.features, {}, nil
+      if filter then
+        features, changed_only, note = filter(path, obs)
       else
         local c = obs.constitution
         local cid = 'c:' .. path
-        local ctext = string.format('    Constitution (project)  %s  %s%s', c.rel, state_text(c),
+        local ctext = string.format('%s    Constitution (project)  %s  %s%s', pad, c.rel, state_text(c),
           S.item_errors[cid] and ('  ERROR: ' .. S.item_errors[cid]) or '')
-        add(ctext, { kind = 'artifact', id = cid, path = path, art = c }, { { 4, #ctext, ui.DIM } })
-        if obs.features_error then
-          add('    Features: ' .. (obs.features_retained and 'OUTDATED — ' or 'unavailable — ') .. obs.features_error)
+        add(ctext, { kind = 'artifact', id = cid, path = path, art = c }, { { #pad + 4, #ctext, ui.DIM } })
+      end
+      if obs.features_error then
+        add(pad .. '    Features: ' .. (obs.features_retained and 'OUTDATED — ' or 'unavailable — ') .. obs.features_error)
+      end
+      if note then
+        add(pad .. '    ' .. note)
+      end
+      if #features == 0 and not obs.features_error then
+        add(pad .. (filter and '    no feature for this branch' or '    No features: no feature folders under specs/.'))
+      end
+      for _, f in ipairs(features) do
+        local fid = 'f:' .. path .. '\0' .. f.id
+        local fopen = S.expanded[fid]
+        local head = string.format('%s    %s %s  ', pad, fopen and '▾' or '▸', f.id)
+        local status
+        if f.reserved then
+          status = f.phase
+        elseif f.ok then
+          status = string.format('%s — %s · observed %s', f.phase,
+            f.phase_known and 'evidence complete' or f.reason, fmt_time(f.time))
+          if #f.missing > 0 then
+            status = status .. ' · missing: ' .. table.concat(f.missing, ', ')
+          end
+        else
+          status = 'UNAVAILABLE — ' .. f.error
         end
-        if #obs.features == 0 and not obs.features_error then
-          add('    No features: no feature folders under specs/.')
+        if f.outdated then
+          status = status .. ' · OUTDATED — ' .. f.outdated
         end
-        for _, f in ipairs(obs.features) do
-          local fid = 'f:' .. path .. '\0' .. f.id
-          local fopen = S.expanded[fid]
-          local head = string.format('    %s %s  ', fopen and '▾' or '▸', f.id)
-          local status
-          if f.reserved then
-            status = f.phase
-          elseif f.ok then
-            status = string.format('%s — %s · observed %s', f.phase,
-              f.phase_known and 'evidence complete' or f.reason, fmt_time(f.time))
-            if #f.missing > 0 then
-              status = status .. ' · missing: ' .. table.concat(f.missing, ', ')
+        if changed_only[f.id] then
+          status = status .. ' · changed on this branch'
+        end
+        local fmarks = {}
+        if not rows_uncertain() then
+          for _, v in ipairs(feature_agents(path, f.id)) do
+            if v.state ~= 'ended' then
+              local col = #head - #f.id - 2
+              fmarks[1] = { col, col + #f.id, ui.FEATURE_ACTIVE }
+              break
             end
+          end
+        end
+        add(head .. status .. ' · agents: ' .. agent_summary(path, f.id),
+          { kind = 'feature', id = fid, path = path, fid = f.id }, fmarks)
+        if fopen then
+          local ipad = pad .. '        '
+          if #f.artifacts == 0 and not f.reserved then
+            add(ipad .. 'No artifacts could be listed.')
+          end
+          for _, art in ipairs(f.artifacts) do
+            local aid = 'a:' .. path .. '\0' .. art.rel
+            local atext = string.format('%s%-28s %s%s', ipad, art.label .. (art.phase and ' (' .. art.rel:match('[^/]+$') .. ')' or ''),
+              state_text(art), S.item_errors[aid] and ('  ERROR: ' .. S.item_errors[aid]) or '')
+            add(atext, { kind = 'artifact', id = aid, path = path, art = art }, { { #ipad, #atext, ui.DIM } })
+          end
+          add(ipad .. workspace_text(path, f.id),
+            { kind = 'workspace', id = 'w:' .. path .. '\0' .. f.id, path = path, fid = f.id })
+          if not herdr_observed() then
+            add(ipad .. 'Agents: not observed (' .. herdr_line() .. ')')
           else
-            status = 'UNAVAILABLE — ' .. f.error
-          end
-          if f.outdated then
-            status = status .. ' · OUTDATED — ' .. f.outdated
-          end
-          local fmarks = {}
-          if not rows_uncertain() then
-            for _, v in ipairs(feature_agents(path, f.id)) do
-              if v.state ~= 'ended' then
-                local col = #head - #f.id - 2
-                fmarks[1] = { col, col + #f.id, ui.FEATURE_ACTIVE }
-                break
-              end
+            local list = feature_agents(path, f.id)
+            if #list == 0 then
+              add(ipad .. 'No agent is working on this feature.')
             end
-          end
-          add(head .. status .. ' · agents: ' .. agent_summary(path, f.id),
-            { kind = 'feature', id = fid, path = path, fid = f.id }, fmarks)
-          if fopen then
-            if #f.artifacts == 0 and not f.reserved then
-              add('        No artifacts could be listed.')
-            end
-            for _, art in ipairs(f.artifacts) do
-              local aid = 'a:' .. path .. '\0' .. art.rel
-              local atext = string.format('        %-28s %s%s', art.label .. (art.phase and ' (' .. art.rel:match('[^/]+$') .. ')' or ''),
-                state_text(art), S.item_errors[aid] and ('  ERROR: ' .. S.item_errors[aid]) or '')
-              add(atext, { kind = 'artifact', id = aid, path = path, art = art }, { { 8, #atext, ui.DIM } })
-            end
-            add('        ' .. workspace_text(path, f.id),
-              { kind = 'workspace', id = 'w:' .. path .. '\0' .. f.id, path = path, fid = f.id })
-            if not herdr_observed() then
-              add('        Agents: not observed (' .. herdr_line() .. ')')
-            else
-              local list = feature_agents(path, f.id)
-              if #list == 0 then
-                add('        No agent is working on this feature.')
-              end
-              for _, v in ipairs(list) do
-                local text, amarks = agent_text(v, '  [' .. (SOURCE_TEXT[v.source] or v.source) .. ']')
-                add('        ' .. text, agent_row(v), shift(amarks, 8))
-              end
+            for _, v in ipairs(list) do
+              local text, amarks = agent_text(v, '  [' .. (SOURCE_TEXT[v.source] or v.source) .. ']')
+              add(ipad .. text, agent_row(v), shift(amarks, #ipad))
             end
           end
         end
       end
-      local unknown = herdr_observed() and S.agents and S.agents.unknown[path]
-      if unknown and #unknown > 0 then
-        add('    Feature unknown')
-        for _, v in ipairs(unknown) do
-          local text, amarks = agent_text(v, '  — ' .. agents.sanitize(v.reason))
-          add('        ' .. text, agent_row(v), shift(amarks, 8))
+    end
+    local unknown = herdr_observed() and S.agents and S.agents.unknown[path]
+    if unknown and #unknown > 0 then
+      add(pad .. '    Feature unknown')
+      for _, v in ipairs(unknown) do
+        local text, amarks = agent_text(v, '  — ' .. agents.sanitize(v.reason))
+        add(pad .. '        ' .. text, agent_row(v), shift(amarks, #pad + 8))
+      end
+    end
+  end
+
+  local function missing_row(m, pad, main)
+    local text = string.format('%s✗ %s  %s  %s  missing — x removes it from SpecForge', pad,
+      safe(name_of(m.path)), m.branch and safe(m.branch) or 'branch unknown', safe(m.path))
+    if m.git_record and main then
+      text = text .. ' · Git still lists it: run git worktree prune in ' .. safe(main)
+    end
+    -- Herdr may still place an agent whose pane was in the folder (dogfooding
+    -- 010): show it here, so the header's total stays traceable.
+    local lmarks
+    if not herdr_word() and rollup({ m.path }) ~= 'none' then
+      text, lmarks = with_rollup(text, { m.path })
+    end
+    add(text, { kind = 'missing', id = 'm:' .. m.path, path = m.path }, lmarks)
+  end
+
+  for _, e in ipairs(tree()) do
+    if e.kind == 'flat' then
+      local path = e.path
+      local pid = 'p:' .. path
+      local open = S.expanded[pid]
+      local repo = S.repos[path]
+      local status = project_status(project(path))
+      if type(repo) == 'table' and repo.error then
+        status = status .. ' · ' .. safe(repo.error)
+      end
+      local text, tmarks = with_rollup(string.format('%s %s  %s  %s', open and '▾' or '▸', name_of(path), path, status),
+        { path })
+      add(text, { kind = 'project', id = pid, path = path }, tmarks)
+      if open then
+        checkout_body(path, 0, nil)
+      end
+    elseif e.kind == 'missing' then
+      missing_row(e, '', nil)
+    else
+      local main = e.main
+      local pid = 'p:' .. main
+      local open = S.expanded[pid]
+      local mw = e.repo.worktrees[1]
+      local branch = safe(mw.branch or 'detached')
+      local status = e.main_registered and project_status(project(main)) or 'main checkout not registered (a to register)'
+      local text, tmarks = with_rollup(string.format('%s %s  %s  %s  %s', open and '▾' or '▸',
+        safe(name_of(main)), safe(main), branch, status), vim.list_extend(vim.list_slice(e.members),
+          vim.tbl_map(function(m)
+            return m.path
+          end, e.missing)))
+      -- The synthetic row of an unregistered main checkout has no path:
+      -- n uses repo_path, x refuses it (R2.4, R6).
+      add(text, e.main_registered and { kind = 'project', id = pid, path = main }
+        or { kind = 'project', id = pid, repo_path = e.members[1] }, tmarks)
+      if open then
+        if e.main_registered then
+          checkout_body(main, 0, nil)
+        end
+        for _, path in ipairs(e.worktrees) do
+          local wid = 'p:' .. path
+          local wopen = S.expanded[wid]
+          local w = worktree_entry(S.repos[path], path) or {}
+          local p = project(path)
+          local text = string.format('    %s %s  %s  %s  %s', wopen and '▾' or '▸', safe(name_of(path)),
+            safe(w.branch or 'detached'), safe(path), checkout_workspace(path))
+          if p.error or (p.refreshing and not p.obs) then
+            text = text .. ' · ' .. project_status(p)
+          end
+          local wtext, wmarks = with_rollup(text, { path })
+          add(wtext, { kind = 'worktree', id = wid, path = path }, wmarks)
+          if wopen then
+            checkout_body(path, 1, worktree_features)
+          end
+        end
+        for _, m in ipairs(e.missing) do
+          missing_row(m, '    ', main)
         end
       end
     end
@@ -734,16 +1056,23 @@ local function apply_reserved(path)
   end
 end
 
---- Read Git for one checkout (only while Herdr is live). on_done() after.
+--- Read Git for one checkout, read-only, whether or not Herdr runs (010
+--- R1: the tree needs the common directory and the worktree list).
+--- on_done() after.
 local function read_repo(path, on_done)
-  if not herdr_live() then
-    return on_done()
-  end
   local session = S.session
   workspaces.read_repo(path, function(repo)
     if S.session == session and S.members[path] then
       S.repos[path] = repo
       apply_reserved(path)
+      -- 010 R4: remember where the folder sits, so it is placed under its
+      -- project if it goes missing. The cache only places missing rows, so
+      -- a failed write is ignored.
+      local w = not repo.error and worktree_entry(repo, path)
+      if w then
+        S.layout[path] = { common_dir = repo.common_dir, main_checkout = repo.main_checkout, branch = w.branch }
+        pcall(layout.update, S.layout, S.members)
+      end
     end
     on_done()
   end, vim.list_slice(S.order))
@@ -798,7 +1127,7 @@ local function refresh_one(path, on_done)
           on_done(live)
         end
       end
-      if S.session == session and S.members[path] and herdr_live() then
+      if S.session == session and S.members[path] then
         read_repo(path, finish)
       else
         finish()
@@ -1003,7 +1332,7 @@ function M.activate(on_done)
   if not row then
     return
   end
-  if row.kind == 'project' or row.kind == 'feature' then
+  if row.kind == 'project' or row.kind == 'worktree' or row.kind == 'feature' then
     S.expanded[row.id] = not S.expanded[row.id] or nil
     render()
     if on_done then
@@ -1037,7 +1366,7 @@ end
 function M.open_audit()
   local row = current_row()
   local filter = {}
-  if row and row.kind == 'project' then
+  if row and (row.kind == 'project' or row.kind == 'worktree') and row.path then
     filter = { project = row.path }
   elseif row and (row.kind == 'feature' or row.kind == 'workspace') and row.fid then
     filter = { project = row.path, feature = row.fid }
@@ -1186,7 +1515,7 @@ end
 function M.remove_selected()
   local row = current_row()
   if not row or not row.path then
-    message('Select a project to remove.')
+    message('Select a registered folder to remove.')
     render()
     return
   end
@@ -1381,6 +1710,18 @@ local function after_action(out, focus_id, text, on_done)
   end)
 end
 
+--- Expand a checkout's row and, for a linked worktree, its project row, so
+--- a row inside it can be focused (010 R6). main: the main checkout when
+--- known.
+local function expand_checkout(path, main)
+  S.expanded['p:' .. path] = true
+  local repo = S.repos[path]
+  main = main or (type(repo) == 'table' and repo.main_checkout) or nil
+  if main then
+    S.expanded['p:' .. main] = true
+  end
+end
+
 local function project_name(repo, path)
   return vim.fs.basename(repo and repo.main_checkout or path)
 end
@@ -1462,7 +1803,7 @@ local function confirm_start(path, prep, on_done)
       if out.result == 'ok' then
         local focus = prep.folder
         local fid = 'f:' .. focus .. '\0' .. prep.name
-        S.expanded['p:' .. focus] = true
+        expand_checkout(focus, repo.main_checkout)
         if typed then
           -- The cursor goes to the agent row, else the feature row (R6).
           S.expanded[fid] = true
@@ -1474,7 +1815,7 @@ local function confirm_start(path, prep, on_done)
       end
       local focus = st and st.registered and st.worktree
       if focus then
-        S.expanded['p:' .. focus] = true
+        expand_checkout(focus, repo.main_checkout)
       end
       after_action(out, focus and ('f:' .. focus .. '\0' .. prep.name) or nil, workspaces.describe(out) .. copied,
         on_done)
@@ -1485,14 +1826,15 @@ end
 --- n: start a new feature in the project under the cursor (FR-001).
 function M.new_feature(on_done)
   local row = current_row()
-  if not row or not row.path or (row.kind ~= 'project' and row.kind ~= 'feature' and row.kind ~= 'workspace') then
+  local path = row and (row.path or row.repo_path)
+  if not path or (row.kind ~= 'project' and row.kind ~= 'worktree' and row.kind ~= 'feature'
+      and row.kind ~= 'workspace') then
     say('Put the cursor on a project or a feature to start a new feature')
     return done_with(on_done)
   end
-  if not gate(row.path) then
+  if not gate(path) then
     return done_with(on_done)
   end
-  local path = row.path
   ask_short(function(short, why)
     if not short then
       local out = workspaces.refuse('start', path, nil, why == 'rejected' and 'name has no usable characters'
@@ -1556,7 +1898,7 @@ local function run_open(path, fid, opts, on_done)
     end
     local focus = out.status and out.status.registered and out.status.worktree
     if focus then
-      S.expanded['p:' .. focus] = true
+      expand_checkout(focus, S.repos[path] and S.repos[path].main_checkout)
     end
     after_action(out, nil, nil, on_done)
   end)
@@ -1872,6 +2214,7 @@ function M.open(on_done)
   S.buf = create_buffer()
   show_in_current_window()
   reload_membership()
+  S.layout = layout.load()
   S.herdr, S.agents, S.seen, S.stale = nil, nil, {}, true
   -- Feature 007 (R5): one connection at a time.
   require('specforge.watch').stop()
@@ -1895,6 +2238,7 @@ function M._reset()
   S.repos, S.focus_id, S.focus_alt, S.agent_warned = {}, nil, nil, {}
   S.pending, S.acting = nil, false
   S.refreshes = 0
+  S.layout = {}
 end
 
 M._current_row = current_row

@@ -851,6 +851,277 @@ test('W12: lost create reply recovered; n offers to finish; X rechecks after the
 end)
 
 ---------------------------------------------------------------------------
+-- Feature 010: the project tree (P1, P5, P2)
+---------------------------------------------------------------------------
+
+local layout = require('specforge.layout')
+
+--- Rows of `kind`, as ids, in display order.
+local function row_ids(kind)
+  local out = {}
+  local n = vim.api.nvim_buf_line_count(S.buf)
+  for lnum = 1, n do
+    local row = S.rows[lnum]
+    if row and (not kind or row.kind == kind) then
+      out[#out + 1] = row.id
+    end
+  end
+  return out
+end
+
+local function line_of_row(id)
+  local ls = T.lines()
+  for lnum, row in pairs(S.rows) do
+    if row.id == id then
+      return ls[lnum], row
+    end
+  end
+end
+
+--- Feature ids listed under checkout `path`.
+local function listed(path)
+  local out = {}
+  for _, id in ipairs(row_ids('feature')) do
+    local p, f = id:match('^f:(.-)%z(.+)$')
+    if p == path then
+      out[#out + 1] = f
+    end
+  end
+  table.sort(out)
+  return out
+end
+
+--- The tree's rows and the features each checkout lists.
+local function tree_shape(paths)
+  local out = { rows = {} }
+  for _, id in ipairs(row_ids()) do
+    local _, row = line_of_row(id)
+    if row.kind == 'project' or row.kind == 'worktree' or row.kind == 'missing' then
+      out.rows[#out.rows + 1] = row.kind .. ' ' .. id
+    end
+  end
+  for _, p in ipairs(paths) do
+    out[p] = listed(p)
+  end
+  return out
+end
+
+local function wait_refresh()
+  local done
+  dashboard.refresh(function()
+    done = true
+  end)
+  wait_until(function()
+    return done
+  end, 5000, 'refresh')
+end
+
+local READ_ONLY_GIT = { ['rev-parse'] = true, worktree = true, ['for-each-ref'] = true, ['symbolic-ref'] = true,
+  ['merge-base'] = true, diff = true, ['ls-files'] = true }
+
+--- Git calls since index `from` are the read-only ones (FR-005, SC-004).
+local function read_only_since(from)
+  for i = from + 1, #workspaces._git_calls do
+    local args = workspaces._git_calls[i]
+    check(READ_ONLY_GIT[args[1]], 'git ' .. table.concat(args, ' '))
+    check(args[1] ~= 'worktree' or args[2] == 'list', 'git ' .. table.concat(args, ' '))
+    check(args[1] ~= 'diff' or args[2] == '--name-only', 'git ' .. table.concat(args, ' '))
+  end
+end
+
+test('P1: worktrees nest under their project with only their own or changed features; same with Herdr; keys act on the right checkout', function()
+  UI.queue, UI.prompts, UI.unexpected = {}, {}, nil
+  CASE = { records = 0 }
+  local R = make_checkout('p1', { features = { '001-a', '002-b', '004-d' } })
+  vim.g.specforge = { worktree_dir = T.TMP .. '/wt' }
+  local A, B = T.TMP .. '/wt/p1/003-c', T.TMP .. '/wt/p1/b-typo'
+  sh(R, 'worktree', 'add', '-q', '-b', '003-c', A)
+  sh(R, 'worktree', 'add', '-q', '-b', 'fix-typo', B)
+  A, B = uv.fs_realpath(A), uv.fs_realpath(B)
+  write(A .. '/specs/003-c/spec.md', '# Spec 003-c\n')
+  git(A, 'add', '.')
+  git(A, 'commit', '-q', '-m', '003-c')
+  write(A .. '/specs/001-a/spec.md', '# Spec 001-a, edited\n') -- uncommitted
+  write(A .. '/specs/002-b/notes.md', 'untracked\n')
+  local C = T.TMP .. '/p1-clone'
+  vim.system({ 'git', 'clone', '-q', R, C }):wait()
+  C = uv.fs_realpath(C)
+  for _, p in ipairs({ R, A, B, C }) do
+    register(p)
+  end
+  local calls = #workspaces._git_calls
+  open_dashboard() -- Herdr stopped
+  read_only_since(calls)
+  eq(row_ids('project'), { 'p:' .. R, 'p:' .. C }, 'two top-level entries: the main checkout and the clone')
+  eq(row_ids('worktree'), {}, 'worktrees hidden while the project is collapsed')
+  goto_row('p:' .. R)
+  dashboard.activate()
+  eq(row_ids('worktree'), { 'p:' .. A, 'p:' .. B }, 'worktrees nested under the main checkout')
+  check(line_of_row('p:' .. R):find('▾ ' .. vim.fs.basename(R) .. '  ' .. R .. '  main  observed', 1, true), 'project row: branch\n' .. text())
+  check(line_of_row('p:' .. A):find('    ▸ 003-c  003-c  ' .. A .. '  not observed', 1, true), 'worktree A row\n' .. text())
+  check(line_of_row('p:' .. B):find('    ▸ b-typo  fix-typo  ' .. B .. '  not observed', 1, true), 'worktree B row\n' .. text())
+  S.expanded['p:' .. A], S.expanded['p:' .. B] = true, true
+  dashboard._render()
+  eq(listed(R), { '001-a', '002-b', '004-d' }, 'the main checkout lists all its features')
+  eq(listed(A), { '001-a', '002-b', '003-c' }, 'A: its own feature and the features its branch changed')
+  check(line_of_row('f:' .. A .. SEP .. '001-a'):find('· changed on this branch', 1, true), 'uncommitted edit marked')
+  check(line_of_row('f:' .. A .. SEP .. '002-b'):find('· changed on this branch', 1, true), 'untracked file marked')
+  check(not line_of_row('f:' .. A .. SEP .. '003-c'):find('changed on this branch', 1, true), 'own feature not marked')
+  eq(listed(B), {}, 'B lists no feature')
+  check(T.project_text(B):find('no feature for this branch', 1, true), 'B says so\n' .. text())
+  eq(workspaces.changed_features({ 'specs/001-a/spec.md', 'specs/001-a/x', 'specs/notes.md', 'src/a', 'specs/zz/a' }),
+    { '001-a' }, 'changed_features keeps feature folders only')
+  local stopped = tree_shape({ R, A, B, C })
+  -- With Herdr running, the shape and every list are the same (US1-6).
+  dashboard.close()
+  F = fake_herdr({ snapshot = snapshot({}) })
+  F.start()
+  open_dashboard()
+  wait_until(function()
+    return S.herdr and S.herdr.status == 'live'
+  end, 5000, 'live')
+  dashboard._render()
+  eq(tree_shape({ R, A, B, C }), stopped, 'same tree with Herdr running')
+  check(line_of_row('p:' .. A):find('  no workspace · agents: none', 1, true), 'workspace part of the row\n' .. text())
+  -- T013: opening a spec from A opens A's copy.
+  S.expanded['f:' .. A .. SEP .. '003-c'] = true
+  dashboard._render()
+  goto_row('a:' .. A .. SEP .. 'specs/003-c/spec.md')
+  local opened
+  dashboard.activate(function(ok, shown)
+    opened = { ok = ok, shown = shown }
+  end)
+  wait_until(function()
+    return opened
+  end, 3000, 'opened')
+  eq(vim.api.nvim_buf_get_name(opened.shown.buf), A .. '/specs/003-c/spec.md', 'A\'s copy opened')
+  -- n on the worktree row starts a feature nested under the project.
+  answer('p1x', 'Start')
+  local out = key('new_feature', 'p:' .. A)
+  eq(out.result, 'ok', 'started\n' .. text())
+  local N = folder_of(R, '005-p1x')
+  local _, nrow = line_of_row('p:' .. N)
+  check(nrow and nrow.kind == 'worktree', 'new worktree nested under the project\n' .. text())
+  check(vim.tbl_contains(row_ids('worktree'), 'p:' .. N), 'listed among the worktrees')
+  eq(dashboard._current_row().path, N, 'cursor in the new worktree')
+  -- x on B's row removes only B.
+  answer('Remove')
+  goto_row('p:' .. B)
+  dashboard.remove_selected()
+  wait_until(function()
+    return not registry.has(B)
+  end, 3000, 'B removed')
+  check(registry.has(R) and registry.has(A), 'main checkout and A kept')
+  eq(row_ids('project'), { 'p:' .. R, 'p:' .. C }, 'top-level entries unchanged')
+  check(vim.tbl_contains(row_ids('worktree'), 'p:' .. A) and not vim.tbl_contains(row_ids('worktree'), 'p:' .. B),
+    'A still nested, B gone')
+  -- An unregistered main checkout: a synthetic project row (SC-003).
+  local R2 = make_checkout('p1b', { features = { '001-z' } })
+  local A2 = T.TMP .. '/wt/p1b/002-y'
+  sh(R2, 'worktree', 'add', '-q', '-b', '002-y', A2)
+  A2 = uv.fs_realpath(A2)
+  register(A2)
+  dashboard.close()
+  open_dashboard()
+  local l2, r2 = line_of_row('p:' .. R2)
+  check(l2 and l2:find('▸ ' .. vim.fs.basename(R2) .. '  ' .. R2 .. '  main  main checkout not registered (a to register)', 1, true),
+    'synthetic row\n' .. text())
+  eq({ r2.kind, r2.path, r2.repo_path }, { 'project', nil, A2 }, 'synthetic row: no path, a registered member')
+  S.expanded['p:' .. R2] = true
+  dashboard._render()
+  eq(listed(R2), {}, 'no feature lines of its own')
+  -- project_text(nil): the lines under the row without a path (the synthetic row).
+  check(not T.project_text(nil):find('Constitution', 1, true), 'no constitution line of its own')
+  eq(select(2, line_of_row('p:' .. A2)).kind, 'worktree', 'A2 nested under it')
+  goto_row('p:' .. R2)
+  dashboard.remove_selected()
+  check(has('Select a registered folder to remove.'), 'x refused on the synthetic row\n' .. text())
+  check(registry.has(A2), 'nothing removed')
+  vim.g.specforge = nil
+  collect()
+end)
+
+test('P5: a non-Git Spec Kit folder and a sub-project inside a checkout stay flat', function()
+  local N = T.TMP .. '/p5-plain'
+  write(N .. '/.specify/init-options.json', '{"feature_numbering": "sequential"}\n')
+  write(N .. '/.specify/memory/constitution.md', '# Constitution\n')
+  write(N .. '/specs/001-x/spec.md', '# Spec\n')
+  N = uv.fs_realpath(N)
+  local R = make_checkout('p5')
+  local SUB = R .. '/tools/sub'
+  write(SUB .. '/.specify/init-options.json', '{"feature_numbering": "sequential"}\n')
+  write(SUB .. '/.specify/memory/constitution.md', '# Constitution\n')
+  write(SUB .. '/specs/001-s/spec.md', '# Spec\n')
+  for _, p in ipairs({ N, R, SUB }) do
+    register(p)
+  end
+  open_dashboard()
+  eq(row_ids('project'), { 'p:' .. R, 'p:' .. SUB, 'p:' .. N }, 'three top-level entries, nothing nested')
+  eq(row_ids('worktree'), {}, 'no worktree rows')
+  check(line_of_row('p:' .. N):find('▸ p5-plain  ' .. N .. '  observed ', 1, true)
+    and line_of_row('p:' .. N):find(' · Not a Git repository · agents: ', 1, true), 'non-Git row\n' .. text())
+  check(line_of_row('p:' .. SUB):find('▸ sub  ' .. SUB .. '  observed ', 1, true), 'sub-project row\n' .. text())
+  expand_all()
+  eq(listed(SUB), { '001-s' }, 'the sub-project lists its features')
+  eq(listed(N), { '001-x' }, 'the non-Git folder lists its features')
+end)
+
+test('P2: a missing worktree stays under its project (Git record, then the cache), else top level; x removes only it', function()
+  UI.queue, UI.prompts, UI.unexpected = {}, {}, nil
+  local R = make_checkout('p2', { features = { '001-a' } })
+  local C = T.TMP .. '/wt/p2/002-c'
+  sh(R, 'worktree', 'add', '-q', '-b', '002-c', C)
+  C = uv.fs_realpath(C)
+  register(R)
+  register(C)
+  -- An agent whose pane stays in C after the folder is deleted (dogfooding 010).
+  F = fake_herdr({ snapshot = snapshot({ pane('w1:p1', 'w1', { agent = 'codex', status = 'working', cwd = C }) }) })
+  F.start()
+  local calls = #workspaces._git_calls
+  open_dashboard()
+  check(vim.uv.fs_stat(layout.file()), 'layout cache written')
+  -- (1) The folder is deleted; Git still records it.
+  vim.fn.delete(C, 'rf')
+  wait_refresh()
+  read_only_since(calls)
+  S.expanded['p:' .. R] = true
+  dashboard._render()
+  local l, row = line_of_row('m:' .. C)
+  eq(row and row.kind, 'missing', 'a missing row\n' .. text())
+  check(l:find('    ✗ 002-c  002-c  ' .. C .. '  missing — x removes it from SpecForge · Git still lists it: run git worktree prune in '
+    .. R .. ' · agents: 1 working', 1, true), 'under the project, with both hints and its agent\n' .. text())
+  check(line_of_row('p:' .. R):find('agents: 1 working', 1, true), 'the project row counts it\n' .. text())
+  F.stop()
+  check(not line_of_row('p:' .. C), 'no row of its own')
+  check(not has('UNAVAILABLE'), 'never UNAVAILABLE')
+  -- (2) Git's record is pruned: the cache still places it.
+  sh(R, 'worktree', 'prune')
+  wait_refresh()
+  l = line_of_row('m:' .. C)
+  check(l:find('    ✗ 002-c  002-c  ' .. C .. '  missing — x removes it from SpecForge', 1, true)
+    and not l:find('prune', 1, true), 'placed from the cache, no prune hint\n' .. text())
+  -- (3) No cache: top level.
+  os.remove(layout.file())
+  dashboard.close()
+  open_dashboard()
+  l = line_of_row('m:' .. C)
+  check(l:find('✗ 002-c  branch unknown  ' .. C .. '  missing — x removes it from SpecForge', 1, true) == 1,
+    'top level, branch unknown\n' .. text())
+  check(not has('UNAVAILABLE'), 'never UNAVAILABLE')
+  -- (4) x removes only the registration.
+  local wl, br = sh(R, 'worktree', 'list'), branches(R)
+  answer('Remove')
+  goto_row('m:' .. C)
+  dashboard.remove_selected()
+  wait_until(function()
+    return not registry.has(C)
+  end, 3000, 'removed')
+  check(registry.has(R), 'main checkout kept')
+  eq({ sh(R, 'worktree', 'list'), branches(R) }, { wl, br }, 'Git worktrees and branches unchanged')
+  check(not line_of_row('m:' .. C), 'row gone')
+end)
+
+---------------------------------------------------------------------------
 -- W9, W10 (T024)
 ---------------------------------------------------------------------------
 

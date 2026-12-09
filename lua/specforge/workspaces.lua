@@ -9,6 +9,10 @@
 -- to stdpath('state')/specforge/actions.jsonl (R10). The only file written
 -- in a repository is the git-ignored .specify/feature.json of a new
 -- worktree (R4).
+-- Feature 010: the dashboard's read also parses each worktree's HEAD,
+-- `detached` and `prunable` lines, and, for a registered linked worktree,
+-- reads `repo.self`, the features its branch changed (research R3, FR-004),
+-- with three more read-only calls (merge-base, diff --name-only, ls-files).
 local uv = vim.uv
 local observer = require('specforge.observer')
 local registry = require('specforge.registry')
@@ -182,6 +186,10 @@ M.home_short = home_short
 -- Reading a repository (data model: Repository)
 ---------------------------------------------------------------------------
 
+--- `git worktree list --porcelain`. Feature 010 (data model) also reads
+--- HEAD (the commit), `detached`, and `prunable` (Git still records a
+--- worktree whose folder is gone, research R4). M.canonical keeps the
+--- recorded path of a folder that no longer exists.
 local function parse_worktrees(out)
   local list, cur = {}, nil
   for line in (out .. '\n'):gmatch('([^\n]*)\n') do
@@ -191,14 +199,69 @@ local function parse_worktrees(out)
       list[#list + 1] = cur
     elseif cur then
       local b = line:match('^branch refs/heads/(.+)$')
+      local head = line:match('^HEAD (%x+)$')
       if b then
         cur.branch = b
+      elseif head then
+        cur.head = head
       elseif line == 'bare' then
         cur.bare = true
+      elseif line == 'detached' then
+        cur.detached = true
+      elseif line:match('^prunable') then
+        cur.prunable = true
       end
     end
   end
   return list
+end
+M._parse_worktrees = parse_worktrees
+
+--- Feature 010 (research R3): the feature ids of repository-relative paths
+--- `specs/<id>/…`, sorted and without duplicates. Other paths are ignored.
+function M.changed_features(paths)
+  local seen, out = {}, {}
+  for _, p in ipairs(paths or {}) do
+    local id = type(p) == 'string' and p:match('^specs/([^/]+)/.') or nil
+    if id and not seen[id] and observer.is_feature_dir_name(id) then
+      seen[id] = true
+      out[#out + 1] = id
+    end
+  end
+  table.sort(out)
+  return out
+end
+
+--- Inside a coroutine: the features a registered linked worktree's branch
+--- changed since its fork point from the main checkout's branch (or HEAD
+--- when detached), committed, uncommitted or untracked (research R3).
+--- Read-only: merge-base, diff --name-only, ls-files.
+local function read_self(checkout, repo)
+  local main = repo.worktrees[1]
+  local base = main.branch or main.head
+  if not base then
+    return { changed_error = 'main checkout has no branch or commit' }
+  end
+  local function first_line(s)
+    return (s or ''):match('^[^\n]*')
+  end
+  local code, mb, err = git(checkout, 'merge-base', 'HEAD', base)
+  if code ~= 0 or mb == '' then
+    return { changed_error = first_line(err) ~= '' and first_line(err) or 'git merge-base failed' }
+  end
+  local dcode, dout, derr = git(checkout, 'diff', '--name-only', '--no-renames', mb, '--', 'specs/')
+  if dcode ~= 0 then
+    return { changed_error = first_line(derr) ~= '' and first_line(derr) or 'git diff failed' }
+  end
+  local lcode, lout, lerr = git(checkout, 'ls-files', '--others', '--exclude-standard', '--', 'specs/')
+  if lcode ~= 0 then
+    return { changed_error = first_line(lerr) ~= '' and first_line(lerr) or 'git ls-files failed' }
+  end
+  local paths = {}
+  for l in (dout .. '\n' .. lout):gmatch('[^\n]+') do
+    paths[#paths + 1] = l
+  end
+  return { changed = M.changed_features(paths) }
 end
 
 local function read_json_file(path, max)
@@ -242,7 +305,9 @@ end
 --- Inside a coroutine: read one repository from any of its checkouts.
 --- registered: set of registered canonical paths (feature.json is read only
 --- in those).
-local function read_repo_co(checkout, registered)
+--- with_self (Feature 010): also read `repo.self` when `checkout` is a
+--- registered linked worktree (the dashboard's read only; actions skip it).
+local function read_repo_co(checkout, registered, with_self)
   local code, common = git(checkout, 'rev-parse', '--path-format=absolute', '--git-common-dir')
   if code ~= 0 or common == '' then
     return { error = 'Not a Git repository' }
@@ -284,6 +349,14 @@ local function read_repo_co(checkout, registered)
       w.current = read_current(w.path)
     end
   end
+  if with_self and registered and registered[checkout] and checkout ~= repo.main_checkout then
+    for i = 2, #repo.worktrees do
+      if repo.worktrees[i].path == checkout then
+        repo.self = read_self(checkout, repo)
+        break
+      end
+    end
+  end
   return repo
 end
 
@@ -309,7 +382,7 @@ end
 --- cb(repo | {error}).
 function M.read_repo(checkout, cb, checkouts)
   spawn(function()
-    return read_repo_co(checkout, set_of(checkouts))
+    return read_repo_co(checkout, set_of(checkouts), true)
   end, cb)
 end
 

@@ -48,13 +48,13 @@ With everything collapsed, each project row counts the agents of all its checkou
 
 **Why this priority**: It answers the second dogfooding complaint and is the reason to collapse the tree at all. It is independently useful even on today's flat list.
 
-**Independent Test**: From a fixed snapshot with agents in several states spread over a main checkout and two worktrees of one project, and one agent in a second project, render the collapsed dashboard. Check the header text, each project row's counts, and that only the blocked and waiting counts carry a style.
+**Independent Test**: From a fixed snapshot with agents in several states spread over a main checkout and two worktrees of one project, and one agent in a second project, render the collapsed dashboard. Check the header text, each project row's counts, and that only the blocked, waiting and working counts carry a style.
 
 **Acceptance Scenarios**:
 
 1. **Given** a project whose checkouts hold 1 blocked, 2 working and 1 idle agent, **When** its row is collapsed, **Then** it shows "agents: 1 blocked, 2 working, 1 idle".
 2. **Given** 4 agents in total (1 working, 3 idle), **When** the dashboard is shown, **Then** the header says "4 agents: 1 working, 3 idle", and still names agents outside registered projects as today.
-3. **Given** a project row's counts, **When** it is shown, **Then** only the blocked and waiting counts use 008's blocked and waiting styles. Other counts are plain, and feature rows keep their 008 styling unchanged.
+3. **Given** a project row's counts, **When** it is shown, **Then** only the blocked, waiting and working counts use 008's blocked, waiting and working styles. Other counts are plain, and feature rows keep their 008 styling unchanged.
 4. **Given** a project with no agents, or Herdr unavailable, uncertain or connecting, **When** its row is shown, **Then** it says so with the same words feature rows use today ("none", "Herdr unavailable", "uncertain", "connecting…"), and shows no counts.
 
 ---
@@ -130,7 +130,7 @@ Every action that works per folder today works the same on the nested rows: open
 
 - **FR-009**: A collapsed project row MUST show the agents of all its checkouts (main checkout and worktrees), counted by state, for example "agents: 1 blocked, 2 working, 1 idle". Each agent MUST be counted once: as `waiting` when it has an open 007 waiting item, otherwise under its Herdr state. The order is blocked, waiting, working, idle, done, starting, unknown, ended. A collapsed worktree row MUST show its own agents the same way. *(Waiting defined at planning, research R5: it is an inbox item kind, not a Herdr state.)*
 - **FR-010**: The header line MUST keep today's total, which counts all agents, outside agents included. It MUST break that total down by state with FR-009's rule, for example "4 agents: 1 working, 3 idle", so the counts add up to the total. It MUST keep today's count of agents outside registered projects. *(Clarified after analysis, finding I2: the total keeps its meaning.)*
-- **FR-011**: On project and worktree rows and in the header, only the blocked and waiting counts MUST use 008's blocked and waiting styles. Other counts MUST be unstyled. Feature and agent rows MUST keep their 008 styling unchanged. Every count MUST carry its state word (008 FR-003).
+- **FR-011**: On project and worktree rows and in the header, only the blocked, waiting and working counts MUST use 008's blocked, waiting and working styles. Other counts MUST be unstyled. *(Working added after dogfooding: the maintainer wanted busy agents visible at a glance; it keeps 008's working colour, not waiting's, so "busy" never looks like "needs you".)* Feature and agent rows MUST keep their 008 styling unchanged. Every count MUST carry its state word (008 FR-003).
 - **FR-012**: When Herdr is connecting, unavailable, incompatible or uncertain, project rows, worktree rows and the header MUST say so with the words feature rows use today, and MUST NOT show counts.
 
 **Nothing else changes**

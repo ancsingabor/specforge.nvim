@@ -9,7 +9,7 @@ This slice regroups the dashboard and summarises its agents. It adds no action, 
 - **Tree (FR-001–FR-006):** registered folders are grouped at render time by the Git common directory that 005's `read_repo` already returns. The main checkout is the project row, and registered linked worktrees are nested under it. Git is now read on every refresh, even without Herdr (R1, R2).
 - **Worktree features (FR-004):** this is a display filter over the existing observation. A worktree lists its own feature, the features its branch changed (from the fork point, including uncommitted and untracked files: three new read-only Git calls), and any feature an agent is placed on there. The last rule is a spec correction, so that no agent disappears (R3).
 - **Missing worktrees (FR-007, FR-008):** a missing registered folder is placed under its project from Git's `prunable` record, or from a small new layout cache of the last observation. It shows the `x` hint, and the `git worktree prune` hint when Git still lists it (R4).
-- **Roll-up (FR-009–FR-012):** project and worktree rows and the header count agents by state. An agent with an open 007 waiting item counts as `waiting`. Only the blocked and waiting counts are styled (R5).
+- **Roll-up (FR-009–FR-012):** project and worktree rows and the header count agents by state. An agent with an open 007 waiting item counts as `waiting`. Only the blocked, waiting and working counts are styled (R5; working added at dogfooding).
 
 ## Technical Context
 

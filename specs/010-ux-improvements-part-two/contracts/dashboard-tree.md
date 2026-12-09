@@ -21,7 +21,7 @@ Herdr <version> · live · <N> agent[s][: <count> <state>, …][ · <M> outside 
 ▸ <name>  <main path>  <branch | detached>  <project status> · agents: <roll-up>
 ```
 
-- `<roll-up>` is the sum over the main checkout and its worktrees: `<count> <state>, …` in header order, or `none`, or 008's word for a Herdr state (`connecting…`, `Herdr unavailable`, `Herdr incompatible`, `uncertain`).
+- `<roll-up>` is the sum over the main checkout, its worktrees and its missing worktrees: `<count> <state>, …` in header order, or `none`, or 008's word for a Herdr state (`connecting…`, `Herdr unavailable`, `Herdr incompatible`, `uncertain`).
 - It is shown both collapsed and expanded.
 - **Unregistered main checkout:** `▸ <name>  <main path>  <branch>  main checkout not registered (a to register) · agents: <roll-up>`.
 
@@ -44,7 +44,7 @@ Artifacts, workspace and agent rows of these features keep today's text, four sp
 ## Missing worktree row, depth 4 (or 0 when no project is known)
 
 ```
-    ✗ <folder name>  <branch | branch unknown>  <path>  missing — x removes it from SpecForge[ · Git still lists it: run git worktree prune in <main path>]
+    ✗ <folder name>  <branch | branch unknown>  <path>  missing — x removes it from SpecForge[ · Git still lists it: run git worktree prune in <main path>][ · agents: <roll-up>]
 ```
 
 ## Flat entry
@@ -55,7 +55,7 @@ A folder whose repository cannot be read (not Git, bare, unreadable, or a sub-pr
 
 | Where | Mark |
 | --- | --- |
-| Header, project rows, worktree rows | `<n> blocked` uses `SpecForgeAgentBlocked`, and `<n> waiting` uses `SpecForgeAgentWaiting`. Other counts are not styled. |
+| Header, project rows, worktree rows | `<n> blocked` uses `SpecForgeAgentBlocked`, `<n> waiting` uses `SpecForgeAgentWaiting`, and `<n> working` uses `SpecForgeAgentWorking` (added at dogfooding). Other counts are not styled. |
 | Missing row | none (`✗` and the word "missing" carry the meaning, 008 FR-003) |
 | Feature, artifact, agent rows | unchanged |
 
