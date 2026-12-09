@@ -144,3 +144,16 @@ What the new checks cover:
 
 - Review 1: recorded above (`0deb905`)
 - Review 2: recorded above (`dba0230`), verdict accept
+
+## Acceptance
+
+**Accepted** by the maintainer on 2026-12-09, after dogfooding (T026, steps 1–5; step 6 measured with 3+1 worktrees only), Review 1 and Review 2. The final tested state is the commit that records this decision. These limitations and notes are approved:
+- **Review 1 L3:** a lone registered worktree whose main checkout is not registered goes to the top level when it goes missing (FR-007's fallback).
+- **Review 1 L5:** the 001 guard-test exemption trusts any `git` from `specforge.workspaces`.
+- **Review 1 L6:** after `x`, the header total and the row sums can differ until the next snapshot.
+- **Review 1 N3, N4:** the reserved entry now also shows without Herdr. There is more Git per refresh, also without Herdr, and SC-005 was not measured at 10 or more worktrees.
+- **Review 2 N5:** spec paths that Git still quotes (`"`, `\`, tab, control characters) are not counted as changed. Follow-up: `-z`.
+- **Review 2 N6:** only P1's index-hash check guards `diff.autoRefreshIndex=false`.
+- **Review 2 N7:** a registered main checkout missing from disk shows "main checkout not registered (a to register)". Follow-up: say "main checkout missing".
+
+VISION.md now lists 010 as done. No third review.

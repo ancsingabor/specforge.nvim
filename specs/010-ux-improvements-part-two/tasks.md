@@ -180,7 +180,7 @@ Story mapping (spec): **US1** worktrees under their project (P1) · **US2** agen
 - [X] T023 [P] Update the comment headers in `lua/specforge/dashboard.lua` (tree, ids, roll-up) and `lua/specforge/workspaces.lua` (`self`, the new parsed lines). Each cites the 010 FR or research R item it implements.
 - [X] T024 Run `tests/offline.sh`. All six suites pass. Check that `workspaces._git_calls` in P1 and P2 contains only `rev-parse`, `worktree list`, `for-each-ref`, `symbolic-ref`, `merge-base`, `diff --name-only`, `ls-files` and, inside actions only, 005's own calls (FR-005, SC-004).
 - [X] T025 Run `tests/herdr_live.sh` unchanged (no new Herdr call).
-- [ ] T026 Dogfood with the maintainer per [quickstart](quickstart.md) steps 1–6 (SC-001, SC-002, SC-005, US1-6, US3, US4). Record the results in `specs/010-ux-improvements-part-two/verification.md`, then Review 1 and Review 2 (two at most).
+- [X] T026 Dogfood with the maintainer per [quickstart](quickstart.md) steps 1–6 (SC-001, SC-002, SC-005, US1-6, US3, US4). Record the results in `specs/010-ux-improvements-part-two/verification.md`, then Review 1 and Review 2 (two at most).
 
 ## Dependencies
 
