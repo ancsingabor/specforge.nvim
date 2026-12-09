@@ -119,7 +119,28 @@ What the new checks cover:
 - **N2:** the P3 text above is updated for D1.
 - Runs: `tests/offline.sh` deny profile active. Observer 29, reader 54, agents 22, workspaces 19, inbox 11 and waiting 13 passed.
 
+## Independent Review 2
+
+**Reviewer:** an independent agent doing a confirmation-only review (constitution VI). It checked only the Review 1 fixes (`1733e39..dba0230`) and every caller they touch. It ran headless with HOME and XDG folders isolated and HERDR_* unset, with no network. It never ran the `herdr` CLI or `herdr_live.sh`, and it left the repository unchanged.
+
+**State reviewed:** `dba0230`, clean tree. `tests/offline.sh` deny profile active: 148 of 148 passed (observer 29, reader 54, agents 22, workspaces 19, inbox 11, waiting 13). Probes in a scratch repository (Git 2.54.0):
+- the B1 command on a stat-dirty spec;
+- `--numstat` with a binary file, and with a tab or non-ASCII path;
+- `ls-files` with a `"` in a file name.
+
+**Fixes:**
+- **B1 confirmed.** The index hash is unchanged, and the stat-dirty file is not listed. The binary `-\t-\tpath` form is parsed. The `git()` helper strips only leading `-c` pairs, and `read_only_since` and the W10 banned list still see the subcommand first.
+- **S1 confirmed.** A registered main checkout with a pending or failed read is the group's single project row, with its Git reason. It has `path = main`, so `n` and `x` act on it. An unregistered main checkout still gets the synthetic row. P1 covers the `nil` and error cases.
+- **L1, L2, L4, N1, N2 confirmed.**
+
+**New findings:** none that block. Notes:
+- **N5:** Git still quotes paths that contain `"`, `\`, a tab or a control character, even with `core.quotePath=false`. Such a file alone does not mark its feature as changed. Fix if wanted: `-z` on both calls.
+- **N6:** the recorded Git call leaves out its `-c` values. Only P1's index-hash check guards `diff.autoRefreshIndex=false`.
+- **N7 (pre-existing):** a registered main checkout that is missing from disk makes the group row say "main checkout not registered (a to register)", next to its "✗ … missing" row. The text should say "main checkout missing".
+
+**Verdict:** accept.
+
 ## Reviews
 
 - Review 1: recorded above (`0deb905`)
-- Review 2: pending
+- Review 2: recorded above (`dba0230`), verdict accept
