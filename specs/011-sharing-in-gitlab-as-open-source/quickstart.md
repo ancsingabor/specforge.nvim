@@ -17,7 +17,7 @@ Every case runs in a temporary directory with its own scratch repositories.
 
 | Case | Proves |
 | --- | --- |
-| C1 planted findings | A scratch repository with a fake API key (current file), a personal e-mail, a `/Users/alice/` path, and a key that was committed and then deleted. `check.sh` reports all four with exit 1 (SC-002). |
+| C1 planted findings | A scratch repository with a fake API key (current file), a personal e-mail, a personal home path (`/Users/<name>/`, built at run time), and a key that was committed and then deleted. `check.sh` reports all four with exit 1 (SC-002). |
 | C2 accepted | Accepting the path finding removes it from `open`. An accepted `secret` line gives exit 2. |
 | C3 trial rewrite | `rewrite.sh` on a scratch repository with 3 commits by a personal address: every address in the copy is the no-reply address, the tip tree is equal, and the source refs are unchanged (SC-004). `check.sh --published` on the copy gives exit 0. |
 | C4 guards | `rewrite.sh` refuses an existing destination and a non-no-reply address. |

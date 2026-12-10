@@ -1,7 +1,8 @@
 #!/bin/sh
 # Run the Feature 001 (observer), Features 002–003 (reader), Feature 004
 # (agents), Feature 005 (workspaces), Feature 006 (inbox) and Feature 007
-# (waiting agents and the continue policy) acceptance suites with network
+# (waiting agents and the continue policy) acceptance suites, and the
+# Feature 011 release-tool suite (tests/release.sh, C1–C5), with network
 # access denied (macOS sandbox-exec).
 # Child editor sessions and git inherit the denial. The one exception is
 # local Unix sockets, which the fake Herdr server of the agents, workspaces,
@@ -26,4 +27,5 @@ sandbox-exec -p "$profile" nvim --headless --clean -l tests/agents.lua || status
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/workspaces.lua || status=$?
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/inbox.lua || status=$?
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/waiting.lua || status=$?
+sandbox-exec -p "$profile" sh tests/release.sh || status=$?
 exit "$status"

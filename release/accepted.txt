@@ -1,0 +1,9 @@
+# kind  path  # reason — see specs/011-sharing-in-gitlab-as-open-source/data-model.md
+third-party .specify/  # Spec Kit 1.4.0, MIT; see THIRD_PARTY.md
+third-party .claude/skills/  # Spec Kit 1.4.0 skills, MIT; see THIRD_PARTY.md
+third-party .agents/skills/  # Spec Kit 1.4.0 skills, MIT; see THIRD_PARTY.md
+path specs/007-waiting-agents/tasks.md  # shortened in the file; history copy only, the handle is public
+prompt CONSTITUTION_PROMPT.md  # maintainer keeps the origin prompts (decided 2026-12-10)
+prompt FEATURE_001_SPECIFY_PROMPT.md  # maintainer keeps the origin prompts (decided 2026-12-10)
+path specs/011-sharing-in-gitlab-as-open-source/quickstart.md  # history copy only; "alice" is the synthetic test user
+path specs/011-sharing-in-gitlab-as-open-source/tasks.md  # history copy only; "alice" is the synthetic test user
