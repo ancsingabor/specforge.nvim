@@ -160,7 +160,7 @@ No shared prerequisites beyond Phase 1. US1 and US2 touch different files and ca
     - any other finding, only after asking the maintainer.
   - 011's own documents (`specs/011-sharing-in-gitlab-as-open-source/`) must produce no `path` or `email` finding. If they do, reword them (`/Users/<handle>/…`); do not accept them (analysis I4).
   - Re-run the check: it prints `0 open` and the authors as `to rewrite` (SC-003).
-- [ ] T017 [US2] Trial rewrite on SpecForge itself (SC-004).
+- [X] T017 [US2] Trial rewrite on SpecForge itself (SC-004).
   1. Ask the maintainer for their GitHub no-reply address. If it is not available, use `0+trial@users.noreply.github.com` and say so in the record.
   2. The rewrite copies committed history only. Ask the maintainer to commit the 011 work so far (or to say "trial on main only"). Then run `release/rewrite.sh --branch 011-sharing-in-gitlab-as-open-source <repo> "$TMPDIR/sf-rewrite-trial" "Ancsin Gábor" <address>`, then `release/check.sh --repo "$TMPDIR/sf-rewrite-trial" --branch main --published --author-email <address>`. Both must exit 0.
   3. Confirm that `git remote -v` in the real repository prints nothing (SC-005) and that its refs are unchanged.
@@ -173,13 +173,13 @@ No shared prerequisites beyond Phase 1. US1 and US2 touch different files and ca
 - [X] T018 [P] Update `VISION.md` (FR-012, R9). Since main was merged on 2026-12-10, the vision lists "011: Evidence Hooks & Completion Gate". This slice already holds number 011, so renumber Evidence Hooks to **012** (in the delivery sequence and anywhere else in `VISION.md` that names it by number) and tell the maintainer:
   - in the delivery sequence, add, before Evidence Hooks, "011: Open-Source Release Readiness — Apache-2.0, README, a release check for secrets and personal data, a proven author-address rewrite; publication on GitHub follows the Herdr gallery mod slice";
   - add a candidate line "Herdr Gallery Mod — a companion mod so SpecForge appears in the Herdr gallery (`herdr-mod` topic); gallery mods run in the Herdr app, while SpecForge uses the Herdr TUI, and the two do not share agents, so the slice first decides what the mod shows. Publication follows its acceptance."
-- [ ] T019 Write `specs/011-sharing-in-gitlab-as-open-source/verification.md` in the style of `specs/008-ux-improvements/verification.md`. It records:
+- [X] T019 Write `specs/011-sharing-in-gitlab-as-open-source/verification.md` in the style of `specs/008-ux-improvements/verification.md`. It records:
   - the tested commit;
   - a table that maps FR-001 to FR-012 and SC-001 to SC-005 to C1–C5, T016, T017 and the manual checks;
   - each scan finding and its decision (FR-008, without the personal e-mail);
   - the SC-001 manual timing, left blank for the maintainer;
   - the LICENSE hash check.
-- [ ] T020 Final guard: `git remote -v` is empty; `git grep -n -E "[A-Za-z0-9._%+-]+@gmail\.com"` finds nothing (a redacted `g…@gmail.com` does not match) (the test builds its address at runtime); `release/check.sh --branch HEAD` prints `0 open`; `sh tests/offline.sh` passes. Commit only when the maintainer asks.
+- [X] T020 Final guard: `git remote -v` is empty; `git grep -n -E "[A-Za-z0-9._%+-]+@gmail\.com"` finds nothing (a redacted `g…@gmail.com` does not match) (the test builds its address at runtime); `release/check.sh --branch HEAD` prints `0 open`; `sh tests/offline.sh` passes. Commit only when the maintainer asks.
 
 ## Dependencies
 
