@@ -3,7 +3,8 @@
 # herdr.md) against the installed Herdr. Starts a headless `herdr server`
 # under a temporary HOME, so the maintainer's own session is never touched,
 # runs tests/herdr_live.lua against it, and stops it again, also on failure.
-# Run after every Herdr upgrade. Skipped when herdr is not installed.
+# Run after every Herdr or herdr-core upgrade. Skipped when herdr is not
+# installed; Q-live-012 is skipped when hc is not installed.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -24,8 +25,25 @@ done
 export HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
   XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" HERDR_SOCKET_PATH="$sock"
 
+# Feature 012 (Q-live-012): herdr-core under its own session and runtime
+# folder. Any hc call starts a core, so the cleanup stops it only when its
+# socket exists.
+for v in $(env | sed -n 's/^\(HC_[A-Za-z0-9_]*\)=.*/\1/p'); do
+  unset "$v"
+done
+export HC_SESSION=sfq012 XDG_RUNTIME_DIR="$tmp/run"
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+live_hc=0
+if command -v hc >/dev/null 2>&1; then
+  live_hc=1
+fi
+
 pid=""
 cleanup() {
+  if [ "$live_hc" = 1 ] && [ -S "$XDG_RUNTIME_DIR/herdr-core/sfq012.sock" ]; then
+    hc server stop >/dev/null 2>&1 || true
+  fi
   herdr server stop >/dev/null 2>&1 || true
   if [ -n "$pid" ]; then
     kill "$pid" 2>/dev/null || true
@@ -49,4 +67,4 @@ while [ ! -S "$sock" ]; do
   sleep 0.1
 done
 
-LIVE_TMP="$tmp" nvim --headless --clean -l tests/herdr_live.lua
+LIVE_TMP="$tmp" LIVE_HC="$live_hc" nvim --headless --clean -l tests/herdr_live.lua

@@ -47,7 +47,7 @@ The guide says the mod "shows up at herdr.dev/layouts or herdr.dev/mods within t
 
 **Decision.** The mod has no visible panel. It copies herdr-nvim's pattern: the key runs `mod.open:specforge`, which opens the mod as an invisible 1×1 popup (`mod.json`: `"place": "none"`, `"overlay": {"kind": "popup", "width": 1, "height": 1, "frame": "none"}`). The mod's code toggles, then closes its overlay:
 
-- **No launcher terminal in this space:** `pane.split {direction: "right", argv: ["nvim", "-c", "SpecForge"]}` from the focused pane, so it starts in that pane's folder. Then `hc label <t> specforge.launcher=<space id>`.
+- **No launcher terminal in this space:** `hc run --bg --json --no-parent --cwd <focused folder> --label herdr.space=<space> --label herdr.tab=<tab> --label specforge.launcher=<space> -- nvim -c SpecForge`. The app shows a terminal with `herdr.space` and `herdr.tab` labels at once, as a split on the right of that tab. (Planned first as `pane.split` plus `hc label`; T001 found that `pane.split` returns nothing and its focus change drops the popup.)
 - **Launcher shown in this space:** `terminal.park {terminal}` puts it away. It keeps running, with Neovim's buffers and cursor intact.
 - **Launcher parked:** `terminal.keep {terminal, place: "right"}` shows it again.
 
@@ -55,11 +55,12 @@ The launcher is found through `terminals()`, by the `specforge.launcher` label t
 
 **(live, 2026-12-10)** `herdr-app commands` lists `pane.split {direction, pane?, argv?, mod?, props?}`, `terminal.keep {terminal, place?}` ("give a running terminal without a pane a pane: a new tab, or right/down"), `terminal.park {terminal}` ("take a terminal's pane away …; it keeps running") and `mod.open {name}` ("toggle a mod as the overlay its mod.json describes").
 
-**(live check)** Still needs a running window:
+**(live, 2026-12-11, T001)** Confirmed in an isolated app window ([verification](verification.md#t001-live-check)); these were the open items:
 
-- how the mod learns the new terminal's address after `pane.split` (its return value, or the new focused terminal);
-- `pane.split` with `argv` starts in the focused pane's folder;
-- an overlay mod may run these commands from `init` and then close itself;
+- the new terminal's address: from `hc run --json`, since `run("pane.split")` returns `null`;
+- the folder: passed as `--cwd focused().cwd`;
+- park and keep keep the same `pid`; parked, the app's `herdr.space` label is removed, which is how the mod tells shown from parked;
+- an overlay mod may run these commands from `init` and then close itself, provided the `run` is its last action;
 - `terminals()` shows the label.
 
 **Rationale.** The app's terminals keep running when parked, which gives "the same Neovim session comes back" (US2 scenario 5) for free. herdr-nvim proves the overlay-toggle pattern works in the app.
@@ -87,7 +88,7 @@ The launcher is found through `terminals()`, by the `specforge.launcher` label t
 - `cwd`;
 - `tokens` = labels, so a `specforge_feature` label still wins.
 
-These records are merged into the snapshot before `agents.build`. Every resulting view carries `source = "app"`.
+These records are merged into the snapshot before `agents.build`. Every resulting view carries `origin = "app"`.
 
 - **Polling.** Every 3 s while the dashboard is open, with a 5 s timeout. There is no stream: `hc events` would need a second long-lived process for a read-only view.
 - **No `hc` on PATH, or no running core:** no read and no message. The dashboard behaves exactly as today (US3 scenario 6).
@@ -113,9 +114,9 @@ These records are merged into the snapshot before `agents.build`. Every resultin
 
 - `herdr-app --version` is at least 0.1.21 (the version this was built against; lowered only if checked);
 - `nvim --version` is at least 0.10;
-- `nvim --headless -c 'lua require("specforge")' -c q` succeeds, which shows SpecForge is installed in that Neovim.
+- `nvim --headless -c "if exists(':SpecForge') != 2 | cquit | endif" -c q` succeeds, which shows SpecForge's command exists in that Neovim. (A `lua require('specforge')` check does not work: Neovim exits 0 on that error, and lazy-loaded plugins are not on the path until used. T001.)
 
-If any check fails, the agent stops and names it. At run time, the mod checks `nvim --version` and, once per app session, that SpecForge loads (`nvim --headless -c "lua require('specforge')" -c q`). If either fails, the mod posts a notification naming what is missing instead of opening a pane that exits or shows an "E492: Not an editor command" error.
+If any check fails, the agent stops and names it. At run time, the mod checks `nvim --version` and, once per app session, that the `:SpecForge` command exists (`nvim --headless -c "if exists(':SpecForge') != 2 | cquit | endif" -c q`). If either fails, the mod posts a notification naming what is missing instead of opening a pane that exits or shows an "E492: Not an editor command" error.
 
 ## R7 — Keeping app agents read-only (FR-015)
 
@@ -124,7 +125,7 @@ If any check fails, the agent stops and names it. At run time, the mod checks `n
 - `dashboard._feed_inbox` skips app views, so app agents are never in the inbox or seen by the judge;
 - every dashboard action that targets an agent or its workspace (focus, close, answer, start with agent) checks the guard first. On an app view it stops before any request with "This agent runs in the Herdr app; <action> needs the Herdr TUI".
 
-On an app agent's row, the dashboard shows the source as `app` (US3 scenario 5).
+On an app agent's row, the dashboard shows its origin as `app` (US3 scenario 5).
 
 ## R8 — The key
 

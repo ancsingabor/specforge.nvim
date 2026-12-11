@@ -5,7 +5,8 @@
 -- Feature 005 (Q-live-005), and pane.read and pane.send_input with a
 -- line-reading fake agent (Q-live-006), and a finished turn that asks
 -- something, read and replied to (Q-live-007), and text sent with no keys
--- that waits unsubmitted (Q-live-008). Exits nonzero on failure.
+-- that waits unsubmitted (Q-live-008), and a Herdr-app agent read from an
+-- isolated herdr-core (Q-live-012, Feature 012). Exits nonzero on failure.
 local uv = vim.uv
 local script = debug.getinfo(1, 'S').source:sub(2)
 local ROOT = uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(vim.fn.fnamemodify(script, ':p')))))
@@ -611,6 +612,89 @@ for _, l in ipairs(vim.split(read8(), '\n', { plain = true })) do
   end
 end
 io.stdout:write('herdr_live: Q-live-008 ok\n')
+
+---------------------------------------------------------------------------
+-- Q-live-012: a Herdr-app agent read from herdr-core (Feature 012). Runs
+-- only when tests/herdr_live.sh found hc and isolated it (HC_SESSION=sfq012,
+-- a temporary XDG_RUNTIME_DIR); the maintainer's core is never reached.
+---------------------------------------------------------------------------
+if os.getenv('LIVE_HC') == '1' then
+  local hcore = require('specforge.hcore')
+  local HCSOCK = hcore.socket_path()
+  if HCSOCK:sub(1, #LIVE_TMP) ~= LIVE_TMP then
+    die('refusing to run Q-live-012: herdr-core socket is not the isolated one: ' .. HCSOCK)
+  end
+  local REPO = LIVE_TMP .. '/q012'
+  local function put(path, text)
+    vim.fn.mkdir(vim.fs.dirname(path), 'p')
+    vim.fn.writefile(vim.split(text, '\n', { plain = true }), path)
+  end
+  put(REPO .. '/.specify/init-options.json', '{"feature_numbering": "sequential"}')
+  put(REPO .. '/.specify/memory/constitution.md', '# Constitution')
+  put(REPO .. '/specs/001-x/spec.md', '# Spec 001-x')
+  sh({ 'git', '-C', REPO, 'init', '-q' })
+  sh({ 'git', '-C', REPO, 'add', '.' })
+  sh({ 'git', '-C', REPO, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'init' })
+  REPO = uv.fs_realpath(REPO)
+  vim.cmd('runtime plugin/specforge.lua')
+  assert(require('specforge.registry').add(REPO))
+  local dashboard = require('specforge.dashboard')
+  local inbox = require('specforge.inbox')
+  local S = dashboard._state
+  dashboard.APP_POLL_MS = 300
+  local opened
+  dashboard.open(function()
+    opened = true
+  end)
+  wait(function()
+    return opened
+  end, 8000, 'dashboard open')
+  vim.wait(1000) -- three polls
+  if uv.fs_stat(HCSOCK) then
+    die('Q-live-012: a dashboard poll started herdr-core (socket ' .. HCSOCK .. ')')
+  end
+  local agent = LIVE_TMP .. '/q012-agent.sh'
+  put(agent, table.concat({
+    [[printf '\033]7501;state=working:app=fake-agent\033\\']],
+    'sleep 3',
+    [[printf '\033]7501;state=blocked:app=fake-agent\033\\']],
+    'sleep 60',
+  }, '\n'))
+  local started = vim.json.decode(sh({ 'hc', 'run', '--bg', '--json', '--no-parent', '--cwd', REPO,
+    '--label', 'specforge_feature=001-x', '--', 'sh', agent }))
+  local addr = started.address
+  local function shown()
+    S.expanded['p:' .. REPO] = true
+    S.expanded['f:' .. REPO .. '\0' .. '001-x'] = true
+    dashboard._render()
+    return table.concat(vim.api.nvim_buf_get_lines(S.buf, 0, -1, false), '\n')
+  end
+  local row = 'Agent fake-agent (pane app:' .. addr .. ')  '
+  local ok, err = pcall(function()
+    wait(function()
+      return shown():find(row .. 'working · app', 1, true) ~= nil
+    end, 8000, 'the app agent working under 001-x\n' .. shown())
+    wait(function()
+      return shown():find(row .. 'blocked · app', 1, true) ~= nil
+    end, 8000, 'the app agent blocked under 001-x\n' .. shown())
+    if not shown():find('001%-x  .- · agents: 1 blocked') then
+      die('Q-live-012: 001-x does not count the app agent\n' .. shown())
+    end
+    for _, it in ipairs(inbox.items()) do
+      if it.pane_id == 'app:' .. addr then
+        die('Q-live-012: the app agent is in the inbox')
+      end
+    end
+  end)
+  dashboard.close()
+  vim.system({ 'hc', 'kill', addr }):wait()
+  if not ok then
+    die(tostring(err))
+  end
+  io.stdout:write('herdr_live: Q-live-012 ok\n')
+else
+  io.stdout:write('herdr_live: Q-live-012 skipped (hc not installed)\n')
+end
 
 io.stdout:write('herdr_live: ok (' .. version .. ')\n')
 os.exit(0)

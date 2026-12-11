@@ -184,6 +184,9 @@ function M.views(snapshot, own_pane_id, seen)
           seq = seqs[id] or 0,
           completion = completions[id], -- Feature 007
           blocked_label = labels.blocked ~= nil and M.sanitize(labels.blocked) or nil,
+          -- Feature 012: where the agent runs, the Herdr TUI or the Herdr
+          -- app (herdr-core). `source` is already the placement source.
+          origin = p.origin == 'app' and 'app' or 'tui',
         }
         if v.blocked_label == '' then
           v.blocked_label = nil
@@ -201,6 +204,12 @@ function M.views(snapshot, own_pane_id, seen)
     end
   end
   return views, new_seen
+end
+
+--- Feature 012 (research R7): an agent that runs in the Herdr app is
+--- shown read-only: never in the inbox, never acted on.
+function M.is_app(v)
+  return type(v) == 'table' and v.origin == 'app'
 end
 
 --- Sort by state (blocked, working, idle, done, unknown, ended), then pane ID.
