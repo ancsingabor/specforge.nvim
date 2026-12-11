@@ -3,7 +3,7 @@
 ## Read
 
 - When: every 3 s while the dashboard is open, and once when it opens. Not from the background watcher (the inbox does not use app agents).
-- Precondition: `hc` is executable, **and** a connection to the core's socket succeeds; close it at once. Every `hc` call starts a stopped core, so with no reachable socket SpecForge runs no `hc` at all (research R5). Socket: `vim.g.specforge.hc_socket`; else `$HC_SOCKET`; else `$XDG_RUNTIME_DIR/herdr-core/<s>.sock`; else `<$XDG_STATE_HOME or ~/.local/state>/herdr-core/<s>/<s>.sock`, where `<s>` is `$HC_SESSION` or `default`.
+- Precondition: `hc` is executable, **and** a connection to the core's socket succeeds; close it at once. Every `hc` call starts a stopped core, so with no reachable socket SpecForge runs no `hc` at all (research R5). Socket: `vim.g.specforge.hc_socket`; else `$HC_SOCKET`; else `$XDG_RUNTIME_DIR/herdr-core/<s>.sock`; else `<$XDG_STATE_HOME or ~/.local/state>/herdr-core/<s>/<s>.sock`, where `<s>` is `$HC_SESSION` or `default`. Every `hc` call is given `HC_SOCKET=<that path>`, so it reaches the socket the probe checked and never resolves its own (Review 1 L1).
 - Calls: `hc ls --json`, then `hc get <address> --json` for each terminal with a `status` (labels are only there). Timeout 5 s each, no stdin, environment unchanged. No other `hc` subcommand.
 - Failure (missing, timeout, non-zero, bad JSON): no message; the app part of the snapshot is empty after one more failed poll.
 

@@ -8,7 +8,8 @@ SpecForge is a Neovim plugin that coordinates Spec Kit projects: one dashboard s
 
 **Stop first.** Before you check, copy or merge anything, send the person a message of its own that says the following, then wait until they say to go ahead. Do not fold it into your final summary.
 
-- The mod runs programs: `nvim` (to check that Neovim and SpecForge are installed, and to run `nvim -c SpecForge` in the pane) and `hc run` (to start that pane). It reads no file outside Neovim's own SpecForge setup and uses no network.
+- The mod runs programs: `nvim` (to check that Neovim and SpecForge are installed, and to run `nvim -c SpecForge` in the pane) and `hc run` (to start that pane). It reads no file outside Neovim's own SpecForge setup and uses no network. The checks and the pane run the person's own Neovim configuration.
+- SpecForge itself, in the pane, reads the registered repositories and, every 3 seconds, the app's list of agents from herdr-core (`hc ls`, `hc get`). It changes nothing in the app.
 - Agents that run in the Herdr app show in SpecForge's dashboard read-only, under their features. SpecForge's inbox, answering, its judge and its feature workspaces need the Herdr TUI; with only the app, those actions say so instead of acting.
 
 Once they agree, check the prerequisites, in order. If one fails, stop, name it, and change nothing:
@@ -29,7 +30,9 @@ Replace the app's `mods/specforge/` with the new one, then run `herdr-app check`
 
 ### Remove
 
-Delete the app's `mods/specforge/`, the empty `data/specforge/` the app may have made for it, and the `global` key whose action is `mod.open:specforge`. SpecForge panes that are running are left alone; quitting Neovim (`:q`) ends each one.
+First find the SpecForge panes still running: the terminals in `hc ls --json` whose `hc get <t> --json` labels include `specforge.launcher`. A hidden one has no pane and, once the mod is gone, no key to show it. Tell the person which there are and ask what to do with each: show it (`herdr-app do terminal.keep '{"terminal":"<t>","place":"right"}'`) so they can quit Neovim there (`:q`), or end it (`hc kill <t>`, which discards unsaved buffers). Do neither without their go-ahead.
+
+Then delete the app's `mods/specforge/`, the empty `data/specforge/` the app may have made for it, and the `global` key whose action is `mod.open:specforge`.
 
 ## What you see
 
@@ -45,7 +48,7 @@ The key opens the mod as an invisible 1×1 popup. It does one toggle, then close
 
 Each space has its own SpecForge pane, found by its label. Switching space and pressing the key opens or toggles that space's pane; the other space's pane is not touched. Quitting Neovim ends the terminal and closes the pane; the next key press starts a new one.
 
-It posts a warning notification instead of opening a pane when Neovim is missing ("Neovim 0.10 or newer is needed"), when SpecForge is not installed in it ("SpecForge is not installed in Neovim; see RECIPE.md"), when the focused space is on another machine ("SpecForge supports spaces on this computer only"), or when `hc run` fails.
+It posts a warning notification instead of opening a pane when Neovim does not run ("Neovim was not found; SpecForge needs 0.10 or newer"), when SpecForge is not installed in it ("SpecForge is not installed in Neovim; see RECIPE.md"), when the focused space is on another machine ("SpecForge supports spaces on this computer only"), or when `hc run` fails.
 
 ## Built from
 
@@ -60,6 +63,9 @@ It posts a warning notification instead of opening a pane when Neovim is missing
 - The SpecForge check looks for the `:SpecForge` command, not `require('specforge')`: Neovim exits 0 when a `-c "lua …"` command fails, and lazy-loaded plugins are not on the path until used.
 - The mod never closes or kills a terminal. Only quitting Neovim ends the pane.
 - Spaces on another machine are refused: SpecForge and its registered projects live on this computer.
+- The checks and the pane run the person's full Neovim configuration. A plugin manager that installs missing plugins at start-up may use the network, and a start-up slower than 15 seconds makes the check report SpecForge as not installed.
+- If the space's SpecForge pane is shown in another tab, the first press hides it there; the second brings it to the focused tab.
+- A hidden SpecForge keeps running and keeps reading herdr-core every 3 seconds. Quit Neovim (`:q`) in the pane to end it.
 
 ## Done when
 
@@ -68,4 +74,4 @@ It posts a warning notification instead of opening a pane when Neovim is missing
 - In a space on an unregistered folder, the dashboard shows the one-line notice.
 - In a second space, the key opens that space's own SpecForge pane, and the first space's pane is unchanged.
 - With `cmd-shift-s` already bound before adding, the binding is kept and SpecForge is reachable from the palette.
-- After removal, the app's configuration folder matches its state before the add.
+- After removal, the app's configuration folder matches its state before the add, and no terminal with the `specforge.launcher` label is left unless the person chose to keep it.

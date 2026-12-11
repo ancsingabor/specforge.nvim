@@ -133,7 +133,10 @@ end
 
 local function run(args, cb)
   local cmd = vim.list_extend({ M.cmd() }, args)
-  local ok, err = pcall(vim.system, cmd, { text = true, timeout = M.TIMEOUT_MS, stdin = false }, function(r)
+  -- Review 1 L1: hc talks to the socket the probe found, never resolves its
+  -- own (which could start a core).
+  local opts = { text = true, timeout = M.TIMEOUT_MS, stdin = false, env = { HC_SOCKET = M.socket_path() } }
+  local ok, err = pcall(vim.system, cmd, opts, function(r)
     vim.schedule(function()
       if r.code == 0 and r.signal == 0 then
         cb(decode(r.stdout))
@@ -151,18 +154,23 @@ end
 
 --- Read the app's agents. cb(panes, agents), or cb(nil) on any failure
 --- (no hc, no core, timeout, bad output). Runs no hc when the probe fails.
-function M.read(cb)
+--- alive(), optional: checked before each further hc call; when it returns
+--- false the read stops and cb(nil) runs (Review 1 L2).
+function M.read(cb, alive)
+  alive = alive or function()
+    return true
+  end
   if vim.fn.executable(M.cmd()) ~= 1 then
     return vim.schedule(function()
       cb(nil)
     end)
   end
   M.probe(function(up)
-    if not up then
+    if not up or not alive() then
       return cb(nil)
     end
     run({ 'ls', '--json' }, function(ls)
-      if type(ls) ~= 'table' or type(ls.terminals) ~= 'table' then
+      if type(ls) ~= 'table' or type(ls.terminals) ~= 'table' or not alive() then
         return cb(nil)
       end
       local want = {}

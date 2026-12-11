@@ -670,6 +670,18 @@ local function build()
       return { m[1] + #line, m[2] + #line, m[3] }
     end, cmarks))
   end
+  -- Review 1 S4: a blocked app agent counts as "needs you", but the inbox
+  -- cannot answer it; say so, with the TUI live or not (US3 scenario 3).
+  if app_observed() then
+    local blocked = 0
+    for _, p in ipairs(S.app.panes) do
+      blocked = blocked + (p.agent_status == 'blocked' and 1 or 0)
+    end
+    if blocked > 0 then
+      add(string.format('%d Herdr-app agent%s blocked: answer in the Herdr app; SpecForge cannot answer %s yet', blocked,
+        blocked == 1 and '' or 's', blocked == 1 and 'it' or 'them'))
+    end
+  end
   if S.open_cwd and not cwd_checkout() then
     add('This folder is not a registered Spec Kit project: press a to register it')
   end
@@ -1112,12 +1124,21 @@ M.APP_POLL_MS = 3000
 --- One read of herdr-core. Keeps the last good result; after two failed
 --- reads in a row the app's agents are dropped. Rebuilds on a change.
 local function app_poll(session)
-  if S.app_reading then
+  if S.app_reading or S.session ~= session or not is_open() then
     return
   end
-  S.app_reading = true
+  -- Review 1 L2: each read has its own token; stopping the poll drops it,
+  -- so a read in flight runs no further hc and its result is ignored.
+  local token = {}
+  S.app_reading = token
+  local function current()
+    return S.app_reading == token and S.session == session and is_open()
+  end
   hcore.read(function(panes, list)
-    S.app_reading = false
+    if S.app_reading ~= token then
+      return
+    end
+    S.app_reading = nil
     if S.session ~= session or not is_open() then
       return
     end
@@ -1140,7 +1161,7 @@ local function app_poll(session)
         render()
       end
     end
-  end)
+  end, current)
 end
 
 local function stop_app_poll()
@@ -1151,7 +1172,7 @@ local function stop_app_poll()
     end
     S.app_timer = nil
   end
-  S.app, S.app_fails, S.app_reading = nil, 0, false
+  S.app, S.app_fails, S.app_reading = nil, 0, nil
 end
 
 local function start_app_poll(session)
@@ -1717,7 +1738,7 @@ end
 --- that runs in the Herdr app. True when refused.
 local function refuse_app(pane_id, action)
   if type(pane_id) == 'string' and pane_id:sub(1, 4) == 'app:' then
-    message('This agent runs in the Herdr app; ' .. action .. ' needs the Herdr TUI')
+    message('Herdr-app agent: ' .. action .. ' needs the Herdr TUI') -- short: narrow panes (dogfooding)
     render()
     return true
   end
@@ -1726,7 +1747,7 @@ end
 
 --- Focus an agent's pane in Herdr (FR-010). Also used by the inbox view's f.
 function M.focus_pane(pane_id, on_done)
-  if refuse_app(pane_id, 'focusing it') then
+  if refuse_app(pane_id, 'focus') then
     return on_done and on_done(false)
   end
   local session = S.session
@@ -1759,7 +1780,7 @@ function M.focus_selected(on_done)
     end
     return
   end
-  if refuse_app(row.pane_id, 'focusing it') then
+  if refuse_app(row.pane_id, 'focus') then
     return on_done and on_done(false)
   end
   M.focus_pane(row.pane_id, on_done)
@@ -2234,8 +2255,18 @@ function M.close_workspace(on_done)
     -- The name to type is at the end, so a prompt cut from the left keeps it.
     confirm_input(lines, (label_only and 'Remove tag, type: ' or 'Remove worktree, type: ') .. name .. ' ', k)
   end
+  -- Review 1 S2: Herdr's snapshot cannot see an agent in the Herdr app,
+  -- which may be working in this worktree; checked before and after the
+  -- prompt, from the latest app read.
+  local function app_busy()
+    for _, v in ipairs(feature_agents(row.path, fid)) do
+      if agents.is_app(v) and (v.state == 'working' or v.state == 'blocked') then
+        return string.format('agent %s (pane %s) is %s in the Herdr app', v.name, agents.sanitize(v.pane_id), v.state)
+      end
+    end
+  end
   acting(function(k)
-    workspaces.close(row.path, fid, confirm, k)
+    workspaces.close(row.path, fid, confirm, k, app_busy)
   end, function(out)
     if out.result == 'ok' then
       local text = out.worktree and not out.main_only

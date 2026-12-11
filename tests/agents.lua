@@ -1011,7 +1011,7 @@ local function fake_core(terms, gets, opts)
   vim.g.specforge = vim.tbl_extend('force', vim.g.specforge or {},
     { hc_cmd = opts.cmd or FAKE_HC, hc_socket = sock })
   dashboard.APP_POLL_MS = 200
-  local core = { dir = dir }
+  local core = { dir = dir, sock = sock }
   function core.calls()
     return vim.fn.readfile(dir .. '/calls.log')
   end
@@ -1084,6 +1084,10 @@ htest('H1: Herdr-app agents sit under their features with their state, marked ap
   for _, c in ipairs(core.calls()) do
     check(c == 'ls --json' or c:match('^get t[124] %-%-json$'), 'only ls and get: ' .. c)
   end
+  -- Review 1 L1: every hc call is given the socket the probe checked.
+  for _, l in ipairs(vim.fn.readfile(core.dir .. '/socket.log')) do
+    eq(l, core.sock, 'hc gets the probed socket')
+  end
 end)
 
 htest('H2: with no core listening, or no hc, nothing runs and the dashboard is as today', function()
@@ -1113,7 +1117,10 @@ end)
 htest('H3: app agents never enter the inbox; f refuses before any request; TUI actions name the Herdr TUI', function()
   local P = make_checkout('h3')
   register(P)
-  F = fake_herdr({ snapshot = snapshot({}) })
+  -- The main checkout's workspace carries 004-b, so X reaches its checks.
+  local main_ws = { workspace_id = 'w77', label = 'h3', tokens = { specforge_feature = '004-b' },
+    worktree = { checkout_path = P, repo_root = P, is_linked_worktree = false, repo_key = P, repo_name = 'h3' } }
+  F = fake_herdr({ snapshot = snapshot({}, { main_ws }) })
   F.start()
   fake_core({ app_term('t1', P, 'blocked') }, { t1 = app_get({ specforge_feature = '004-b' }) })
   open_dashboard()
@@ -1127,10 +1134,24 @@ htest('H3: app agents never enter the inbox; f refuses before any request; TUI a
   local n = #F.requests
   goto_row('g:app:t1')
   press('f')
-  check(has('This agent runs in the Herdr app; focusing it needs the Herdr TUI'), 'refusal\n' .. text())
+  check(has('Herdr-app agent: focus needs the Herdr TUI'), 'refusal\n' .. text())
   vim.wait(200)
   eq(F.count('pane.focus'), 0, 'no pane.focus')
   eq(#F.requests - F.count('session.snapshot'), n - F.count('session.snapshot'), 'nothing sent but re-reads')
+  -- Review 1 S4: with the TUI live, the blocked app agent is named as one
+  -- SpecForge cannot answer.
+  check(has('1 Herdr-app agent blocked: answer in the Herdr app; SpecForge cannot answer it yet'), text())
+  -- Review 1 S2: X refuses while the app agent is busy under the feature.
+  goto_row('f:' .. P .. SEP .. '004-b')
+  local closed
+  dashboard.close_workspace(function()
+    closed = true
+  end)
+  wait_until(function()
+    return closed
+  end, 3000, 'X finished')
+  check(has('agent claude-code (pane app:t1) is blocked in the Herdr app'), 'X refused\n' .. text())
+  eq(F.count('workspace.report_metadata') + F.count('worktree.remove') + F.count('workspace.close'), 0, 'nothing changed')
   -- The TUI goes away; the app agent stays, and X names the TUI.
   dashboard.close()
   F.stop()

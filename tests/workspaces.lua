@@ -1118,9 +1118,15 @@ test('P6: the cursor starts on the checkout of the working folder; an unregister
     eq(n, 1, 'one notice line\n' .. text())
     local inside = open_from(R)
     check(not has(NOTICE), 'no notice inside a registered project\n' .. text())
-    eq(vim.tbl_filter(function(l)
+    -- Observation times may tick over between the two opens.
+    local function untimed(ls)
+      return vim.tbl_map(function(l)
+        return (l:gsub('%d%d:%d%d:%d%d', 'T'))
+      end, ls)
+    end
+    eq(untimed(vim.tbl_filter(function(l)
       return l ~= NOTICE
-    end, outside), inside, 'apart from the notice, the same lines')
+    end, outside)), untimed(inside), 'apart from the notice, the same lines')
     eq(cursor_row().id, 'p:' .. R, 'the cursor on the main checkout')
     -- Inside a linked worktree (below its root): the cursor on its row,
     -- shown inside its expanded project.

@@ -36,7 +36,7 @@ async function toggle() {
     return;
   }
 
-  if (!(await runs("nvim", ["--version"]))) return warn("Neovim 0.10 or newer is needed");
+  if (!(await runs("nvim", ["--version"]))) return warn("Neovim was not found; SpecForge needs 0.10 or newer");
   if (!seen.specforge) {
     if (!(await runs("nvim", SPECFORGE_CHECK))) return warn("SpecForge is not installed in Neovim; see RECIPE.md");
     seen.specforge = true;

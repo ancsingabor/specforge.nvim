@@ -26,7 +26,7 @@
 | --- | --- |
 | `herdr-app/` has `mods/specforge/` and `keys.json` | **Pass**: `mods/specforge/{mod.json, main.js}` and `keys.json` (`{ "global": { "cmd-shift-s": "mod.open:specforge" } }`). `herdr-app check` writes `gpui-kit.d.ts` and `jsconfig.json` into the mod folder; `.gitignore` keeps them out. |
 | `RECIPE.md` has the guide's sections in order | **Pass**: name, paragraph, `![SpecForge](preview.png)`, then Adding it (with Upgrade and Remove), What you see, How it behaves, Built from, Watch out, Done when. |
-| `preview.png` is present | **Pending**: taken with `herdr-app shot` during the maintainer's dogfooding (T019, T022). |
+| `preview.png` is present | **Pass**: taken with `herdr-app shot` in an isolated demo app (T019; see T022 dogfooding). |
 | `herdr-app check` passes | **Pass** (`check passed: herdr-app/mods/specforge`, 2026-12-11). |
 | Publication step recorded | **Merge follow-up**: `docs/releasing.md` is not on this branch (it is 011's). When 011 and 012 meet, add to it: "add the GitHub topic `herdr-mod`, then check herdr.dev/mods within the hour". |
 
@@ -68,3 +68,69 @@
 | Recipe re-run with the stop-first fix and a taken key (SC-001, SC-003) | **Pass.** Isolated app home with `cmd-shift-s` bound to `layout.toggle`. The agent read the recipe and the mod, sent the notice as a message of its own and waited; it named the taken key and offered replace or keep. On "keep": the mod copied, `keys.json` unchanged, `herdr-app check` passes, and the palette entry "SpecForge" opens the pane. (`cmd-shift-p` did nothing in that window only because the test home's hand-written `keys.json` lacked the app's defaults; not a mod issue.) The agent also opened the mod three times in the running window on its own; harmless, noted. |
 | Preview image (T019) | `herdr-app/preview.png` taken in an isolated demo app on a throwaway project under `/private/tmp/specforge-demo`: a fake agent working on `002-export-csv`, and SpecForge showing it `working · app` under the feature. No personal paths or projects. |
 | Ten opens with the cursor on SpecForge (SC-001 of US1) | Kept open: the maintainer uses `cmd-shift-s` in daily work after the merge and reports any open that lands elsewhere. |
+
+## Independent Review 1
+
+**Reviewer:** an independent agent with no part in writing the slice, judging only against the 012 documents, the constitution and the code. It ran headless with HOME and every XDG folder pointed at scratch folders, HERDR_* and HC_* unset, and no network. It did not run `herdr`, `herdr-app`, `hc` or `tests/herdr_live.sh`, did not open the app, connected to no Herdr or herdr-core socket, and left the repository unchanged. Q-live-012 and the mod's live behaviour were judged from the code and the T001, T021 and T022 records. One scratch probe (P-A) ran `tests/reader.lua` with an inherited `HC_SOCKET` pointing at a scratch listener and a logging fake `hc` first on PATH. `herdr-app/preview.png` shows no personal paths or projects.
+
+**State reviewed:** `df9b0d0`, clean tree. `tests/offline.sh` exited 0 with the deny profile active: observer 29, reader 54, agents 26, workspaces 20, inbox 11, waiting 13; 153 of 153 passed.
+
+**Requirements:**
+- FR-001, FR-002, FR-004, FR-005, FR-007 to FR-009, FR-013, FR-014, FR-016 met. FR-002: see L5 for what the notice leaves out.
+- FR-003 met, with a caveat: the upgrade was never run; removal was not re-run after `data/specforge/` was added; parked launchers survive removal (S3).
+- FR-006 met in the recipe; at run time the mod checks only that `nvim` runs, not its version (L3).
+- FR-010 met for the mod itself (no `fetch`, no file access, only `nvim` and `hc run`); see N2 on the user's Neovim config.
+- FR-011 met; the `herdr-mod` topic is a merge follow-up; the T020 table is out of date (N1).
+- FR-012 met, with the recorded T021 deviation; offline suites are isolated only while the caller's environment is clean (S1).
+- FR-015 met as written: SpecForge runs only `hc ls`/`hc get`; inbox and judge skip app views; `f` refuses; `n`, `w`, `A`, `X` use the TUI wording when only the app is present. The 005 close check does not see app agents (S2).
+- US3 scenario 3 partly met (S4).
+- SC-001, SC-004, SC-005 met; SC-002 partly met (the "10 of 10" check is left to daily use); SC-003 met by hand (T021) with the S3 caveat; SC-006 pending the maintainer's acceptance.
+
+**Checked and holding:**
+- The probe never starts a core: `executable`, then `fs_stat` plus a `uv` pipe connect with a 500 ms timer; timer and pipe closed exactly once; a stale socket file gives ECONNREFUSED and no `hc` runs.
+- The socket path rule matches the contract and R5, in order.
+- Parsing: `ls` must decode to a table with `terminals`; only terminals with a status are kept; `error` becomes `unknown`; labels string→string and sanitized; a failed `hc get` means no labels; `pane_id` always starts with `app:`.
+- Address validation keeps option-like addresses off the command line; argv only, 5 s timeout, no stdin.
+- Polling: timer stopped and closed on BufWipeout and `_reset`; the `app_reading` guard; a session check drops late results; two failures drop app agents; rebuild only on change.
+- Merging into a shallow copy; Herdr's snapshot is never changed; `S.stale` cleared only by a live TUI base.
+- Headers: the TUI line stays and the "Herdr app · N agents (read-only)" line is added; "uncertain" while the TUI is uncertain.
+- main.js: checks in the contract's order; `checking()` returns first; every path ends in `closeOverlay`, including thrown errors; `hc run` labels are argv.
+- Offline tests cannot reach a real core through the default socket path (S1 is the exception); Q-live-012 refuses unless the socket is under `LIVE_TMP`.
+
+**Blockers:** none.
+
+**Should-fix:**
+- **S1 — test isolation depends on the caller's environment.** `tests/reader.lua` opens the dashboard (reader.lua:343), which starts app polling, but does not load `tests/support.lua` or clear `HC_SOCKET`, `HC_SESSION`, `XDG_RUNTIME_DIR`; `offline.sh` does not clear them either. With `HC_SOCKET` (or `HC_SESSION` + `XDG_RUNTIME_DIR`) pointing at a live core, the reader suite probes it and runs the real `hc ls`/`hc get`. Probe P-A: 54 of 54 passed with 8 `hc ls --json` calls. Read-only, but it breaks "tests never reach a real herdr-core" (constitution V, FR-012). Fix: unset `HC_*` and `XDG_RUNTIME_DIR` in `offline.sh` and `reader.lua` (or pin `vim.g.specforge.hc_socket`). Test: a guard that fails on any `hc` call when no fake is configured, or P-A as a check.
+- **S2 — `X` ignores app agents in the worktree it removes.** `workspaces.lua:1419` (`blocker`) checks only TUI panes. With the TUI live and a "working · app" agent shown under the feature, `X` plus the typed name removes the worktree under it, and the confirmation does not mention it. Fix: in `M.close_workspace`, refuse when the feature holds an app view that is working or blocked ("agent <name> (pane app:tN) is working in the Herdr app"). Test: H3b — `X` refuses, sends no `workspace.close`, leaves the worktree.
+- **S3 — removal leaves parked launchers unreachable.** RECIPE.md:32. A hidden (parked) `nvim -c SpecForge` keeps running with no pane and no key to show it, and keeps polling every 3 s. Fix: in Remove, list terminals labelled `specforge.launcher`, tell the person, and with consent show each (`terminal.keep`) to quit, or end it. Test: the removal walk-through with one launcher parked; afterwards no `specforge.launcher` terminal.
+- **S4 — US3 scenario 3 holds only while the TUI is offline.** dashboard.lua:665, inbox.lua:1565. With the TUI live and an app agent blocked, the row and roll-ups show "blocked", the inbox is empty, and nothing says answering app agents isn't supported. Fix: when any app view is blocked, one dim line: "N Herdr-app agent(s) blocked: answer them in the Herdr app; SpecForge cannot answer them yet." Test: extend H3 (TUI live).
+
+**Notes / low:**
+- **L1:** the probe honours `vim.g.specforge.hc_socket` but `hc` runs with the unchanged environment (hcore.lua:35, 134–150); if they differ, `hc ls` can start a default core. Fix: pass `HC_SOCKET=<probed path>` to every call; document the setting. Test: H2b.
+- **L2:** `stop_app_poll` resets `app_reading` and a stale callback clears it again (dashboard.lua:1120, 1154); a close-and-reopen during a slow read can overlap two reads. Harmless today. Fix: a per-session token.
+- **L3:** main.js:39 does not check the Neovim version, though the warning names 0.10. Parse `NVIM vX.Y` or reword.
+- **L4:** main.js:34 — if the launcher is shown in another tab of the space, the first press parks it there and seems to do nothing.
+- **L5:** the recipe notice (RECIPE.md:11) does not say SpecForge in the pane reads herdr-core's agent list every 3 s and the registered repositories.
+- **N1:** verification.md's T020 table still says preview.png is Pending.
+- **N2:** the mod's checks and the pane run the user's full Neovim config; a plugin manager may use the network or exceed the 15 s timeout, which then reads "SpecForge is not installed". Worth a Watch out line.
+- **N3:** a hidden SpecForge keeps polling (one probe plus 1+N `hc` every 3 s). Fine at current scale.
+- **N4:** a quick double or triple press might start two launchers in a space while the first open's checks run. Not reproduced.
+- **N5:** Q-live-012 does not check "focus or close refuses"; covered offline by H3.
+- **N6:** `:SpecForge` from any unregistered folder now shows the notice line, also outside the app. Intended (T008).
+
+**Verdict:** no blockers. Accept for Review 2, preferably after S1–S4 are fixed with their tests.
+
+**Fixes after Review 1** (2026-12-11, at the maintainer's go-ahead: S1–S4, L1, L3, L5, N1 and N2 fixed, plus the dogfooding note on the `f` wording; L2 fixed too, because it showed up in the tests; L4, N3–N6 accepted as recorded, L4 and N3 also named in the recipe's Watch out):
+- **S1:** `tests/offline.sh` unsets every `HC_*` and `XDG_RUNTIME_DIR`, and puts a tripwire `hc` first on PATH that logs and exits 97; the run fails if it was called. `tests/reader.lua` clears `HC_SOCKET`, `HC_SESSION` and `XDG_RUNTIME_DIR` itself, as support.lua and observer.lua do.
+- **S2:** `workspaces.close` takes an optional `other_busy()`, checked with the other blockers before and after the prompt. The dashboard passes one that names a working or blocked app agent placed under the feature: "agent <name> (pane app:tN) is <state> in the Herdr app". H3 (TUI live, the main checkout's workspace tagged 004-b, a blocked app agent under it) asserts the refusal and that no `workspace.report_metadata`, `worktree.remove` or `workspace.close` is sent.
+- **S3:** RECIPE.md's Remove first lists terminals labelled `specforge.launcher` and, with the person's go-ahead, shows (`terminal.keep`) or ends (`hc kill`) each; Done when names it; the contract says the same. Not run live (no app in the review loop); the next removal walk-through checks it.
+- **S4:** while any app agent is blocked, the dashboard header says "N Herdr-app agent(s) blocked: answer in the Herdr app; SpecForge cannot answer it/them yet", with the TUI live or not. H3 asserts it with the TUI live.
+- **L1:** every `hc` call gets `HC_SOCKET=<probed path>`; the fake `hc` logs it and H1 asserts it equals the probed socket. Contract app-agents.md updated.
+- **L3:** the warning now reads "Neovim was not found; SpecForge needs 0.10 or newer" (main.js, RECIPE.md, contract).
+- **L5:** the recipe's notice adds that SpecForge in the pane reads the registered repositories and, every 3 s, the app's agent list, and that the checks run the person's own Neovim configuration.
+- **N1:** the T020 row above marks `preview.png` as passed.
+- **N2:** RECIPE.md Watch out names the plugin-manager network and the 15 s check timeout.
+- **L2:** each app read carries its own token; stopping the poll drops it, and `hcore.read` takes an `alive()` check before each further `hc` call, so a read in flight from a closed dashboard runs no more `hc` and its result is ignored. Found while fixing: a late `hc get` from H1 landed in H2's fake core log (H2 failed once).
+- **P6:** the comparison ignores observation times, which could tick over between the two opens (failed once).
+- **`f` wording:** "Herdr-app agent: focus needs the Herdr TUI" (short enough for a narrow pane); H3 updated.
+- Runs: `tests/offline.sh` twice, deny profile and the new `hc` tripwire active: observer 29, reader 54, agents 26, workspaces 20, inbox 11, waiting 13 passed both times. `herdr-app check herdr-app/mods/specforge` passes (isolated app home).
