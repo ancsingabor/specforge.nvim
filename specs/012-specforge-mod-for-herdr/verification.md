@@ -134,3 +134,17 @@
 - **P6:** the comparison ignores observation times, which could tick over between the two opens (failed once).
 - **`f` wording:** "Herdr-app agent: focus needs the Herdr TUI" (short enough for a narrow pane); H3 updated.
 - Runs: `tests/offline.sh` twice, deny profile and the new `hc` tripwire active: observer 29, reader 54, agents 26, workspaces 20, inbox 11, waiting 13 passed both times. `herdr-app check herdr-app/mods/specforge` passes (isolated app home).
+
+## Independent Review 2
+
+Confirmation review of `df9b0d0..a9bfe3b` by an independent agent (2026-12-12), the second and last review for this slice (Constitution VI). No edits by the reviewer; working tree left clean.
+
+- **Review 1 items:** S1, S2, S4, L1, L2, L3, L5, N1, N2, P6 and the `f` wording are fixed and none regressed. S3 is fixed in the docs and is still to be checked live on the next removal. L4 and N3–N6 are accepted and recorded.
+- **New findings (low, docs only):**
+  - **N-1:** `contracts/app-agents.md` still had the old refusal text.
+  - **N-2:** the contract said both "`HC_SOCKET` given" and "environment unchanged".
+  - **N-3:** the contract did not describe the S2 close refusal or the S4 header line.
+
+  All three are fixed in the contract. research.md and tasks.md keep the old wording as history.
+- **Runs:** `tests/offline.sh` under `env -i`: observer 29, reader 54, agents 26, workspaces 20, inbox 11, waiting 13 (153/153), exit 0. The tripwire did not fire. `node --check main.js` exits 0. No live checks.
+- **Verdict:** ready to merge with notes. Next: maintainer acceptance, then merge to main.
