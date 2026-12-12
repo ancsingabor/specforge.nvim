@@ -148,3 +148,11 @@ Confirmation review of `df9b0d0..a9bfe3b` by an independent agent (2026-12-12), 
   All three are fixed in the contract. research.md and tasks.md keep the old wording as history.
 - **Runs:** `tests/offline.sh` under `env -i`: observer 29, reader 54, agents 26, workspaces 20, inbox 11, waiting 13 (153/153), exit 0. The tripwire did not fire. `node --check main.js` exits 0. No live checks.
 - **Verdict:** ready to merge with notes. Next: maintainer acceptance, then merge to main.
+
+## Maintainer acceptance
+
+Accepted by the maintainer on 2026-12-12, after Review 1 (`a9bfe3b` fixes) and Review 2 (`c7f8678`, ready to merge with notes). Still to be checked in daily use:
+- the "Remove" steps (S3), on the next uninstall;
+- ten opens with the key landing on SpecForge.
+
+Next: merge to main. The `herdr-mod` topic is added at publication.
