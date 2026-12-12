@@ -16,6 +16,8 @@ TMP = uv.fs_realpath(TMP)
 -- every pane. The socket path below does not exist.
 vim.env.HERDR_SOCKET_PATH = TMP .. '/no-herdr.sock'
 vim.env.HERDR_PANE_ID = nil
+-- Feature 012 Review 1 S1: nor a real herdr-core (the dashboard polls it).
+vim.env.HC_SOCKET, vim.env.HC_SESSION, vim.env.XDG_RUNTIME_DIR = nil, nil, nil
 local STATE = TMP .. '/state'
 local LOG = TMP .. '/fake.log'
 local FAKE = ROOT .. '/tests/fixtures/fake_provider.sh'

@@ -17,6 +17,8 @@ vim.env.HERDR_SOCKET_PATH = TMP .. '/no-herdr.sock'
 vim.env.HERDR_PANE_ID = nil
 local STATE = TMP .. '/state'
 vim.env.XDG_STATE_HOME = STATE
+-- Feature 012: never reach a real herdr-core (its socket comes from these).
+vim.env.HC_SOCKET, vim.env.HC_SESSION, vim.env.XDG_RUNTIME_DIR = nil, nil, nil
 vim.opt.runtimepath:prepend(ROOT)
 vim.cmd('runtime plugin/specforge.lua')
 vim.o.swapfile = false
@@ -954,16 +956,23 @@ for _, g in ipairs({
     -- Feature 010 (R1): read-only git run by specforge.workspaces is exempt,
     -- with the pipes and spawn vim.system makes for it.
     local a1 = ...
-    if g[1] == vim and g[2] == 'system' and type(a1) == 'table' and a1[1] == 'git'
-      and debug.traceback():find('/lua/specforge/workspaces.lua', 1, true) then
+    -- Feature 012 (R5): read-only hc (ls, get) run by specforge.hcore is
+    -- exempt the same way; any other hc subcommand is still caught.
+    local hc_read = g[1] == vim and g[2] == 'system' and type(a1) == 'table'
+      and a1[1] == require('specforge.hcore').cmd() and (a1[2] == 'ls' or a1[2] == 'get')
+      and debug.traceback():find('/lua/specforge/hcore.lua', 1, true)
+    if hc_read or (g[1] == vim and g[2] == 'system' and type(a1) == 'table' and a1[1] == 'git'
+      and debug.traceback():find('/lua/specforge/workspaces.lua', 1, true)) then
       __git = __git + 1
       local r = { pcall(orig, ...) }
       __git = __git - 1
       if not r[1] then error(r[2], 0) end
       return unpack(r, 2)
     end
-    -- Feature 004: the Herdr boundary's local Unix socket is exempt.
-    if __git == 0 and not (g[2] == 'new_pipe' and debug.getinfo(2, 'S').source:find('/lua/specforge/herdr.lua', 1, true)) then
+    -- Feature 004: the Herdr boundary's local Unix socket is exempt; so is
+    -- Feature 012's probe of herdr-core's socket (connect, then close).
+    local src = g[2] == 'new_pipe' and debug.getinfo(2, 'S').source or ''
+    if __git == 0 and not (src:find('/lua/specforge/herdr.lua', 1, true) or src:find('/lua/specforge/hcore.lua', 1, true)) then
       __calls[#__calls + 1] = g[2]
     end
     return orig(...)

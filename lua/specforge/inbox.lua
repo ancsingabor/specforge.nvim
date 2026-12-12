@@ -1406,10 +1406,21 @@ end
 local V = { buf = nil, sel = nil, context = nil, anchor = nil }
 M._view = V
 
---- Set by the dashboard: returns live (boolean) and Herdr's status line.
+--- Set by the dashboard: returns live (boolean), Herdr's status line and
+--- whether Herdr-app agents are shown (Feature 012).
 M.herdr_state = function()
   local st = herdr.status()
-  return st == 'live', 'Herdr: ' .. (st or 'not observed')
+  return st == 'live', 'Herdr: ' .. (st or 'not observed'), false
+end
+
+--- Why answering is off while the TUI is not live (Feature 012, US3
+--- scenario 4): the app's agents are shown read-only.
+local function offline_reason()
+  local _, _, app = M.herdr_state()
+  if app then
+    return 'answering needs the Herdr TUI; agents in the Herdr app are shown read-only'
+  end
+  return 'Herdr is not available'
 end
 
 local function view_open()
@@ -1550,7 +1561,9 @@ function M._render_view()
   if not live then
     add(status)
     add('')
-    add('Answering needs Herdr. The audit trail (L) stays available.')
+    local _, _, app = M.herdr_state()
+    add(app and 'Answering needs the Herdr TUI; agents in the Herdr app are shown read-only. The audit trail (L) stays available.'
+      or 'Answering needs Herdr. The audit trail (L) stays available.')
   elseif #list == 0 then
     add('')
     add('No agent is waiting.')
@@ -1706,7 +1719,7 @@ function M.answer_choice(n, on_done)
   end
   -- The view hides the items while Herdr is not live (Review 1 N3).
   if not M.herdr_state() then
-    notice(it, 'Not sent: Herdr is not available.')
+    notice(it, 'Not sent: ' .. offline_reason() .. '.')
     return on_done and on_done('herdr_unavailable')
   end
   if it.type == 'waiting' then
@@ -1733,7 +1746,7 @@ function M.answer_text(on_done)
   end
   -- The view hides the items while Herdr is not live (Review 1 N3).
   if not M.herdr_state() then
-    notice(it, 'Not sent: Herdr is not available.')
+    notice(it, 'Not sent: ' .. offline_reason() .. '.')
     return on_done and on_done('herdr_unavailable')
   end
   if it.type == 'waiting' then
@@ -1770,7 +1783,7 @@ function M.accept_selected(on_done)
     return on_done and on_done('none')
   end
   if not M.herdr_state() then
-    notice(it, 'Not sent: Herdr is not available.')
+    notice(it, 'Not sent: ' .. offline_reason() .. '.')
     return on_done and on_done('herdr_unavailable')
   end
   local d = it.type == 'waiting' and require('specforge.policy').proposal(it) or nil

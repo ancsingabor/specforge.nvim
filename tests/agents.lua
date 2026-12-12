@@ -977,4 +977,221 @@ end)
 -- Report
 ---------------------------------------------------------------------------
 
+---------------------------------------------------------------------------
+-- Feature 012: Herdr-app agents from herdr-core, read-only (H1–H4)
+---------------------------------------------------------------------------
+
+local inbox = require('specforge.inbox')
+local FAKE_HC = ROOT .. '/tests/fixtures/fake_hc.sh'
+local CORES = {}
+
+--- A fake herdr-core: fixture JSON for tests/fixtures/fake_hc.sh and, unless
+--- opts.no_socket, a listening Unix socket for the probe.
+local function fake_core(terms, gets, opts)
+  opts = opts or {}
+  local dir = TMP .. '/hc' .. #CORES
+  vim.fn.mkdir(dir, 'p')
+  write(dir .. '/ls.json', vim.json.encode({ hidden_finished = 0, terminals = terms }))
+  for address, g in pairs(gets or {}) do
+    write(dir .. '/get-' .. address .. '.json', vim.json.encode(g))
+  end
+  write(dir .. '/calls.log', '')
+  vim.env.FAKE_HC_DIR = dir
+  local sock = dir .. '/c.sock'
+  local server
+  if not opts.no_socket then
+    server = uv.new_pipe(false)
+    assert(server:bind(sock))
+    server:listen(8, function()
+      local c = uv.new_pipe(false)
+      server:accept(c)
+      c:close()
+    end)
+  end
+  vim.g.specforge = vim.tbl_extend('force', vim.g.specforge or {},
+    { hc_cmd = opts.cmd or FAKE_HC, hc_socket = sock })
+  dashboard.APP_POLL_MS = 200
+  local core = { dir = dir, sock = sock }
+  function core.calls()
+    return vim.fn.readfile(dir .. '/calls.log')
+  end
+  function core.stop()
+    if server and not server:is_closing() then
+      server:close()
+    end
+  end
+  CORES[#CORES + 1] = core
+  return core
+end
+
+--- A test case with a fake core, cleaned up afterwards.
+local function htest(name, fn)
+  test(name, function()
+    local ok, err = pcall(fn)
+    dashboard._reset()
+    for _, c in ipairs(CORES) do
+      c.stop()
+    end
+    CORES = {}
+    local g = vim.g.specforge or {}
+    g.hc_cmd, g.hc_socket = nil, nil
+    vim.g.specforge = g
+    vim.env.FAKE_HC_DIR = nil
+    dashboard.APP_POLL_MS = 3000
+    if not ok then
+      error(err, 0)
+    end
+  end)
+end
+
+local function app_term(address, cwd, status, agent)
+  return { address = address, agent = agent or 'claude-code', cwd = cwd, name = vim.NIL, state = 'live',
+    status = status or vim.NIL, turn = 1 }
+end
+
+local function app_get(labels)
+  return { labels = labels, status = { app = 'claude-code', state = 'working' } }
+end
+
+htest('H1: Herdr-app agents sit under their features with their state, marked app, and count in the roll-ups', function()
+  local P = make_checkout('h1')
+  local Q = make_checkout('h1q', { branch = '005-x' })
+  register(P)
+  register(Q)
+  local core = fake_core({
+    app_term('t1', P, 'working'),
+    app_term('t2', Q .. '/src', 'error', 'codex'),
+    app_term('t3', P), -- a plain program: no status, not an agent
+    app_term('t4', TMP, 'idle'), -- its shell started outside; the agent runs in P
+  }, { t1 = app_get({ specforge_feature = '004-b', ['herdr.space'] = 'sp1' }), t2 = app_get({}),
+    t4 = vim.tbl_extend('force', app_get({ specforge_feature = '003-a' }), { foreground = { cwd = P .. '/src' } }) })
+  open_dashboard()
+  expand_all()
+  wait_until(function()
+    return has('(pane app:t2)') and not has('not yet observed')
+  end, 5000, 'app agents\n' .. text())
+  local t = text()
+  check(feature_text(P, '004-b'):find('Agent claude-code (pane app:t1)  working · app  [by tag]', 1, true), t)
+  check(feature_text(Q, '005-c'):find('Agent codex (pane app:t2)  unknown · app  [by branch]', 1, true),
+    'error shows as unknown\n' .. t)
+  check(not t:find('app:t3', 1, true), 'no status: not listed')
+  check(t:find('004%-b  .- · agents: 1 working'), 'feature summary\n' .. t)
+  check(feature_text(P, '003-a'):find('Agent claude-code (pane app:t4)  idle · app  [by tag]', 1, true),
+    'placed by the foreground program\'s folder, not the shell\'s\n' .. t)
+  check(has('Herdr app · 3 agents (read-only): 1 working, 1 idle, 1 unknown'), 'header line\n' .. t)
+  check(lines()[4]:find('Herdr: ', 1, true) == 1, 'the TUI line is today\'s\n' .. t)
+  check(project_text(P):find('agents: 1 working', 1, true), 'project roll-up\n' .. project_text(P))
+  for _, c in ipairs(core.calls()) do
+    check(c == 'ls --json' or c:match('^get t[124] %-%-json$'), 'only ls and get: ' .. c)
+  end
+  -- Review 1 L1: every hc call is given the socket the probe checked.
+  for _, l in ipairs(vim.fn.readfile(core.dir .. '/socket.log')) do
+    eq(l, core.sock, 'hc gets the probed socket')
+  end
+end)
+
+htest('H2: with no core listening, or no hc, nothing runs and the dashboard is as today', function()
+  local P = make_checkout('h2')
+  register(P)
+  local function plain()
+    return (text():gsub('%d%d:%d%d:%d%d', 'T'))
+  end
+  local core = fake_core({ app_term('t1', P, 'working') }, { t1 = app_get({}) }, { no_socket = true })
+  open_dashboard()
+  expand_all()
+  vim.wait(700) -- three poll periods
+  eq(core.calls(), {}, 'no hc call without a core')
+  local without = plain()
+  check(not without:find('(pane app:', 1, true) and not without:find('Herdr app', 1, true), 'no app agent\n' .. without)
+  dashboard.close()
+  -- A core listens, but hc is not installed.
+  core = fake_core({ app_term('t1', P, 'working') }, { t1 = app_get({}) }, { cmd = TMP .. '/no-such-hc' })
+  open_dashboard()
+  expand_all()
+  vim.wait(700)
+  eq(core.calls(), {}, 'nothing runs without hc')
+  eq(plain(), without, 'same dashboard')
+  check(not has('Herdr app'), 'no app line')
+end)
+
+htest('H3: app agents never enter the inbox; f refuses before any request; TUI actions name the Herdr TUI', function()
+  local P = make_checkout('h3')
+  register(P)
+  -- The main checkout's workspace carries 004-b, so X reaches its checks.
+  local main_ws = { workspace_id = 'w77', label = 'h3', tokens = { specforge_feature = '004-b' },
+    worktree = { checkout_path = P, repo_root = P, is_linked_worktree = false, repo_key = P, repo_name = 'h3' } }
+  F = fake_herdr({ snapshot = snapshot({}, { main_ws }) })
+  F.start()
+  fake_core({ app_term('t1', P, 'blocked') }, { t1 = app_get({ specforge_feature = '004-b' }) })
+  open_dashboard()
+  expand_all()
+  wait_until(function()
+    return has('(pane app:t1)') and has('live') and not has('not yet observed')
+  end, 5000, 'app agent\n' .. text())
+  for _, it in ipairs(inbox.items()) do
+    check(it.pane_id ~= 'app:t1', 'app agent in the inbox')
+  end
+  local n = #F.requests
+  goto_row('g:app:t1')
+  press('f')
+  check(has('Herdr-app agent: focus needs the Herdr TUI'), 'refusal\n' .. text())
+  vim.wait(200)
+  eq(F.count('pane.focus'), 0, 'no pane.focus')
+  eq(#F.requests - F.count('session.snapshot'), n - F.count('session.snapshot'), 'nothing sent but re-reads')
+  -- Review 1 S4: with the TUI live, the blocked app agent is named as one
+  -- SpecForge cannot answer.
+  check(has('1 Herdr-app agent blocked: answer in the Herdr app; SpecForge cannot answer it yet'), text())
+  -- Review 1 S2: X refuses while the app agent is busy under the feature.
+  goto_row('f:' .. P .. SEP .. '004-b')
+  local closed
+  dashboard.close_workspace(function()
+    closed = true
+  end)
+  wait_until(function()
+    return closed
+  end, 3000, 'X finished')
+  check(has('agent claude-code (pane app:t1) is blocked in the Herdr app'), 'X refused\n' .. text())
+  eq(F.count('workspace.report_metadata') + F.count('worktree.remove') + F.count('workspace.close'), 0, 'nothing changed')
+  -- The TUI goes away; the app agent stays, and X names the TUI.
+  dashboard.close()
+  F.stop()
+  open_dashboard()
+  expand_all()
+  wait_until(function()
+    return has('(pane app:t1)')
+  end, 5000, 'app agent without the TUI\n' .. text())
+  local before = #ALL_REQUESTS
+  goto_row('f:' .. P .. SEP .. '004-b')
+  local done
+  dashboard.close_workspace(function()
+    done = true
+  end)
+  wait_until(function()
+    return done or has('needs the Herdr TUI')
+  end, 2000, 'X refused')
+  check(has('Closing a workspace (X) needs the Herdr TUI; agents in the Herdr app are shown read-only'), text())
+  eq(#ALL_REQUESTS, before, 'nothing sent')
+end)
+
+htest('H4: TUI and app agents together, each under its feature; only the app agent is marked app', function()
+  local P = make_checkout('h4')
+  register(P)
+  F = fake_herdr({ snapshot = snapshot({
+    pane('w1:p1', 'w1', { agent = 'claude', status = 'working', cwd = P, token = '004-b' }),
+  }) })
+  F.start()
+  fake_core({ app_term('t1', P, 'idle') }, { t1 = app_get({ specforge_feature = '005-c' }) })
+  open_dashboard()
+  expand_all()
+  wait_until(function()
+    return has('(pane app:t1)') and has('(pane w1:p1)') and not has('not yet observed')
+  end, 5000, 'both agents\n' .. text())
+  local tui, app = feature_text(P, '004-b'), feature_text(P, '005-c')
+  check(tui:find("Agent claude (pane w1:p1)  working  [by tag]", 1, true), text())
+  check(not tui:find('· app', 1, true), 'TUI agent not marked app\n' .. tui)
+  check(app:find('Agent claude-code (pane app:t1)  idle · app  [by tag]', 1, true), app)
+  check(has('Herdr 0.9.5 · live · 2 agents: 1 working, 1 idle'), 'both counted\n' .. text())
+  check(not has('Herdr app ·'), 'no separate app line while the TUI is live')
+end)
+
 T.report()

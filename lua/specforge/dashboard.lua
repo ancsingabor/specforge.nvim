@@ -27,6 +27,7 @@ local reader = require('specforge.reader')
 local herdr = require('specforge.herdr')
 local agents = require('specforge.agents')
 local workspaces = require('specforge.workspaces')
+local hcore = require('specforge.hcore')
 local inbox = require('specforge.inbox')
 local audit = require('specforge.audit')
 local ui = require('specforge.ui')
@@ -134,6 +135,23 @@ local function drop_member(path)
       S.expanded[id] = nil
     end
   end
+end
+
+--- Feature 012 (research R4): the registered checkout that contains the
+--- folder the dashboard was opened from, or nil. The deepest match wins, so
+--- a worktree nested in its main checkout is preferred.
+local function cwd_checkout()
+  local cwd = S.open_cwd
+  if not cwd then
+    return nil
+  end
+  local best
+  for _, path in ipairs(S.order) do
+    if (cwd == path or cwd:sub(1, #path + 1) == path .. '/') and (not best or #path > #best) then
+      best = path
+    end
+  end
+  return best
 end
 
 local function is_open()
@@ -267,8 +285,23 @@ local function herdr_word()
   return nil
 end
 
-local function agent_summary(path, fid)
+--- Feature 012: the Herdr app's agents were read and there is at least one.
+local function app_observed()
+  return S.app ~= nil and #S.app.panes > 0
+end
+
+--- herdr_word, except that agents read from the Herdr app are counted
+--- while the TUI is not observed (US3 scenario 4).
+local function counts_word()
   local word = herdr_word()
+  if word and word ~= 'uncertain' and app_observed() then
+    return nil
+  end
+  return word
+end
+
+local function agent_summary(path, fid)
+  local word = counts_word()
   if word then
     return word
   end
@@ -307,6 +340,10 @@ local function agent_text(v, tail)
     marks[#marks + 1] = { #text + 2, #text + #suffix, ui.DIM }
     text = text .. suffix
   end
+  -- Feature 012 (US3 scenario 5): where it runs, when that is the app.
+  if agents.is_app(v) then
+    text = text .. ' · app'
+  end
   return text .. tail, marks
 end
 
@@ -317,6 +354,11 @@ end
 local function herdr_observed()
   local h = S.herdr
   return h and (h.status == 'live' or h.status == 'uncertain')
+end
+
+--- Agent rows are shown: the TUI is observed, or Herdr-app agents were read.
+local function agents_observed()
+  return herdr_observed() or app_observed()
 end
 
 local workspace_text -- forward (defined below, used by build)
@@ -392,7 +434,7 @@ local ROLLUP_ORDER = { 'blocked', 'waiting', 'working', 'idle', 'done', 'startin
 --- "<n> working" are styled (dogfooding 010: needs you now, needs an
 --- answer, busy). Without observed, certain agents: 008's word, no counts.
 rollup = function(paths, extra)
-  local word = herdr_word()
+  local word = counts_word()
   if word then
     return word, {}
   end
@@ -557,7 +599,7 @@ local function worktree_features(path, obs)
   local list, changed_only = {}, {}
   for _, f in ipairs(obs.features) do
     local own = f.reserved or f.id == w.branch or w.current == 'specs/' .. f.id
-    local has_agents = herdr_observed() and #feature_agents(path, f.id) > 0
+    local has_agents = agents_observed() and #feature_agents(path, f.id) > 0
     if own or changed[f.id] or has_agents then
       list[#list + 1] = f
       if not own and not has_agents then
@@ -618,6 +660,30 @@ local function build()
   do
     local hl, hlm = herdr_line_marks()
     add(hl, nil, hlm)
+  end
+  -- Feature 012: with the TUI not live, the app's agents get their own line.
+  if not herdr_live() and app_observed() and S.agents then
+    local n = #S.app.panes
+    local counts, cmarks = rollup(S.order, S.agents.outside_views)
+    local line = string.format('Herdr app · %d agent%s (read-only): ', n, n == 1 and '' or 's')
+    add(line .. counts, nil, vim.tbl_map(function(m)
+      return { m[1] + #line, m[2] + #line, m[3] }
+    end, cmarks))
+  end
+  -- Review 1 S4: a blocked app agent counts as "needs you", but the inbox
+  -- cannot answer it; say so, with the TUI live or not (US3 scenario 3).
+  if app_observed() then
+    local blocked = 0
+    for _, p in ipairs(S.app.panes) do
+      blocked = blocked + (p.agent_status == 'blocked' and 1 or 0)
+    end
+    if blocked > 0 then
+      add(string.format('%d Herdr-app agent%s blocked: answer in the Herdr app; SpecForge cannot answer %s yet', blocked,
+        blocked == 1 and '' or 's', blocked == 1 and 'it' or 'them'))
+    end
+  end
+  if S.open_cwd and not cwd_checkout() then
+    add('This folder is not a registered Spec Kit project: press a to register it')
   end
   add('')
   if S.pending then
@@ -741,7 +807,7 @@ local function build()
           end
           add(ipad .. workspace_text(path, f.id),
             { kind = 'workspace', id = 'w:' .. path .. '\0' .. f.id, path = path, fid = f.id })
-          if not herdr_observed() then
+          if not agents_observed() then
             add(ipad .. 'Agents: not observed (' .. herdr_line() .. ')')
           else
             local list = feature_agents(path, f.id)
@@ -756,7 +822,7 @@ local function build()
         end
       end
     end
-    local unknown = herdr_observed() and S.agents and S.agents.unknown[path]
+    local unknown = agents_observed() and S.agents and S.agents.unknown[path]
     if unknown and #unknown > 0 then
       add(pad .. '    Feature unknown')
       for _, v in ipairs(unknown) do
@@ -775,7 +841,7 @@ local function build()
     -- Herdr may still place an agent whose pane was in the folder (dogfooding
     -- 010): show it here, so the header's total stays traceable.
     local lmarks
-    if not herdr_word() and rollup({ m.path }) ~= 'none' then
+    if not counts_word() and rollup({ m.path }) ~= 'none' then
       text, lmarks = with_rollup(text, { m.path })
     end
     add(text, { kind = 'missing', id = 'm:' .. m.path, path = m.path }, lmarks)
@@ -878,6 +944,21 @@ local function render()
     return
   end
   local keep = current_row()
+  -- Feature 012 (R4): a linked worktree's row shows inside its project, so
+  -- open the project once Git has said where the checkout belongs.
+  if S.cwd_expand then
+    local path = cwd_checkout()
+    if not path then
+      S.cwd_expand = nil
+    elseif S.repos[path] ~= nil then
+      for _, e in ipairs(tree()) do
+        if e.kind == 'repo' and vim.tbl_contains(e.worktrees, path) then
+          S.expanded['p:' .. e.main] = true
+        end
+      end
+      S.cwd_expand = nil
+    end
+  end
   local lines, rows, marks = build()
   vim.bo[S.buf].modifiable = true
   vim.api.nvim_buf_set_lines(S.buf, 0, -1, false, lines)
@@ -940,8 +1021,21 @@ M._render = render
 --- Place the agents of the last confirmed snapshot. No Herdr request.
 local function rebuild_agents()
   local h = S.herdr
-  if not is_open() or not h or not h.snapshot then
+  local base = h and h.snapshot or nil
+  if not is_open() or (not base and not S.app) then
     return
+  end
+  -- Feature 012: the Herdr app's agents join a shallow copy, never Herdr's
+  -- own snapshot (contracts/app-agents.md, Merge).
+  local snap = base or { panes = {}, agents = {}, workspaces = {} }
+  if S.app then
+    local copy = {}
+    for k, v in pairs(snap) do
+      copy[k] = v
+    end
+    copy.panes = vim.list_extend(vim.list_slice(snap.panes or {}), S.app.panes)
+    copy.agents = vim.list_extend(vim.list_slice(snap.agents or {}), S.app.agents)
+    snap = copy
   end
   S.build_token = S.build_token + 1
   local token, session = S.build_token, S.session
@@ -949,12 +1043,12 @@ local function rebuild_agents()
   for _, path in ipairs(S.order) do
     observations[path] = S.projects[path] and S.projects[path].obs or nil
   end
-  agents.build(h.snapshot, vim.list_slice(S.order), observations, vim.env.HERDR_PANE_ID, S.seen, function(result)
+  agents.build(snap, vim.list_slice(S.order), observations, vim.env.HERDR_PANE_ID, S.seen, function(result)
     if S.session ~= session or S.build_token ~= token or not is_open() then
       return
     end
     S.agents, S.seen = result, result.seen
-    if S.herdr and S.herdr.status == 'live' and S.herdr.snapshot == h.snapshot then
+    if base and S.herdr and S.herdr.status == 'live' and S.herdr.snapshot == base then
       S.stale = false
     end
     M._feed_inbox(result)
@@ -973,22 +1067,29 @@ function M._feed_inbox(result)
     local repo = S.repos[path]
     return type(repo) == 'table' and repo.main_checkout or nil
   end
+  -- Feature 012 (FR-015): Herdr-app agents never enter the inbox or the judge.
   for path, t in pairs(result.by_feature) do
     for fid, list in pairs(t) do
       for _, v in ipairs(list) do
-        views[#views + 1] = v
-        placement[v.pane_id] = { project = path, feature = fid, main = main_of(path) }
+        if not agents.is_app(v) then
+          views[#views + 1] = v
+          placement[v.pane_id] = { project = path, feature = fid, main = main_of(path) }
+        end
       end
     end
   end
   for path, list in pairs(result.unknown) do
     for _, v in ipairs(list) do
-      views[#views + 1] = v
-      placement[v.pane_id] = { project = path, main = main_of(path) }
+      if not agents.is_app(v) then
+        views[#views + 1] = v
+        placement[v.pane_id] = { project = path, main = main_of(path) }
+      end
     end
   end
   for _, v in ipairs(result.outside_views or {}) do
-    views[#views + 1] = v
+    if not agents.is_app(v) then
+      views[#views + 1] = v
+    end
   end
   inbox.update(views, placement)
 end
@@ -1005,13 +1106,81 @@ local function on_herdr_change(session)
     elseif not was_live then
       M._read_repos()
     end
-    if state.snapshot then
+    if state.snapshot or S.app then
       rebuild_agents()
     else
       S.agents = nil
     end
     render()
   end
+end
+
+---------------------------------------------------------------------------
+-- Herdr-app agents (Feature 012; contracts/app-agents.md)
+---------------------------------------------------------------------------
+
+M.APP_POLL_MS = 3000
+
+--- One read of herdr-core. Keeps the last good result; after two failed
+--- reads in a row the app's agents are dropped. Rebuilds on a change.
+local function app_poll(session)
+  if S.app_reading or S.session ~= session or not is_open() then
+    return
+  end
+  -- Review 1 L2: each read has its own token; stopping the poll drops it,
+  -- so a read in flight runs no further hc and its result is ignored.
+  local token = {}
+  S.app_reading = token
+  local function current()
+    return S.app_reading == token and S.session == session and is_open()
+  end
+  hcore.read(function(panes, list)
+    if S.app_reading ~= token then
+      return
+    end
+    S.app_reading = nil
+    if S.session ~= session or not is_open() then
+      return
+    end
+    local changed = false
+    if panes then
+      local new = { panes = panes, agents = list }
+      changed = not vim.deep_equal(new, S.app)
+      S.app, S.app_fails = new, 0
+    else
+      S.app_fails = (S.app_fails or 0) + 1
+      if S.app_fails >= 2 and S.app then
+        S.app, changed = nil, true
+      end
+    end
+    if changed then
+      if S.app or (S.herdr and S.herdr.snapshot) then
+        rebuild_agents()
+      else
+        S.agents = nil
+        render()
+      end
+    end
+  end, current)
+end
+
+local function stop_app_poll()
+  if S.app_timer then
+    S.app_timer:stop()
+    if not S.app_timer:is_closing() then
+      S.app_timer:close()
+    end
+    S.app_timer = nil
+  end
+  S.app, S.app_fails, S.app_reading = nil, 0, nil
+end
+
+local function start_app_poll(session)
+  stop_app_poll()
+  S.app_timer = vim.uv.new_timer()
+  S.app_timer:start(0, M.APP_POLL_MS, vim.schedule_wrap(function()
+    app_poll(session)
+  end))
 end
 
 local function stop_herdr()
@@ -1565,8 +1734,22 @@ function M.remove_selected()
   end)
 end
 
+--- Feature 012 (FR-015): refuse, before any request, an action on an agent
+--- that runs in the Herdr app. True when refused.
+local function refuse_app(pane_id, action)
+  if type(pane_id) == 'string' and pane_id:sub(1, 4) == 'app:' then
+    message('Herdr-app agent: ' .. action .. ' needs the Herdr TUI') -- short: narrow panes (dogfooding)
+    render()
+    return true
+  end
+  return false
+end
+
 --- Focus an agent's pane in Herdr (FR-010). Also used by the inbox view's f.
 function M.focus_pane(pane_id, on_done)
+  if refuse_app(pane_id, 'focus') then
+    return on_done and on_done(false)
+  end
   local session = S.session
   herdr.focus(pane_id, function(err, _, kind)
     if S.session ~= session then
@@ -1596,6 +1779,9 @@ function M.focus_selected(on_done)
       on_done(false)
     end
     return
+  end
+  if refuse_app(row.pane_id, 'focus') then
+    return on_done and on_done(false)
   end
   M.focus_pane(row.pane_id, on_done)
 end
@@ -1691,7 +1877,7 @@ local function feature_row()
 end
 
 --- True when the actions may run; otherwise says why (FR-013).
-local function gate(path)
+local function gate(path, action)
   -- An action reports back within its timeouts; one older than two
   -- minutes is taken as lost, so the keys never stay blocked.
   if S.acting and vim.uv.now() - S.acting < 120000 then
@@ -1703,7 +1889,11 @@ local function gate(path)
     return false
   end
   if not herdr_live() then
-    say('Feature workspaces need Herdr: ' .. herdr_line())
+    if app_observed() then
+      say((action or 'This action') .. ' needs the Herdr TUI; agents in the Herdr app are shown read-only')
+    else
+      say('Feature workspaces need Herdr: ' .. herdr_line())
+    end
     return false
   end
   local repo = path and S.repos[path]
@@ -1855,7 +2045,7 @@ function M.new_feature(on_done)
     say('Put the cursor on a project or a feature to start a new feature')
     return done_with(on_done)
   end
-  if not gate(path) then
+  if not gate(path, 'Starting a feature (n)') then
     return done_with(on_done)
   end
   ask_short(function(short, why)
@@ -1934,7 +2124,7 @@ function M.open_workspace(on_done)
     say('Put the cursor on a feature to open it in a workspace')
     return done_with(on_done)
   end
-  if not gate(row.path) then
+  if not gate(row.path, 'Opening a workspace (w)') then
     return done_with(on_done)
   end
   open_feature(row.path, row.fid, on_done)
@@ -1999,7 +2189,7 @@ function M.start_agent(on_done)
     say('Put the cursor on a feature to start an agent')
     return done_with(on_done)
   end
-  if not gate(row.path) then
+  if not gate(row.path, 'Starting an agent (A)') then
     return done_with(on_done)
   end
   local repo = S.repos[row.path]
@@ -2044,7 +2234,7 @@ function M.close_workspace(on_done)
     say('Put the cursor on a feature to close its workspace')
     return done_with(on_done)
   end
-  if not gate(row.path) then
+  if not gate(row.path, 'Closing a workspace (X)') then
     return done_with(on_done)
   end
   local fid = row.fid
@@ -2065,8 +2255,18 @@ function M.close_workspace(on_done)
     -- The name to type is at the end, so a prompt cut from the left keeps it.
     confirm_input(lines, (label_only and 'Remove tag, type: ' or 'Remove worktree, type: ') .. name .. ' ', k)
   end
+  -- Review 1 S2: Herdr's snapshot cannot see an agent in the Herdr app,
+  -- which may be working in this worktree; checked before and after the
+  -- prompt, from the latest app read.
+  local function app_busy()
+    for _, v in ipairs(feature_agents(row.path, fid)) do
+      if agents.is_app(v) and (v.state == 'working' or v.state == 'blocked') then
+        return string.format('agent %s (pane %s) is %s in the Herdr app', v.name, agents.sanitize(v.pane_id), v.state)
+      end
+    end
+  end
   acting(function(k)
-    workspaces.close(row.path, fid, confirm, k)
+    workspaces.close(row.path, fid, confirm, k, app_busy)
   end, function(out)
     if out.result == 'ok' then
       local text = out.worktree and not out.main_only
@@ -2185,6 +2385,7 @@ local function create_buffer()
     once = true,
     callback = function()
       S.session = S.session + 1 -- invalidate in-flight work
+      stop_app_poll()
       -- Feature 007 (R5): the watcher takes over the connection and the
       -- inbox keeps its items; the inbox and audit views close. Without
       -- watching, the inbox stops as in 006. Closing releases the action
@@ -2237,11 +2438,18 @@ function M.open(on_done)
   S.buf = create_buffer()
   show_in_current_window()
   reload_membership()
+  -- Feature 012 (R4): start on the checkout of Neovim's working folder.
+  S.open_cwd = workspaces.canonical(vim.fn.getcwd())
+  local here = cwd_checkout()
+  if here then
+    S.focus_id, S.focus_alt, S.cwd_expand = 'p:' .. here, nil, true
+  end
   S.layout = layout.load()
   S.herdr, S.agents, S.seen, S.stale = nil, nil, {}, true
   -- Feature 007 (R5): one connection at a time.
   require('specforge.watch').stop()
   herdr.start(on_herdr_change(S.session))
+  start_app_poll(S.session)
   M.refresh(function()
     if on_done then
       on_done(true)
@@ -2259,6 +2467,8 @@ function M._reset()
   S.members, S.order, S.registry_errors = {}, {}, {}
   S.projects, S.expanded, S.item_errors, S.messages, S.rows = {}, {}, {}, {}, {}
   S.repos, S.focus_id, S.focus_alt, S.agent_warned = {}, nil, nil, {}
+  S.open_cwd, S.cwd_expand = nil, nil
+  stop_app_poll()
   S.pending, S.acting = nil, false
   S.refreshes = 0
   S.layout = {}
@@ -2273,7 +2483,7 @@ inbox.on_change('dashboard', function()
   end
 end)
 inbox.herdr_state = function()
-  return herdr_live(), herdr_line()
+  return herdr_live(), herdr_line(), app_observed()
 end
 
 return M

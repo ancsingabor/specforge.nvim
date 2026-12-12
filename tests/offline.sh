@@ -19,6 +19,17 @@ if sandbox-exec -p "$profile" /usr/bin/curl -sS -m 5 -o /dev/null https://exampl
   exit 2
 fi
 echo "offline: network-deny profile active (probe connection failed as expected)"
+# Feature 012 Review 1 S1: never reach a real herdr-core. Drop the variables
+# that point SpecForge at one, and put a tripwire `hc` first on PATH: any
+# call to it (rather than to a suite's fake) fails the run.
+for v in $(env | sed -n 's/^\(HC_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+unset XDG_RUNTIME_DIR
+trip=$(mktemp -d "${TMPDIR:-/tmp}/specforge-offline-hc.XXXXXX")
+trap 'rm -rf "$trip"' EXIT
+printf '#!/bin/sh\necho "$*" >> "%s/calls"\nexit 97\n' "$trip" > "$trip/hc"
+chmod +x "$trip/hc"
+PATH="$trip:$PATH"
+export PATH
 status=0
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/observer.lua || status=$?
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/reader.lua || status=$?
@@ -26,4 +37,9 @@ sandbox-exec -p "$profile" nvim --headless --clean -l tests/agents.lua || status
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/workspaces.lua || status=$?
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/inbox.lua || status=$?
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/waiting.lua || status=$?
+if [ -s "$trip/calls" ]; then
+  echo "offline: a suite ran the real hc (herdr-core):" >&2
+  cat "$trip/calls" >&2
+  status=1
+fi
 exit "$status"
