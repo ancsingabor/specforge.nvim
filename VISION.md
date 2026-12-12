@@ -19,7 +19,24 @@ A developer managing several Git repositories and local coding agents, primarily
 ## Operating model
 Spec Kit artifacts are the source of truth for requirements. Runtime state is separate from artifact-derived phase. Multiple features may be active in different projects or isolated workspaces. Changes to approved artifacts invalidate dependent approvals and evidence where relevant. Interrupted workflows must be recoverable.
 
-Herdr is the local agent runtime and SpecForge coordinates workflows: Spec Kit artifacts, agents and the human gate. Verification tools plug in through the hook contract and stay out of the core. The core names no CI system or test tool; reference adapters (for example GitHub Actions remote test execution and Playwright verification) live in a separate repository. A contract is extracted from one real adapter rather than designed ahead of it. No remote coding agents, Codespaces, custom container orchestration, replacement Spec Kit, replacement Herdr or automatic production deployment. A web dashboard is optional and outside the initial scope.
+Herdr is the local agent runtime and SpecForge coordinates workflows: Spec Kit artifacts, agents and the human gate. Verification tools plug in through the hook contract and stay out of the core. The core names no CI system or test tool; reference adapters (for example GitHub Actions remote test execution and Playwright verification) live in a separate repository. A contract is extracted from one real adapter rather than designed ahead of it. For now, no remote coding agents, Codespaces, custom container orchestration, replacement Spec Kit, replacement Herdr or automatic production deployment; remote agents belong to the long-term direction below, not to the current slices. A web dashboard is optional and outside the initial scope.
+
+## Long-term direction: hybrid, platform-agnostic orchestration
+This is a strategic direction, not a requirement for the current slices. It names no APIs or architecture, and it does not promise the same features on every provider.
+
+SpecForge should grow into a vendor-agnostic and platform-agnostic hybrid agent orchestration platform. It would bridge local and remote agentic development. Local agents (for example Claude Code and Codex) and remote agents (for example GitHub Copilot and GitLab Duo) work side by side. SpecForge depends on no particular AI provider, agent runtime or DevOps platform. In one workspace, developers can:
+
+- coordinate local and remote agents across multiple projects;
+- delegate tasks through platform-independent work items and change requests;
+- monitor agent activity, code reviews, CI/CD pipelines and verification results;
+- keep shared context in version-controlled specifications and durable artifacts;
+- keep human oversight, bounded autonomy and evidence-based completion wherever the work runs.
+
+GitHub and GitLab are first-class integration targets. They act as remote control planes alongside local orchestration. Platform-specific concepts stay outside the core orchestration domain, so other providers can be added without reshaping SpecForge. Herdr remains the local runtime. Over time it becomes one runtime among several, behind the same boundary: the Herdr TUI is the full local integration, and the Herdr app is read-only (since 012).
+
+As an open-source project, SpecForge serves both individual developers and enterprise teams, including self-hosted setups. It respects organizational security policies, access boundaries and data privacy, and stays local-first.
+
+The goal is more than managing several coding agents: to orchestrate a governed, distributed, specification-driven software development lifecycle across different engineering environments.
 
 ## Delivery sequence
 - 001: Project Discovery & Workflow Observer — read-only Neovim dashboard (done).
