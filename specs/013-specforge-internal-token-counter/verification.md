@@ -66,3 +66,28 @@ On 2026-12-14 the maintainer used SpecForge with the claude preset (claude 2.1.3
 - **Cancellation on exit:** a call cancelled by `VimLeavePre` (`kill_all`) writes its record in a scheduled callback, which may not run before Neovim exits. The spec accepts this loss.
 - **`reader.lua` already sets `handle.started`** (to `uv.hrtime()`). For that reason the provider keeps the record's start time and project in locals, not in handle fields. If they were handle fields, the reader would overwrite the start time.
 - **`main_of`** in `reader.lua` calls `layout.load()` on each request. This also refreshes the layout module's "last written" marker to match the file on disk. At worst, the dashboard's next `layout.update` skips or repeats a write of identical content.
+
+## Independent Review 1
+
+**Reviewer:** an independent agent with no part in writing the slice, judging only against the 013 documents, the constitution and the code. It ran headless with HOME and every XDG folder pointed at scratch folders, HERDR_* and HC_* unset, and no network. It did not run the real `claude` CLI, any model provider, `herdr`, `herdr-app` or `hc`, and left the repository unchanged. Its probes covered day boundaries and DST in four time zones (including Santiago and Lord Howe), a year of records, full calls through a fake provider with planted secrets, and several Neovim processes writing at once.
+
+**State reviewed:** `803b833`, clean tree. `tests/offline.sh` exited 0 with the deny profile active: observer 30, reader 55, agents 26, workspaces 20, inbox 11, waiting 14, usage 21; `release.sh` 44 checks ok.
+
+**Verdict:** pass, no blockers. FR-001–FR-016 and SC-001–SC-006 pass; SC-007 was accepted from the dogfooding record above. SC-005 re-measured: 73,000 records first open in 191 ms with an empty cache, 22 ms with it filled.
+
+**Limitations:**
+- **L1:** the first write can lose a record when several Neovim processes create the store at the same moment. `M.file()` checks the folder and then calls `vim.fn.mkdir`; the second process gets `E739 … file already exists`, and `append` returns false. 2 of 8,000 records were lost in a 4-process stress test, only at store creation. The call itself is not affected. Suggested fix: treat "already exists" as success.
+- **L2:** a judge call is recorded as "no project" when the agent's main checkout is unknown (a registered folder that is not a git repository, or `read_repo` failing). `policy.build_input` sets `project = it.main`, where elsewhere policy uses `it.main or it.project`. Suggested fix: `it.main or it.project`, as the reader already falls back.
+
+**Notes:**
+- **N1:** the dashboard header recomputes all three periods' totals on every redraw, about 18 ms with a year of records. No requirement covers this.
+- **N2:** "with unknown tokens" counts a call when any of its four counts is unknown, so a provider that reports only input and output shows complete in/out figures alongside "1 with unknown tokens". Conservative, as data-model.md defines it.
+- **N3:** the README says records never hold paths, but the project's main checkout path is stored (FR-002, R4). Suggested wording: "no artifact file paths (only the project folder)".
+- **N4:** the kind and project tables show total calls, not calls by outcome; outcomes appear on each period's calls line. Matches `contracts/usage-view.md`.
+- **N5:** two contrived, untested edge cases: a store truncated in place by an outside tool (same inode) that grows past the old read offset before the next read; and a call cancelled at Neovim exit (already noted above, accepted by the spec).
+
+**Fixes after Review 1** (2026-12-14, at the maintainer's go-ahead: L1, L2 and N3 fixed; N1, N2, N4 and N5 accepted as recorded):
+- **L1:** `usage.file()` creates the folder inside `pcall` and treats a failure as success when the folder exists afterwards. Regression test "Review 1 L1" in `tests/usage.lua` makes `mkdir` create the folder and then fail with E739, as the losing process sees it, and asserts the record is written.
+- **L2:** `policy.build_input` sets `project = it.main or it.project`. Regression test "Review 1 L2" asserts the fallback without a main checkout and that the main checkout is still preferred.
+- **N3:** the README now says records hold no file paths "(only the project folder)".
+- Both regression tests fail on `803b833` and pass with the fixes. `tests/offline.sh` exits 0 with the deny profile active: observer 30, reader 55, agents 26, workspaces 20, inbox 11, waiting 14, usage 23; `release.sh` 44 checks ok.

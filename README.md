@@ -105,8 +105,8 @@ not counted.
 - A count the provider did not report is unknown, never zero: it shows as `—`, and the
   number of calls with unknown tokens is shown next to every total they affect.
 - Records live in `stdpath('state')/specforge/usage/v1.jsonl` and never leave your machine.
-  They hold counts and metadata only: never prompt text, file contents or paths, model
-  output or error text.
+  They hold counts and metadata only: never prompt text, file contents, file paths
+  (only the project folder), model output or error text.
 - `C` in the usage view deletes every record after you type `clear`.
 
 **Provider usage field.** The `claude` preset reports usage from its JSON output with no

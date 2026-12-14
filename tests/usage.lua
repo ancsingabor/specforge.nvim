@@ -635,6 +635,28 @@ test('V15: C clears only after the typed word; anything else keeps every byte', 
   eq(#file_records(), 1, 'a fresh file')
 end)
 
+test('Review 1 L1: a folder created by another Neovim at the same moment still gets the record', function()
+  local dir = vim.fs.dirname(usage.path())
+  vim.fn.delete(dir, 'rf')
+  local real_mkdir = vim.fn.mkdir
+  vim.fn.mkdir = function(...)
+    real_mkdir(...) -- the other process wins the race ...
+    error('Vim:E739: Cannot create directory ' .. dir .. ': file already exists') -- ... and this one fails
+  end
+  local ok, err = usage.append({ t = os.time(), project = '/w/a', kind = 'word', outcome = 'succeeded', ['in'] = 1, out = 2 })
+  vim.fn.mkdir = real_mkdir
+  eq(ok, true, 'append succeeds: ' .. tostring(err))
+  eq(#file_records(), 1, 'the record was written')
+end)
+
+test('Review 1 L2: a judge call falls back to the agent folder when the main checkout is unknown', function()
+  local policy = require('specforge.policy')
+  local input = policy.build_input({ kind = 'claude', project = '/w/not-git' }, { 'L1' }, { waiting = false }, {})
+  eq(input.project, '/w/not-git', 'project without main')
+  input = policy.build_input({ kind = 'claude', project = '/w/b-wt', main = '/w/b' }, { 'L1' }, { waiting = false }, {})
+  eq(input.project, '/w/b', 'main checkout preferred')
+end)
+
 ---------------------------------------------------------------------------
 
 vim.fn.delete(TMP, 'rf')

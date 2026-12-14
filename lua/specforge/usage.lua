@@ -63,7 +63,12 @@ function M.file()
   local path = M.path()
   local dir = vim.fs.dirname(path)
   if not uv.fs_stat(dir) then
-    vim.fn.mkdir(dir, 'p', DIR_MODE)
+    -- Another Neovim may create the same folders at the same moment (Review 1 L1):
+    -- "already exists" is success, so only a folder still missing is an error.
+    local ok, err = pcall(vim.fn.mkdir, dir, 'p', DIR_MODE)
+    if not ok and not uv.fs_stat(dir) then
+      error(err, 0)
+    end
   end
   return path
 end

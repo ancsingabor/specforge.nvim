@@ -317,7 +317,8 @@ function M.build_input(it, lines, adapter_parse, facts)
       next_task = facts.next_task and facts.next_task.text or nil },
     kind = agents.sanitize(it.kind),
     -- Feature 013: the usage record's project; never part of the prompt.
-    project = it.main,
+    -- Falls back to the agent's own folder when the main checkout is unknown (Review 1 L2).
+    project = it.main or it.project,
   }
 end
 
