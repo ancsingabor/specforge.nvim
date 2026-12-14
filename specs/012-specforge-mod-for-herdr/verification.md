@@ -156,3 +156,29 @@ Accepted by the maintainer on 2026-12-12, after Review 1 (`a9bfe3b` fixes) and R
 - ten opens with the key landing on SpecForge.
 
 Next: merge to main. The `herdr-mod` topic is added at publication.
+
+## Add, upgrade and remove walk-through (after acceptance)
+
+**Date:** 2026-12-14, on main at `cc2ed5b`. The maintainer drove the app's own agent (Claude Code) in an isolated Herdr app:
+- fresh `HERDR_APP_HOME`, `HC_SESSION=sfremove` and scratch `XDG_*`;
+- the app's own default `keys.json`, plus one test binding `cmd-shift-y` standing in for the person's own key.
+
+The home was copied before the add and compared after each step. This closes the FR-003 and S3 gaps recorded in Review 1 and Review 2.
+
+- **Setup note:** a hand-written `keys.json` replaces all of the app's default keys (cmd-v paste included). The first try was restarted without one, so the app wrote its defaults.
+- **Add:** the agent stopped first and waited for the go-ahead. It added only `mods/specforge/` and `cmd-shift-s → mod.open:specforge`; the app made `data/specforge/`. `herdr-app check` passes, and cmd-shift-s opens SpecForge (terminal labelled `specforge.launcher`). **Pass.**
+- **Upgrade** from the same files: nothing replaced, `cmd-shift-s` not added twice, check passes. **Pass**, but this only shows the upgrade is safe to repeat; an upgrade to changed files was not run.
+- **Remove**, with the launcher hidden (parked: no pane, still running, label kept):
+  - the agent listed the herdr-core terminals and found only the SpecForge terminal;
+  - it asked whether to show it (`terminal.keep`) or end it, and the maintainer chose show;
+  - it deleted `mods/specforge/`, `data/specforge/` and the key;
+  - the maintainer quit Neovim with `:q`.
+
+  Afterwards:
+  - `keys.json` matches the original as JSON (only the spacing changed), with `cmd-shift-y` kept and no `keys.error`;
+  - no `specforge.launcher` terminal is left;
+  - every other difference is a file the app rewrites (`view.json`, `seen.json`, `shared.json`, the sheet mods' stores).
+
+  **Pass** (FR-003, SC-003, S3).
+- **Cleanup:** the scratch app, its terminals and the `sfremove` core were stopped.
+- **Note:** the maintainer's real app window had exited at 08:40, just before the scratch app was restarted. The walk-through only stopped its own app by pid and its own core. The real core kept running.
