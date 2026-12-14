@@ -1025,6 +1025,28 @@ function M.start_line_for(name, cfg)
   end)), nil, preset
 end
 
+--- Where the screen a start line was not typed into is kept: one file per
+--- feature, replaced on the next start of that feature.
+function M.start_line_screen_path(name)
+  return vim.fn.stdpath('state') .. '/specforge/start-line-' .. name .. '.txt'
+end
+
+--- Save the screen the preset refused, so the skip can be explained later.
+--- Returns the path, or nil when it could not be written.
+local function save_refused_screen(name, text)
+  local path = M.start_line_screen_path(name)
+  if not registry.ensure_dir(vim.fs.dirname(path)) then
+    return nil
+  end
+  local fd = uv.fs_open(path, 'w', tonumber('600', 8))
+  if not fd then
+    return nil
+  end
+  uv.fs_write(fd, text, -1)
+  uv.fs_close(fd)
+  return path
+end
+
 --- Type the start line into the new agent's input, without submitting it.
 --- Never fails the start and never retries (constitution III).
 local function step_start_line(name, cfg)
@@ -1085,7 +1107,9 @@ local function step_start_line(name, cfg)
           ok, ready = pcall(preset.start_ready, vim.split(text, '\n', { plain = true }))
         end
         if not (ok and ready) then
-          return skip('the agent is showing a prompt or its input is not empty')
+          local why = 'the agent is showing a prompt or its input is not empty'
+          local saved = not rerr and type(text) == 'string' and save_refused_screen(name, text)
+          return skip(saved and (why .. '; screen saved to ' .. saved) or why)
         end
       end
       local err = act(ctx.token, 'pane.send_input', { pane_id = pane, text = line })

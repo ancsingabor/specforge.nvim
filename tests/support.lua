@@ -325,6 +325,9 @@ local function fake_herdr(opts)
   ---------------------------------------------------------------------------
 
   fs.screens = opts.screens or {} -- pane_id -> { visible = text, recent = text }
+  -- The screen of a newly started agent that becomes idle; nil = an empty input box.
+  fs.idle_screen = nil
+  fs.CLAUDE_TRUST_SCREEN = CLAUDE_TRUST_SCREEN
   fs.inputs = {} -- pane_id -> list of { text, keys } received through pane.send_input
   fs.input_hooks = {} -- pane_id -> fn(params) run when input arrives
 
@@ -584,7 +587,8 @@ local function fake_herdr(opts)
             return
           end
           ag.launch_pending, ag.agent_status, q.agent_status = false, state, state
-          fs.set_screen(pane_id, 'visible', state == 'blocked' and CLAUDE_TRUST_SCREEN or CLAUDE_READY_SCREEN)
+          fs.set_screen(pane_id, 'visible', state == 'blocked' and CLAUDE_TRUST_SCREEN
+            or fs.idle_screen or CLAUDE_READY_SCREEN)
         end, fs.start_delay_ms or 300)
       end
       return { type = 'agent_started', agent = { pane_id = p.pane_id, name = params.name, launch_pending = true },
