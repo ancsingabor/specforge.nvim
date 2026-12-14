@@ -42,13 +42,13 @@ through terminal panes.
 With [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
-{ "<owner>/<repo>" } -- filled in at publication
+{ "ancsingabor/specforge.nvim" }
 ```
 
 Or manually, as a Neovim package:
 
 ```sh
-git clone https://github.com/<owner>/<repo> \
+git clone https://github.com/ancsingabor/specforge.nvim \
   ~/.local/share/nvim/site/pack/specforge/start/specforge
 ```
 
