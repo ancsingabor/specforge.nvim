@@ -218,7 +218,7 @@ run "$WORK/c6.out" "$CHECK" --repo "$c6"
 exit_is "C6 exit 1" 1
 expect "C6 secret added by a merge (B1)" "$out" '^open +secret +history +merged\.env[:@ ]'
 expect "C6 e-mail added by a merge (B1)" "$out" '^open +email +history +merged\.md[:@ ]'
-expect "C6 secret in a commit message (B2)" "$out" '^open +secret +history +\(message\)@'
+expect "C6 secret in a commit message, with its commit (B2, R-L1)" "$out" '^open +secret +history +\(message\)@[0-9a-f]{7}'
 expect "C6 path in a commit message (S4)" "$out" '^open +path +history +\(message\)@'
 expect "C6 repository config cannot allow a secret (S2)" "$out" '^open +secret +file +allowed\.txt[:@ ]'
 expect "C6 -diff file scanned (S3)" "$out" '^open +email +file +hidden\.md[:@ ]'

@@ -157,3 +157,33 @@ L5, L6, L7, N1–N3 fixed; L3 accepted because it fails closed; L4 accepted exce
 - **Runs:** `tests/offline.sh` exit 0, deny profile active: 29 + 54 + 26 + 20 + 11 + 13
   passed, release suite 44 ok. `release/check.sh --branch HEAD`: `0 open, 8 accepted,
   159 to rewrite` (the 012 content, including `preview.png`, adds no finding).
+
+## Independent Review 2
+
+**Reviewer:** an independent agent doing a confirmation-only review (constitution VI). It
+checked the Review 1 fixes (`53af892..0be4e96`) with scratch reproductions of every Review 1
+defect, used no network, and left the repository unchanged.
+
+**State reviewed:** `0be4e96`, clean tree. `tests/release.sh` 44 ok; `tests/offline.sh`
+exit 0 (29 + 54 + 26 + 20 + 11 + 13, release 44); `release/check.sh --branch HEAD`
+`0 open, 8 accepted, 160 to rewrite`.
+
+**Fixes:** B1, B2, S1–S5, L1, L2, L4 (part), L5, L6, L7 and N1–N3 confirmed. S2 held even
+with `gitleaks:allow`, an allow-everything `.gitleaks.toml`, a `.gitleaksignore` and
+`GITLEAKS_CONFIG` combined. S1 fails closed on a missing object (exit 2). L5 also refuses
+`…@users.noreply.github.com.evil.org`.
+
+**Regressions:** none. No raw secret, e-mail or full user name in any output (including the
+message scan and the C locale). Exit codes and published mode as specified. A rewrite from a
+linked worktree with `--branch` works, and the published check of that copy is 0 open. No
+finding under `herdr-app/`, including `preview.png`.
+
+**New finding:** **R-L1** (low, from the B2 fix): gitleaks `stdin` reports an empty `File`,
+and `read` with a tab `IFS` dropped the empty field, so a message secret printed as
+`(message)@` without its commit. It was still open and redacted.
+
+**Recommendation:** accept.
+
+**Fix after Review 2:** R-L1 fixed in passing: `gl_parse` prints `-` for an empty field. The
+C6 check now requires the commit id (`(message)@<7 hex>`). `tests/offline.sh` exit 0:
+29 + 54 + 26 + 20 + 11 + 13 passed, release 44 ok.

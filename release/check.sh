@@ -128,7 +128,8 @@ gl_parse() { # $1 report, $2 where
     /"StartLine":/ { line = val($0); got = 1 }
     /"File":/ { file = val($0) }
     /"Commit":/ { commit = substr(val($0), 1, 7) }
-    /^ *},? *$/ { if (got) print file "\t" line "\t" commit; got = 0; file = ""; line = ""; commit = "" }
+    # "-" for an empty field: read with IFS=tab would drop it (Review 2 R-L1).
+    /^ *},? *$/ { if (got) print (file == "" ? "-" : file) "\t" line "\t" (commit == "" ? "-" : commit); got = 0; file = ""; line = ""; commit = "" }
   ' "$1"
 }
 gl dir "$repo" --report-path "$tmp/gl-dir.json"
