@@ -187,3 +187,14 @@ and `read` with a tab `IFS` dropped the empty field, so a message secret printed
 **Fix after Review 2:** R-L1 fixed in passing: `gl_parse` prints `-` for an empty field. The
 C6 check now requires the commit id (`(message)@<7 hex>`). `tests/offline.sh` exit 0:
 29 + 54 + 26 + 20 + 11 + 13 passed, release 44 ok.
+
+## Acceptance
+
+**Accepted** by the maintainer on 2026-12-14, after Review 1 (fixes in `0be4e96`) and
+Review 2 (verdict accept; R-L1 fixed in `00db17b`). The final tested state is the commit
+that records this decision. These limitations and notes are approved:
+- L3 (file names with `:`, a space or a tab are misparsed; the finding stays open) and L4
+  (accepted lines cover a kind and path, except that `email (message)` is refused).
+- The SC-001 manual timing is still blank; it can be filled in at publication.
+- Publication itself is not part of this slice (FR-011). It follows `docs/releasing.md`,
+  now that 012 is accepted.
