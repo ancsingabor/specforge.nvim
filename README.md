@@ -23,6 +23,8 @@ through terminal panes.
   append-only audit trail.
 - **Waiting agents and reply rules**: agents that finish a step and ask something appear in
   the inbox; an opt-in AI judge can apply a reply rule you approved, or ask you.
+- **Model usage**: the tokens of SpecForge's own model calls (brief, explanations, judge),
+  for today, the last 7 days and all time, by kind of call and by project, kept locally.
 - **Styles**: colours for agent states and active features, configurable through named
   highlight groups.
 
@@ -56,6 +58,7 @@ git clone https://github.com/ancsingabor/specforge.nvim \
 
 - `:SpecForge` opens the dashboard.
 - `:SpecForgeVocabulary` opens the vocabulary list.
+- `:SpecForgeUsage` shows the tokens SpecForge's own model calls used.
 
 Keys in the dashboard:
 
@@ -75,6 +78,7 @@ Keys in the dashboard:
 | `i` | inbox |
 | `L` | audit trail |
 | `R` | reply rules |
+| `U` | model usage |
 | `v` | vocabulary |
 | `?` | colour legend |
 | `q` | close |
@@ -86,6 +90,38 @@ regenerates it.
 Configuration lives in `vim.g.specforge` (for example the helper language, the agent to
 start, the inbox and the judge). See the examples in
 `specs/005-feature-workspaces/quickstart.md` and `specs/007-waiting-agents/quickstart.md`.
+
+## Model usage
+
+SpecForge records each of its own model calls (the file brief, word and passage
+explanations, and the judge) when the call ends: when it started, the project, the kind of
+call, whether it succeeded, timed out, failed or was cancelled, and the input, output,
+cache-read and cache-write token counts the provider reported. Coding agents in Herdr are
+not counted.
+
+- `:SpecForgeUsage`, or `U` on the dashboard, opens the totals for today, the last 7 days
+  and all time, by kind of call and by project. `r` re-reads, `q` closes.
+- The dashboard header shows today's calls and input and output tokens.
+- A count the provider did not report is unknown, never zero: it shows as `—`, and the
+  number of calls with unknown tokens is shown next to every total they affect.
+- Records live in `stdpath('state')/specforge/usage/v1.jsonl` and never leave your machine.
+  They hold counts and metadata only: never prompt text, file contents or paths, model
+  output or error text.
+- `C` in the usage view deletes every record after you type `clear`.
+
+**Provider usage field.** The `claude` preset reports usage from its JSON output with no
+setup. Any other provider command may add an optional top-level `usage` object to the JSON
+it prints, either next to the result fields or in a `{"type":"result", …}` wrapper:
+
+```json
+{"meaning": "…", "equivalent": "…", "undetermined": false,
+ "usage": {"input_tokens": 120, "output_tokens": 40,
+           "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}
+```
+
+Every key is optional and other keys are ignored. A value that is not a whole number from
+0 to 2^53 counts as unknown, never zero, and a malformed `usage` never makes a call fail.
+See `specs/013-specforge-internal-token-counter/contracts/provider-usage.md`.
 
 ## Status
 

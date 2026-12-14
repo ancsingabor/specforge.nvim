@@ -12,6 +12,11 @@ vim.api.nvim_create_user_command('SpecForgeVocabulary', function()
   require('specforge.vocabulary').open()
 end, { nargs = 0, desc = 'Open the SpecForge vocabulary list' })
 
+-- Feature 013: the tokens of SpecForge's own model calls.
+vim.api.nvim_create_user_command('SpecForgeUsage', function()
+  require('specforge.usage').open()
+end, { nargs = 0, desc = 'Show the tokens SpecForge itself used' })
+
 -- Feature 007 (research R5): watch for waiting and blocked agents while the
 -- dashboard is closed. The watcher checks vim.g.specforge.watch and the
 -- registry itself; it loads 2 s after start-up. A plugin manager may load

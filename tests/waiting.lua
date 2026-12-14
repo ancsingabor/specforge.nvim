@@ -1657,6 +1657,63 @@ case('W9: judge decisions, replies and rule changes recorded and shown; 006 and 
   check(not all:find('build output', 1, true) and not all:find('more output', 1, true), 'no screen lines stored')
 end)
 
+---------------------------------------------------------------------------
+-- Feature 013: the judge's usage records (V6)
+---------------------------------------------------------------------------
+
+case('013 V6: a judged turn adds one judge record for the main checkout; the judge timeout records timed out', function()
+  setup()
+  local usage = require('specforge.usage')
+  os.remove(usage.path())
+  usage.reset_cache()
+  local log = T.TMP .. '/provider-013.log'
+  local reply_file = T.TMP .. '/judge-013.json'
+  write(reply_file, '{"waiting":true,"question":"USAGE1: I finished the step. Should I continue with the next task?",'
+    .. '"rule":null,"reason":"asks to go on","kind":null}')
+  local g = vim.deepcopy(vim.g.specforge)
+  g.provider = { 'sh', ROOT .. '/tests/fixtures/fake_provider.sh' }
+  g.provider_timeout_ms = 5000
+  vim.g.specforge = g
+  vim.env.SPECFORGE_FAKE_LOG = log
+  vim.env.SPECFORGE_FAKE_REPLY = reply_file
+  vim.env.SPECFORGE_FAKE_MODE = 'reply'
+  vim.env.SPECFORGE_FAKE_USAGE = '{"input_tokens":70,"output_tokens":9}'
+  set_judge({ [A] = { mode = 'show', judge = 'ai' } }, { timeout_ms = 3000 })
+  local function recs()
+    usage.reset_cache()
+    return usage.read().records
+  end
+  finish(P[1], 'USAGE1: I finished the step. Should I continue with the next task?')
+  decided(P[1])
+  wait_until(function() return #recs() == 1 end, 4000, 'one usage record')
+  local r = recs()[1]
+  local main = waiting(P[1]).main
+  check(type(main) == 'string', 'the item has a main checkout')
+  eq({ r.kind, r.outcome, r.project, r['in'], r.out }, { 'judge', 'succeeded', main, 70, 9 }, 'the judge record')
+  -- The judge's own timeout, shorter than the provider's: timed out.
+  vim.env.SPECFORGE_FAKE_MODE = 'sleep'
+  vim.env.SPECFORGE_FAKE_SLEEP = '5'
+  set_judge({ [A] = { mode = 'show', judge = 'ai' } }, { timeout_ms = 200 })
+  finish(P[1], 'USAGE2: I finished another step. Should I continue with the next task?')
+  eq(decided(P[1]).reason_code, 'judge_timeout', 'the judge timed out')
+  wait_until(function() return #recs() == 2 end, 4000, 'a second usage record')
+  eq({ recs()[2].kind, recs()[2].outcome, recs()[2].project, recs()[2]['in'] }, { 'judge', 'timed out', main, nil },
+    'recorded as timed out, not cancelled')
+  eq(provider.running_count(), 0, 'no provider left running')
+  -- N1: the project path never reaches the prompt.
+  local f = assert(io.open(log, 'rb'))
+  local logged = f:read('*a')
+  f:close()
+  check(logged:find('USAGE1', 1, true) ~= nil, 'the judge prompt was logged')
+  for prompt in logged:gmatch('%-%-%- stdin\n(.-)\n%-%-%- end') do
+    check(not prompt:find(main, 1, true) and not prompt:find(A, 1, true), 'no project path in the judge prompt')
+  end
+  for _, k in ipairs({ 'SPECFORGE_FAKE_LOG', 'SPECFORGE_FAKE_REPLY', 'SPECFORGE_FAKE_MODE', 'SPECFORGE_FAKE_USAGE',
+    'SPECFORGE_FAKE_SLEEP' }) do
+    vim.env[k] = nil
+  end
+end)
+
 for _, c in ipairs(CASES) do
   T.test(c[1], c[2])
 end

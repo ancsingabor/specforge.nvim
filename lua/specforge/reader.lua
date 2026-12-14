@@ -51,6 +51,19 @@ local function provider()
   return require('specforge.provider')
 end
 
+--- Feature 013 (research R4): the project a usage record names, the main
+--- checkout of the view's checkout (010 layout cache), or the path itself.
+local function main_of(path)
+  local ok, entries = pcall(function()
+    return require('specforge.layout').load()
+  end)
+  local e = ok and type(entries) == 'table' and entries[path] or nil
+  if type(e) == 'table' and type(e.main_checkout) == 'string' then
+    return e.main_checkout
+  end
+  return path
+end
+
 --- Only a feature's spec.md and plan.md get the reader (FR-001).
 function M.supported(rel)
   return type(rel) == 'string' and (rel:match('^specs/[^/]+/spec%.md$') ~= nil or rel:match('^specs/[^/]+/plan%.md$') ~= nil)
@@ -515,7 +528,7 @@ function M.explain_ctx(view, ctx, opts)
     local saved, serr = art:put_explanation(new, entry and entry.sentence_hash or nil)
     show_tip(view, { selection = ctx.selection, entry = new, state = 'saved', save_error = not saved and serr or nil },
       token)
-  end)
+  end, { project = main_of(view.project) })
   view.requests.explain = handle
   return token
 end
@@ -1047,7 +1060,7 @@ function M.brief(view, opts)
     M.sync_buffer(view.buf, view.path)
     local now = vim.api.nvim_buf_is_valid(view.buf) and brief.file_hash(buf_lines(view.buf)) or hash
     show({ entry = new, state = now == hash and 'saved' or 'outdated', save_error = not saved and serr or nil })
-  end)
+  end, { project = main_of(view.project) })
   handle.started = uv.hrtime()
   view.requests.brief = handle
   if not handle.done then

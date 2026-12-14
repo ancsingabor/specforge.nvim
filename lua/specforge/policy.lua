@@ -281,7 +281,8 @@ function M.run_judge(judge, input, timeout_ms, cb)
         return
       end
       if type(handle) == 'table' and type(handle.cancel) == 'function' then
-        pcall(handle.cancel, handle)
+        -- Feature 013: recorded as 'timed out', not 'cancelled'.
+        pcall(handle.cancel, handle, 'timed out')
       end
       finish({ status = 'timeout', reason = 'the judge did not answer within ' .. timeout_ms .. ' ms' })
     end)
@@ -315,6 +316,8 @@ function M.build_input(it, lines, adapter_parse, facts)
     facts = { feature = facts.feature, phase = facts.phase,
       next_task = facts.next_task and facts.next_task.text or nil },
     kind = agents.sanitize(it.kind),
+    -- Feature 013: the usage record's project; never part of the prompt.
+    project = it.main,
   }
 end
 

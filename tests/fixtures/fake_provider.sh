@@ -17,7 +17,12 @@
 #                  print a claude wrapper with is_error true and the matching
 #                  error text (usage limit, invalid API key, prompt too long,
 #                  host not found), then exit 1
+# SPECFORGE_FAKE_USAGE (Feature 013), when set, is a JSON object printed
+# verbatim as a top-level "usage" field: in the wrapper (wrapped,
+# wrapped_error) or next to the result fields of the bare reply (reply).
+# Unset, the output is byte-for-byte as before.
 input=$(cat)
+usage=${SPECFORGE_FAKE_USAGE:-}
 log=${SPECFORGE_FAKE_LOG:-/dev/null}
 case "$input" in
   *'brief of one'*) kind=BRIEF ;;
@@ -39,12 +44,25 @@ wrapper_error() {
   exit 1
 }
 case "$mode" in
-  reply) cat "$reply" ;;
+  reply)
+    if [ -n "$usage" ]; then
+      body=$(cat "$reply")
+      body=${body%\}*}
+      printf '%s,"usage":%s}\n' "$body" "$usage"
+    else
+      cat "$reply"
+    fi ;;
   wrapped)
     printf '{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":'
     cat "$reply"
+    if [ -n "$usage" ]; then printf ',"usage":%s' "$usage"; fi
     printf '}\n' ;;
-  wrapped_error) printf '{"type":"result","subtype":"error","is_error":true,"result":"model refused"}\n' ;;
+  wrapped_error)
+    if [ -n "$usage" ]; then
+      printf '{"type":"result","subtype":"error","is_error":true,"result":"model refused","usage":%s}\n' "$usage"
+    else
+      printf '{"type":"result","subtype":"error","is_error":true,"result":"model refused"}\n'
+    fi ;;
   fail) printf 'boom:\033[31m provider exploded\007\n' >&2; exit 7 ;;
   sleep) exec sleep "${SPECFORGE_FAKE_SLEEP:-5}" ;;
   slow) sleep "${SPECFORGE_FAKE_SLEEP:-1}"; cat "$reply" ;;

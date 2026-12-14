@@ -23,24 +23,24 @@ description: "Tasks for Feature 013: SpecForge's internal token counter"
 
 ## Phase 1 — Setup
 
-- [ ] T001 [P] Extend `tests/fixtures/fake_provider.sh` with `SPECFORGE_FAKE_USAGE`: a JSON object, printed verbatim as a top-level `"usage"` field.
+- [X] T001 [P] Extend `tests/fixtures/fake_provider.sh` with `SPECFORGE_FAKE_USAGE`: a JSON object, printed verbatim as a top-level `"usage"` field.
   - It goes in the `wrapped` wrapper, the `wrapped_error` wrapper and the bare `reply` object.
   - When the variable is unset, the output is byte-for-byte as today, so existing suites are unaffected (SC-006).
   - Document the variable in the script's header comment.
-- [ ] T002 [P] Create `tests/usage.lua`, following `tests/reader.lua`'s harness: `tests/support.lua`, a temporary `XDG_STATE_HOME` and the fake provider. Add `nvim --headless --clean -l tests/usage.lua` to `tests/offline.sh` and to its header comment.
+- [X] T002 [P] Create `tests/usage.lua`, following `tests/reader.lua`'s harness: `tests/support.lua`, a temporary `XDG_STATE_HOME` and the fake provider. Add `nvim --headless --clean -l tests/usage.lua` to `tests/offline.sh` and to its header comment.
 
 ---
 
 ## Phase 2 — Foundations (block every story)
 
-- [ ] T003 Add `M.usage_of(obj)` to `lua/specforge/provider.lua` (pure). It takes a decoded stdout object, wrapper or bare, and returns `{in=, out=, cr=, cw=}`:
+- [X] T003 Add `M.usage_of(obj)` to `lua/specforge/provider.lua` (pure). It takes a decoded stdout object, wrapper or bare, and returns `{in=, out=, cr=, cw=}`:
   - The counts come from `obj.usage.input_tokens`, `output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens`.
   - A count is kept only if it is a number, a whole number, and `>= 0` and `<= 2^53`. Otherwise it is nil (unknown, never 0).
   - Every other key in `usage`, including `iterations` and `cache_creation`, is ignored.
   - A missing or non-table `usage` returns `{}`.
 
   In `M.parse`, remove a top-level `usage` from a bare result before `M.validate`, so the judge's closed schema never sees it. Wrappers are unchanged. See `contracts/provider-usage.md` and research R2.
-- [ ] T004 Create `lua/specforge/usage.lua` with the data layer (data-model.md, research R3, R5):
+- [X] T004 Create `lua/specforge/usage.lua` with the data layer (data-model.md, research R3, R5):
   1. `M.file()` returns `stdpath('state')/specforge/usage/v1.jsonl`. It creates the folder with mode 0700 when missing.
   2. `M.append(rec)` encodes `{v=1, t=, project= (string or vim.NIL), kind=, outcome=, in=, out=, cr=, cw=}` as one line, leaving out unknown counts.
      - It writes the line with a single `uv.fs_write` on `uv.fs_open(path, O_WRONLY|O_APPEND|O_CREAT, 0600)`, as in `audit.lua` `append`.
@@ -57,7 +57,7 @@ description: "Tasks for Feature 013: SpecForge's internal token counter"
      - Token sums cover only the records where that count is known. `n_x` counts those records, so the display can tell "no call reported it" (`n_x == 0`, shown `—`) from a real 0 (C1, SC-003).
      - `unknown` counts records with at least one unknown count.
      - `today` is from local midnight of `now`. `week` is from local midnight 6 days earlier, computed with `os.time{year,month,day=d-6,hour=0}`. Days are counted by start time `t` (FR-015).
-- [ ] T005 [P] In `tests/usage.lua`, add unit cases for T003 and T004 (V9, V13, V14):
+- [X] T005 [P] In `tests/usage.lua`, add unit cases for T003 and T004 (V9, V13, V14):
   - **V9:** `usage_of` with full, partial, `-1`, `"12"`, `1.5`, `usage = []` and absent usage. The malformed values give unknown, never 0.
   - **Round trip:** `append` then `read`, keeping unknown counts absent.
   - **V14:** a truncated line and a non-JSON line are counted as unreadable and the rest is unchanged.
@@ -75,7 +75,7 @@ description: "Tasks for Feature 013: SpecForge's internal token counter"
 
 **Independent test:** quickstart V1–V8 and V10. Inspect `usage/v1.jsonl` directly.
 
-- [ ] T006 [US1] Record calls in `lua/specforge/provider.lua` `M.run(kind, prompt, cb, meta)`:
+- [X] T006 [US1] Record calls in `lua/specforge/provider.lua` `M.run(kind, prompt, cb, meta)`:
   1. Set `handle.started = os.time()` and `handle.project = meta and meta.project or nil`.
   2. Map the record kind: `brief→brief`, `explanation→word`, `passage→passage`, `judge→judge`.
   3. In the exit callback, decode stdout once and keep `handle.usage = M.usage_of(obj)` on every exit status. `M.parse` must still produce the same result and errors.
@@ -87,12 +87,12 @@ description: "Tasks for Feature 013: SpecForge's internal token counter"
   6. In `finish`'s scheduled function, before `cb`: only if `handle.proc` was set (a process started), call `require('specforge.usage').append{…}` inside `pcall`. On failure, write `audit.debug('usage record not written: ' .. err)`. Then call `cb` exactly as before (FR-007).
 
   No record is written on the early returns: no provider, `mkdtemp` failure, or `vim.system` failure (V8).
-- [ ] T007 [P] [US1] Pass the project from `lua/specforge/reader.lua`. At both `P.run(...)` calls (around lines 497 and 1013), pass `{ project = main_of(view.project) }`. `main_of(path)` returns `require('specforge.layout').load()[path].main_checkout` when that entry exists, and `path` otherwise (research R4).
-- [ ] T008 [P] [US1] Pass the project for the judge:
+- [X] T007 [P] [US1] Pass the project from `lua/specforge/reader.lua`. At both `P.run(...)` calls (around lines 497 and 1013), pass `{ project = main_of(view.project) }`. `main_of(path)` returns `require('specforge.layout').load()[path].main_checkout` when that entry exists, and `path` otherwise (research R4).
+- [X] T008 [P] [US1] Pass the project for the judge:
   - In `lua/specforge/policy.lua` `M.build_input`, set `input.project = it.main`. It is not part of the prompt, and `judge_prompt` ignores it.
   - In `lua/specforge/judges/ai.lua`, call `provider.run('judge', prompt, cb, { project = input.project })`.
   - In `M.run_judge`'s timer, call `handle:cancel('timed out')` instead of `handle:cancel()`.
-- [ ] T009 [US1] In `tests/usage.lua`, add cases that drive `provider.run` directly with the fake provider and read the file:
+- [X] T009 [US1] In `tests/usage.lua`, add cases that drive `provider.run` directly with the fake provider and read the file:
   - **V1:** `wrapped` with all four counts gives `brief`, `succeeded`, the project and the four counts.
   - **V2:** a bare `reply` with only `input_tokens` and `output_tokens` validates as before, and the record has `cr`/`cw` absent.
   - **V3:** a reply without usage gives `succeeded` and no counts.
@@ -101,12 +101,12 @@ description: "Tasks for Feature 013: SpecForge's internal token counter"
   - **Cancel:** `handle:cancel()` gives `cancelled`, and `handle:cancel('timed out')` gives `timed out`.
   - **V8:** `provider = {'/nonexistent'}` gives no record and the unchanged error.
   - **Judge kind:** a bare `judge` reply with `usage` still validates (the usage is stripped).
-- [ ] T010 [US1] Add the privacy probe **V10** (SC-002) to `tests/usage.lua`. Plant a distinct string in each of the prompt, the fake reply's text fields, stderr (`fail` mode) and a fake artifact path. Run every kind, then read every file under `stdpath('state')/specforge/usage` and assert that no planted string appears.
-- [ ] T011 [P] [US1] Add reader cases to `tests/reader.lua` (V1, V7):
+- [X] T010 [US1] Add the privacy probe **V10** (SC-002) to `tests/usage.lua`. Plant a distinct string in each of the prompt, the fake reply's text fields, stderr (`fail` mode) and a fake artifact path. Run every kind, then read every file under `stdpath('state')/specforge/usage` and assert that no planted string appears.
+- [X] T011 [P] [US1] Add reader cases to `tests/reader.lua` (V1, V7):
   - A brief, a word explanation and a passage explanation each add one record of the matching kind, whose project is the test project's main checkout.
   - Showing the saved brief again adds no record.
   - Existing assertions stay unchanged (SC-006).
-- [ ] T012 [P] [US1] Add judge cases to `tests/waiting.lua` (V6):
+- [X] T012 [P] [US1] Add judge cases to `tests/waiting.lua` (V6):
   - With the AI judge in `show` mode, a judged turn adds one `judge` record with the item's `main` as project.
   - A judge `timeout_ms` shorter than the provider's gives a `timed out` judge record.
   - The fake provider's logged judge prompt does not contain the project path (N1).
@@ -123,7 +123,7 @@ description: "Tasks for Feature 013: SpecForge's internal token counter"
 
 **Independent test:** quickstart V11 and V12, on seeded records.
 
-- [ ] T013 [US2] Add `M.open()` and `M.render()` to `lua/specforge/usage.lua`: the read-only scratch buffer `specforge://usage`, opened in the current window like the audit view. Follow the layout in `contracts/usage-view.md`:
+- [X] T013 [US2] Add `M.open()` and `M.render()` to `lua/specforge/usage.lua`: the read-only scratch buffer `specforge://usage`, opened in the current window like the audit view. Follow the layout in `contracts/usage-view.md`:
   - **First line:** "SpecForge's own calls only … not coding agents" (FR-014).
   - **Key line:** `r refresh · C clear all records · q close`.
   - **One block per period:** the date range, calls by outcome, the tokens line ending `unknown: N calls` when N > 0 (FR-009), and the `by kind` and `by project` tables.
@@ -133,19 +133,19 @@ description: "Tasks for Feature 013: SpecForge's internal token counter"
   - **Read error:** when `cache.error` is set, show `Usage records could not be read: <reason>` (U1).
   - **Empty and unreadable:** an empty store shows only `No SpecForge model calls have been recorded yet.`, and unreadable lines add `N records could not be read and are not counted.`
   - **Keys:** `r` re-reads and re-renders, and `q` closes.
-- [ ] T014 [P] [US2] Add `:SpecForgeUsage` to `plugin/specforge.lua`, calling `require('specforge.usage').open()`. Use `nargs = 0` and the description 'Show the tokens SpecForge itself used'.
-- [ ] T015 [US2] In `lua/specforge/dashboard.lua`:
+- [X] T014 [P] [US2] Add `:SpecForgeUsage` to `plugin/specforge.lua`, calling `require('specforge.usage').open()`. Use `nargs = 0` and the description 'Show the tokens SpecForge itself used'.
+- [X] T015 [US2] In `lua/specforge/dashboard.lua`:
   - map `U` to `require('specforge.usage').open()` with the description 'Open SpecForge model usage';
   - add `U usage` to the key hints (`HINTS`);
   - add a line to the `?` legend.
-- [ ] T016 [US2] Add **V11** (SC-004) to `tests/usage.lua`. Seed records with a fixed `now`:
+- [X] T016 [US2] Add **V11** (SC-004) to `tests/usage.lua`. Seed records with a fixed `now`:
   - more than 8 days, 3 projects (two with the same folder name) and `null`;
   - every kind and every outcome, some with unknown counts;
   - one group where no call reported cache counts (C1);
   - one record that starts at 23:59:59 local time the day before `now`; it counts in `week` and `all`, not in `today` (G1).
 
   Assert `M.totals` against a hand-written table, and assert that the rendered buffer lines contain the expected figures, `unknown: N calls`, `no project`, the full paths of the same-named projects, and the FR-014 first line. Also assert that the group with no cache counts shows `—` and not `0` in those columns (C1), and check the empty-store message.
-- [ ] T017 [US2] Add **V12** (SC-005) to `tests/usage.lua`: write 73,000 seeded lines directly, reset the cache, and assert that `M.open()` (read, totals and render) completes in under 1,000 ms (`vim.uv.hrtime`).
+- [X] T017 [US2] Add **V12** (SC-005) to `tests/usage.lua`: write 73,000 seeded lines directly, reset the cache, and assert that `M.open()` (read, totals and render) completes in under 1,000 ms (`vim.uv.hrtime`).
 
 **Checkpoint:** US2 is complete.
 
@@ -157,14 +157,14 @@ description: "Tasks for Feature 013: SpecForge's internal token counter"
 
 **Independent test:** quickstart V16, and the header figures equal the view's Today figures (V11 data).
 
-- [ ] T018 [US3] In `lua/specforge/dashboard.lua`, add the header line after the Herdr line (the `herdr_line_marks` block in the header section):
+- [X] T018 [US3] In `lua/specforge/dashboard.lua`, add the header line after the Herdr line (the `herdr_line_marks` block in the header section):
   - `SpecForge model calls today: N · in X · out Y`, plus ` · M with unknown tokens` when M > 0;
   - or `SpecForge model calls today: none`.
 
   Use `usage.totals(usage.read().records, os.time()).today`, and `usage.fmt_count(sum, n)` from T013, so a figure no call reported shows `—` (C1).
   - Wrap it in `pcall`. A failure, or `cache.error` being set, shows `SpecForge model calls today: unavailable`, and the dashboard still draws (I1, `contracts/usage-view.md`).
-- [ ] T019 [US3] Redraw after a record. In `lua/specforge/usage.lua`, `M.append` calls `M.on_change` if it is set, scheduled. The dashboard sets `usage.on_change` to its render while it is open, and clears it on close.
-- [ ] T020 [US3] Add **V16** to `tests/observer.lua`, which already opens the dashboard headless:
+- [X] T019 [US3] Redraw after a record. In `lua/specforge/usage.lua`, `M.append` calls `M.on_change` if it is set, scheduled. The dashboard sets `usage.on_change` to its render while it is open, and clears it on close.
+- [X] T020 [US3] Add **V16** to `tests/observer.lua`, which already opens the dashboard headless:
   - with the dashboard open, a fake provider call ends, and the header line changes from `none` to `1 · in … · out …` without a manual refresh;
   - with seeded V11 data, the header figures equal `totals.today`;
   - with two calls today and no usage reported, the header reads `2 · in — · out — · 2 with unknown tokens`, with no `0` (C1).
@@ -179,11 +179,11 @@ description: "Tasks for Feature 013: SpecForge's internal token counter"
 
 **Independent test:** quickstart V15.
 
-- [ ] T021 [US4] Add `M.clear(on_done)` to `lua/specforge/usage.lua`, and map `C` to it in the usage view.
+- [X] T021 [US4] Add `M.clear(on_done)` to `lua/specforge/usage.lua`, and map `C` to it in the usage view.
   - It asks `Delete all N usage records? This cannot be undone. Type clear: ` through `vim.ui.input`.
   - Exactly `clear`: `os.remove(M.file())`, reset the cache, re-render the view, and call `on_change`.
   - Anything else or nil: `Usage records kept.`, with nothing changed.
-- [ ] T022 [US4] Add **V15** to `tests/usage.lua`, with a stubbed `vim.ui.input`:
+- [X] T022 [US4] Add **V15** to `tests/usage.lua`, with a stubbed `vim.ui.input`:
   - `clear` deletes the file, and the view shows the empty message;
   - `nope` and nil leave the file byte-identical;
   - after clearing, a new call creates a fresh file with one record.
@@ -194,20 +194,20 @@ description: "Tasks for Feature 013: SpecForge's internal token counter"
 
 ## Phase 7 — Polish and cross-cutting
 
-- [ ] T023 [P] Update `VISION.md` (FR-016, V18):
+- [X] T023 [P] Update `VISION.md` (FR-016, V18):
   - insert `- 013: SpecForge's Internal Token Counter — counts the tokens of SpecForge's own model calls (brief, explanations, judge) by kind and project, locally, with unknown usage never shown as zero.`;
   - renumber Evidence Hooks & Completion Gate to 014.
-- [ ] T024 [P] Update `README.md`:
+- [X] T024 [P] Update `README.md`:
   - a short "Model usage" section: `:SpecForgeUsage`, dashboard `U`, the header line, where records live, what they never contain, and clearing with `C`;
   - in the provider configuration section, the optional `usage` field for custom commands, with the four keys and the rule that unknown is never zero.
-- [ ] T025 Run `tests/offline.sh` and every suite. All pass, and the existing suites' expectations are unmodified (SC-006, V17).
+- [X] T025 Run `tests/offline.sh` and every suite. All pass, and the existing suites' expectations are unmodified (SC-006, V17).
 - [ ] T026 Dogfooding (SC-007), done with the maintainer:
   - use SpecForge with the claude preset for one session, with at least one brief, explanations and the judge in `show` mode;
   - compare one call's figures in the view with that call's `usage` output;
   - confirm the header matches Today.
 
   Record the results in `specs/013-specforge-internal-token-counter/verification.md`.
-- [ ] T027 Create `specs/013-specforge-internal-token-counter/verification.md`. Map FR-001–FR-016 and SC-001–SC-007 to their checks (V1–V18 and the tasks above), with each result and the tested commit (Constitution VI). Record analysis finding G2 (the record write and second stdout decode add under a millisecond per call; not measured) as a note for the maintainer. It is ready for Review 1.
+- [X] T027 Create `specs/013-specforge-internal-token-counter/verification.md`. Map FR-001–FR-016 and SC-001–SC-007 to their checks (V1–V18 and the tasks above), with each result and the tested commit (Constitution VI). Record analysis finding G2 (the record write and second stdout decode add under a millisecond per call; not measured) as a note for the maintainer. It is ready for Review 1.
 
 ---
 

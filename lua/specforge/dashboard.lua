@@ -38,7 +38,7 @@ local M = {}
 -- Two lines, so a normal window shows every key (dogfooding 006 F1).
 local HINTS = {
   '[j/k] move  [Enter] expand/open  [n] new feature  [w] workspace  [A] agent  [X] close ws  [f] focus agent',
-  '[i] inbox  [L] audit  [R] rules  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [?] colours  [q] close',
+  '[i] inbox  [L] audit  [R] rules  [U] usage  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [?] colours  [q] close',
 }
 local MAX_MESSAGES = 40
 
@@ -660,6 +660,13 @@ local function build()
   do
     local hl, hlm = herdr_line_marks()
     add(hl, nil, hlm)
+  end
+  -- Feature 013 (contracts/usage-view.md): today's SpecForge model calls.
+  do
+    local ok, line = pcall(function()
+      return require('specforge.usage').header_line()
+    end)
+    add(ok and line or 'SpecForge model calls today: unavailable')
   end
   -- Feature 012: with the TUI not live, the app's agents get their own line.
   if not herdr_live() and app_observed() and S.agents then
@@ -2378,6 +2385,7 @@ local function create_buffer()
   map('i', function() M.open_inbox() end, 'Open the inbox')
   map('L', function() M.open_audit() end, 'Open the audit trail')
   map('R', function() require('specforge.rules').open_view(dashboard_win()) end, 'Open the reply rules')
+  map('U', function() require('specforge.usage').open() end, 'Open SpecForge model usage')
   map('?', function() M.open_legend() end, 'Show what the colours mean')
   map('q', M.close, 'Close dashboard')
   vim.api.nvim_create_autocmd('BufWipeout', {
@@ -2386,6 +2394,10 @@ local function create_buffer()
     callback = function()
       S.session = S.session + 1 -- invalidate in-flight work
       stop_app_poll()
+      local usage = package.loaded['specforge.usage']
+      if usage then
+        usage.on_change = nil
+      end
       -- Feature 007 (R5): the watcher takes over the connection and the
       -- inbox keeps its items; the inbox and audit views close. Without
       -- watching, the inbox stops as in 006. Closing releases the action
@@ -2437,6 +2449,12 @@ function M.open(on_done)
   S.session = S.session + 1
   S.buf = create_buffer()
   show_in_current_window()
+  -- Feature 013 (US3-3): redraw the header when a usage record is written.
+  require('specforge.usage').on_change = function()
+    if is_open() then
+      render()
+    end
+  end
   reload_membership()
   -- Feature 012 (R4): start on the checkout of Neovim's working folder.
   S.open_cwd = workspaces.canonical(vim.fn.getcwd())

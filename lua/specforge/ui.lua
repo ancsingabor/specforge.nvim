@@ -170,6 +170,7 @@ M.LEGEND = {
   { '[by branch]', nil, "placed by the worktree's branch name" },
   { '[by current feature]', nil, "placed by Spec Kit's current feature in that folder" },
   { 'Herdr: <name>', nil, "the Herdr workspace's own name, when it differs from the feature" },
+  { 'SpecForge model calls today', nil, "SpecForge's own model calls today (not coding agents); U shows totals" },
 }
 
 -- Lines and marks for the legend window.
