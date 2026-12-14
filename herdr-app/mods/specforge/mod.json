@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "SpecForge",
+  "overlay": { "kind": "popup", "at": "top", "width": 1, "height": 1, "frame": "none" },
+  "palette": [
+    { "title": "SpecForge", "command": "mod.open", "args": { "name": "specforge" }, "words": "spec kit dashboard neovim" }
+  ]
+}

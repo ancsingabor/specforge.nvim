@@ -10,6 +10,10 @@ local SOCK = assert(vim.env.HERDR_SOCKET_PATH, 'set HERDR_SOCKET_PATH before loa
 local TMP = vim.fs.dirname(SOCK)
 local STATE = assert(vim.env.XDG_STATE_HOME, 'set XDG_STATE_HOME before loading tests/support.lua')
 assert(SOCK:sub(1, 5) == '/tmp/' or SOCK:sub(1, 13) == '/private/tmp/', 'refusing: socket is not a temporary one: ' .. SOCK)
+-- Feature 012: herdr-core's socket is found from these; cleared so the
+-- dashboard's app-agent read never reaches a real core (constitution V).
+-- With them unset the socket would be under the test's XDG_STATE_HOME.
+vim.env.HC_SOCKET, vim.env.HC_SESSION, vim.env.XDG_RUNTIME_DIR = nil, nil, nil
 
 local registry = require('specforge.registry')
 local dashboard = require('specforge.dashboard')

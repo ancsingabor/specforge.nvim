@@ -1089,6 +1089,59 @@ test('P5: a non-Git Spec Kit folder and a sub-project inside a checkout stay fla
   eq(listed(N), { '001-x' }, 'the non-Git folder lists its features')
 end)
 
+test('P6: the cursor starts on the checkout of the working folder; an unregistered folder gets one notice line', function()
+  local NOTICE = 'This folder is not a registered Spec Kit project: press a to register it'
+  local R = make_checkout('p6', { features = { '001-a' } })
+  local W = T.TMP .. '/wt/p6/001-a'
+  sh(R, 'worktree', 'add', '-q', '-b', '001-a', W)
+  W = uv.fs_realpath(W)
+  register(R)
+  register(W)
+  local home = vim.fn.getcwd()
+  local function open_from(dir)
+    dashboard.close()
+    vim.cmd.cd(dir)
+    open_dashboard()
+    wait_until(function()
+      return S.repos[R] and S.repos[W]
+    end, 5000, 'Git read\n' .. text())
+    dashboard._render()
+    return T.lines()
+  end
+  local ok, err = pcall(function()
+    -- Unregistered folder: one notice line, nothing else changes.
+    local outside = open_from(T.TMP)
+    local n = 0
+    for _, l in ipairs(outside) do
+      n = n + (l == NOTICE and 1 or 0)
+    end
+    eq(n, 1, 'one notice line\n' .. text())
+    local inside = open_from(R)
+    check(not has(NOTICE), 'no notice inside a registered project\n' .. text())
+    -- Observation times may tick over between the two opens.
+    local function untimed(ls)
+      return vim.tbl_map(function(l)
+        return (l:gsub('%d%d:%d%d:%d%d', 'T'))
+      end, ls)
+    end
+    eq(untimed(vim.tbl_filter(function(l)
+      return l ~= NOTICE
+    end, outside)), untimed(inside), 'apart from the notice, the same lines')
+    eq(cursor_row().id, 'p:' .. R, 'the cursor on the main checkout')
+    -- Inside a linked worktree (below its root): the cursor on its row,
+    -- shown inside its expanded project.
+    vim.fn.mkdir(W .. '/specs/001-a', 'p')
+    open_from(W .. '/specs')
+    wait_until(function()
+      return cursor_row() and cursor_row().id == 'p:' .. W
+    end, 5000, 'cursor on the worktree row\n' .. text())
+    eq(cursor_row().kind, 'worktree', 'a worktree row')
+    check(not has(NOTICE), 'no notice inside a worktree')
+  end)
+  vim.cmd.cd(home)
+  assert(ok, err)
+end)
+
 test('P2: a missing worktree stays under its project (Git record, then the cache), else top level; x removes only it', function()
   UI.queue, UI.prompts, UI.unexpected = {}, {}, nil
   local R = make_checkout('p2', { features = { '001-a' } })

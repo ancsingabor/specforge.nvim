@@ -1377,7 +1377,9 @@ local BUSY = { working = true, blocked = true }
 
 --- Close a feature's workspace and remove its linked worktree, keeping the
 --- branch. confirm(name, k) asks the developer and calls k(typed text).
-function M.close(checkout, name, confirm, cb)
+--- other_busy(), optional, names a working or blocked agent Herdr's
+--- snapshot cannot see (Feature 012: one in the Herdr app), or nil.
+function M.close(checkout, name, confirm, cb, other_busy)
   spawn(function()
     local checkouts = registry_paths()
     local repo = read_repo_co(checkout, set_of(checkouts))
@@ -1417,6 +1419,10 @@ function M.close(checkout, name, confirm, cb)
     -- 2 and 3: no working or blocked agent, no changed files. Checked
     -- before the prompt and again after it (Review 1 L1).
     local function blocker(s)
+      local other = other_busy and other_busy()
+      if other then
+        return other
+      end
       for _, p in ipairs(s.panes or {}) do
         if p.workspace_id == ws_id and type(p.agent) == 'string' and BUSY[p.agent_status] then
           local who = agents.sanitize(p.display_agent or p.agent)
