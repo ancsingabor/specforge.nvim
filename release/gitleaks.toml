@@ -1,0 +1,5 @@
+# Fixed gitleaks configuration for release/check.sh (Feature 011, Review 1 S2):
+# the built-in rules only. Configuration inside the scanned repository is
+# never used, so repository content cannot allow a secret.
+[extend]
+useDefault = true

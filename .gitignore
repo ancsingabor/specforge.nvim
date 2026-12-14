@@ -5,6 +5,11 @@ nvim.log
 .DS_Store
 *.swp
 *.tmp
+*.log
+
+# Local secrets (never published; release/check.sh reports tracked ones)
+.env
+.env.*
 
 # Herdr app: written by `herdr-app check` into a mod folder (Feature 012)
 herdr-app/mods/*/gpui-kit.d.ts
