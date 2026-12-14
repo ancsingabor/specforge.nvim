@@ -181,9 +181,54 @@ run "$WORK/c4a.out" "$REWRITE" "$src" "$WORK/out" "Alice" "$NOREPLY"
 exit_is "C4 existing destination refused" 2
 run "$WORK/c4b.out" "$REWRITE" "$src" "$WORK/out3" "Alice" "alice@gmail.test"
 exit_is "C4 non-no-reply address refused" 2
-if [ ! -e "$WORK/out3" ]; then pass "C4 nothing created"; else fail "C4 nothing created" "out3 exists"; fi
+run "$WORK/c4c.out" "$REWRITE" "$src" "$WORK/out4" "Alice" "bob${AT}gmail.com@users.noreply.github.com"
+exit_is "C4 embedded personal address refused (L5)" 2
+run "$WORK/c4d.out" "$REWRITE" "$src" "$src/inside" "Alice" "$NOREPLY"
+exit_is "C4 destination inside the source refused (L6)" 2
+if [ ! -e "$WORK/out3" ] && [ ! -e "$WORK/out4" ] && [ ! -e "$src/inside" ]; then pass "C4 nothing created"; else fail "C4 nothing created" "out3 exists"; fi
 refs_after=$( (git -C "$src" for-each-ref; cat "$src/.git/HEAD") | shasum)
 if [ "$refs_before" = "$refs_after" ]; then pass "C4 source unchanged"; else fail "C4 source unchanged" "changed"; fi
+
+# --- C6 Review 1 regressions (B1, B2, S1–S4) ------------------------------
+c6=$WORK/c6
+scratch_repo "$c6"
+printf 'base\n' >"$c6/main" # a tracked file named like the branch (S1)
+commit "$c6" "base"
+git -C "$c6" checkout -q -b side
+printf 'side\n' >"$c6/side.txt"
+commit "$c6" "side"
+git -C "$c6" checkout -q main
+printf 'main\n' >"$c6/m.txt"
+commit "$c6" "main side"
+git -C "$c6" merge -q --no-ff --no-commit side >/dev/null 2>&1
+printf 'TOKEN=%s\n' "$s_gh" >"$c6/merged.env"
+printf 'Ping %s\n' "$p_mail" >"$c6/merged.md"
+git -C "$c6" add -A
+git -C "$c6" commit -q -m "merge side" # an evil merge (B1)
+git -C "$c6" rm -q merged.env merged.md
+commit "$c6" "drop merged files"
+git -C "$c6" commit -q --allow-empty -m "rotate $s_ak and run in $p_home" # B2, S4
+printf 'TOKEN=%s # gitleaks''":allow"\n' "$s_gh" | tr -d '"' >"$c6/allowed.txt"
+printf '[allowlist]\npaths = ["allowed.txt"]\n' >"$c6/.gitleaks.toml" # S2
+printf '*.md -diff\n' >"$c6/.gitattributes"
+printf 'Mail %s\n' "$p_mail" >"$c6/hidden.md" # S3
+printf 'x\000cd /Us''ers/carol\n' >"$c6/blob.dat" # S3 binary, S4 no slash
+commit "$c6" "more files"
+run "$WORK/c6.out" "$CHECK" --repo "$c6"
+exit_is "C6 exit 1" 1
+expect "C6 secret added by a merge (B1)" "$out" '^open +secret +history +merged\.env[:@ ]'
+expect "C6 e-mail added by a merge (B1)" "$out" '^open +email +history +merged\.md[:@ ]'
+expect "C6 secret in a commit message (B2)" "$out" '^open +secret +history +\(message\)@'
+expect "C6 path in a commit message (S4)" "$out" '^open +path +history +\(message\)@'
+expect "C6 repository config cannot allow a secret (S2)" "$out" '^open +secret +file +allowed\.txt[:@ ]'
+expect "C6 -diff file scanned (S3)" "$out" '^open +email +file +hidden\.md[:@ ]'
+expect "C6 binary file and path without slash (S3, S4)" "$out" '^open +path +file +blob\.dat[:@ ]'
+refute "C6 no git error (S1)" "$out" "ambiguous argument"
+refute "C6 message secret redacted" "$out" "$s_ak"
+mkdir -p "$c6/release"
+printf 'email (message) # all\n' >"$c6/release/accepted.txt"
+run "$WORK/c6b.out" "$CHECK" --repo "$c6"
+exit_is "C6 accepting every message e-mail is an error (L4)" 2
 
 # --- C5 README manual install (US1-2, R7) -----------------------------------
 mkdir -p "$WORK/home" "$WORK/config" "$WORK/data" "$WORK/state"

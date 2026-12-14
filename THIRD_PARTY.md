@@ -19,7 +19,6 @@ These paths sit inside the Spec Kit folders but are SpecForge's own content, und
 Apache License 2.0. `release/check.sh` reads this list.
 
 - `.specify/memory/constitution.md`
-- `.specify/feature.json`
 
 ## MIT License (Spec Kit)
 

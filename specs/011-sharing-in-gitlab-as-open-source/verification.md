@@ -82,3 +82,78 @@ Apache-2.0 text.
 - **SC-001 timing:** someone new follows the README from a clean Neovim config to an open
   dashboard. Minutes: ____ (left for the maintainer).
 - **Documents:** read the README and `CONTRIBUTING.md` against FR-004 to FR-006.
+
+## Independent Review 1
+
+**Reviewer:** an independent agent. It judged only against the 011 documents, the
+constitution and the code, ran scratch repositories with git configuration isolated and
+synthetic authors, used no network, and left the repository unchanged.
+
+**State reviewed:** `96f04d8`, clean tree. `tests/release.sh` 31 ok; `tests/offline.sh`
+exit 0 (29 + 54 + 22 + 19 + 11 + 13, release 31); `release/check.sh --branch HEAD`
+`0 open, 8 accepted, 149 to rewrite`. On the real history it also checked merge
+resolutions (`--remerge-diff`), gitleaks over merges and over all commit messages: nothing
+private, so today's 0 open was correct and the defects below were latent.
+
+**Requirements:** FR-001 to FR-006, FR-008, FR-009, FR-011, FR-012 and SC-002 to SC-005
+met. FR-007 partly met (B1, B2, S1, S3, S4). FR-010 partly met (S5). SC-001: the automated
+part passes; the manual timing is still open (N4).
+
+**Findings:**
+- **B1:** content added in a merge commit was never scanned (`git log -p` and gitleaks show
+  no merge diff).
+- **B2:** secrets in commit messages were not scanned.
+- **S1:** history scanning failed open on git errors (a tracked file named `main` made
+  every `git log` ambiguous, and the check still said 0 open).
+- **S2:** an in-repository `.gitleaks.toml`, `.gitleaksignore` or `gitleaks:allow` comment
+  could silently allow a secret.
+- **S3:** binary files and files marked `-diff` were not scanned for e-mails or paths.
+- **S4:** the path rule needed a trailing `/`, and messages were not scanned for paths.
+- **S5:** `docs/releasing.md` steps 9 (destructive) and 10 (outward) had no [approve];
+  the README commit of step 5 was never checked.
+- **L1:** an added line starting with `++ ` was taken as a file header. **L2:** a file
+  renamed to an artefact name was missed. **L3:** file names with `:`, a space or a tab are
+  misparsed (fails closed). **L4:** accepted lines are coarse (`email (message)` hides every
+  message e-mail). **L5:** `rewrite.sh` accepted an address with a personal address before
+  the no-reply suffix. **L6:** `rewrite.sh` accepted a destination inside the source.
+  **L7:** the artefact list was narrow.
+- **N1:** `rewrite.sh` refuses `--branch HEAD`. **N2:** the file rules read the working
+  tree, so step 1 must run in a checkout of `main`. **N3:** `THIRD_PARTY.md` listed the
+  untracked `.specify/feature.json`. **N4:** SC-001 timing blank.
+
+**Recommendation:** accept after fixes.
+
+**Merge with main (2026-12-14):** main with 012 (SpecForge Mod for the Herdr App) was merged
+into this branch as `53af892`. Conflicts in `.gitignore` and `tests/offline.sh` kept both
+sides; `VISION.md` keeps the 011 line and main's 012 "(done)" line. The merge added 012's
+binary `herdr-app/preview.png`, which S3 is about.
+
+**Fixes after Review 1** (2026-12-14, at the maintainer's go-ahead: B1, B2, S1–S5, L1, L2,
+L5, L6, L7, N1–N3 fixed; L3 accepted because it fails closed; L4 accepted except that an
+`email (message)` line is now refused):
+- **B1:** gitleaks gets `--log-opts "-m …"`, and the own history rules use `git log -p -m`
+  and `-m` for added files, so each merge's changes are scanned.
+- **B2:** the commit messages go through `gitleaks stdin`; a finding is reported as
+  `secret history (message)@<commit>`.
+- **S1:** every git call writes to a file and stops the check with exit 2 on error; the
+  branch is passed as `--end-of-options <branch> --`; `git grep` errors are no longer
+  discarded.
+- **S2:** gitleaks runs with the fixed `release/gitleaks.toml` (default rules only),
+  `--ignore-gitleaks-allow`, an empty ignore file, and `GITLEAKS_CONFIG*` unset.
+- **S3:** `git grep -a --no-textconv` and `git log --text`; the check runs in the C locale
+  so binary content is matched byte-wise.
+- **S4:** the path rule no longer needs a trailing `/`; commit messages are scanned for
+  paths.
+- **S5:** steps 9 and 10 are [approve]; step 5 re-runs step 4. **N1, N2:** stated in
+  `docs/releasing.md` and in `rewrite.sh`'s header.
+- **L1:** file headers are read only between `diff --git` and the first hunk; a trailing tab
+  is stripped. **L2:** `--no-renames` on the added-files log. **L5:** the address must be
+  `[<id>+]<handle>@users.noreply.github.com`. **L6:** a destination inside the source
+  checkout or its Git folder is refused. **L7:** `*.swo`, `*~`, `Session.vim`,
+  `.netrwhist`, `Thumbs.db`, `.idea/` and `.vscode/` added. **N3:** removed from the list.
+- **Tests:** new case C6 (merge-added secret and e-mail, message secret and path, a
+  repository allowlist, a `-diff` file, a binary file with a slash-less path, a file named
+  `main`, a refused `email (message)` line) and two C4 checks (L5, L6).
+- **Runs:** `tests/offline.sh` exit 0, deny profile active: 29 + 54 + 26 + 20 + 11 + 13
+  passed, release suite 44 ok. `release/check.sh --branch HEAD`: `0 open, 8 accepted,
+  159 to rewrite` (the 012 content, including `preview.png`, adds no finding).
