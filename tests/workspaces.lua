@@ -760,6 +760,15 @@ test('U5: no template, turned off, blocked, a failed send: copied with the reaso
   case({ kind = 'claude', start_line = '' }, 'idle', 'start line turned off', { short = 'u-b' })
   case({ kind = 'claude' }, 'blocked', 'the agent was not ready (blocked)', { short = 'u-c' })
   case({ kind = 'claude' }, 'done', 'done: an idle agent in an unfocused pane', { short = 'u-c2', typed = true })
+  -- An idle agent showing a menu: not typed, and the refused screen is saved.
+  F.idle_screen = F.CLAUDE_TRUST_SCREEN
+  local menu = case({ kind = 'claude' }, 'idle', 'the agent is showing a prompt or its input is not empty',
+    { short = 'u-c3' })
+  F.idle_screen = nil
+  local saved = workspaces.start_line_screen_path(menu.name)
+  eq(table.concat(vim.fn.readfile(saved), '\n'), F.CLAUDE_TRUST_SCREEN, 'refused screen saved')
+  eq(vim.uv.fs_stat(saved).mode % 512, tonumber('600', 8), 'saved screen is private')
+  check(start_line_step().skipped:find('screen saved to ' .. saved, 1, true), 'log names the saved screen')
   local out = case({ kind = 'claude' }, 'idle', 'pane_not_found', { short = 'u-d', fail_send = true })
   -- (e) A on an existing feature: nothing typed, nothing copied.
   local W = folder_of(R, out.name)
