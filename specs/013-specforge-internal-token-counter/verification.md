@@ -1,8 +1,8 @@
 # Verification: SpecForge's Internal Token Counter (013)
 
-**Status:** implemented and ready for Review 1. Dogfooding (SC-007, T026) is still open and is done with the maintainer.
+**Status:** implemented, dogfooded with the maintainer (SC-007), and ready for Review 1.
 
-**Tested commit:** `ae3f185`. Neovim 0.12.2, macOS. `tests/offline.sh` exits 0 with network access denied.
+**Tested commit:** `ae3f185`, plus the two view fixes found while dogfooding (see SC-007 below), which are covered by `tests/usage.lua`. Neovim 0.12.2, macOS. `tests/offline.sh` exits 0 with network access denied.
 
 | Suite | Result |
 | --- | --- |
@@ -48,7 +48,15 @@ No existing assertion was changed or removed (SC-006). The diff of the three ext
 | SC-004 | V11: 8 records over 11 days, 3 projects (two named `specforge`, shown with their full paths) and no project, every kind and outcome, compared with hand-written figures. The header equals Today (V11 and V16). | Pass |
 | SC-005 | V12: 73,000 records; `usage.open()` with an empty cache took 160–175 ms across runs. | Pass |
 | SC-006 | Every existing suite passes with its expectations unmodified. | Pass |
-| SC-007 | Dogfooding with the claude preset (T026) | **Open: maintainer** |
+| SC-007 | Dogfooding with the claude preset (T026), 2026-12-14; see below | Pass |
+
+## Dogfooding (SC-007, T026)
+
+On 2026-12-14 the maintainer used SpecForge with the claude preset (claude 2.1.346) for one session. A PATH wrapper logged each call's raw stdout next to the usage store. The session made 8 calls: 2 briefs, 2 word explanations and 3 passage explanations in `gazdapek`, and 1 judge call in `show` mode in `specforge`.
+
+- **Figures:** all 7 calls that finished recorded exactly the four counts in claude's own `usage` (for example, the judge call: in 2, out 566, cache read 1,191, cache write 3,963). The passage cancelled by closing its window was recorded as `cancelled` with no counts, and the view shows it as unknown, not 0.
+- **Header:** the maintainer confirmed that the dashboard header matched the view's Today section (`7 · in 12 · out 3,981 · 1 with unknown tokens` before the judge call) and updated without a refresh.
+- **Fixed while dogfooding:** the view said "unknown: 1 calls", and the column headings of the "by kind" and "by project" tables were left-aligned over right-aligned numbers. Both are fixed: singular "call", and right-aligned headings.
 
 ## Notes for the maintainer
 

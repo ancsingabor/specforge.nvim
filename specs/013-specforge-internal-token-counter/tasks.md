@@ -201,7 +201,7 @@ description: "Tasks for Feature 013: SpecForge's internal token counter"
   - a short "Model usage" section: `:SpecForgeUsage`, dashboard `U`, the header line, where records live, what they never contain, and clearing with `C`;
   - in the provider configuration section, the optional `usage` field for custom commands, with the four keys and the rule that unknown is never zero.
 - [X] T025 Run `tests/offline.sh` and every suite. All pass, and the existing suites' expectations are unmodified (SC-006, V17).
-- [ ] T026 Dogfooding (SC-007), done with the maintainer:
+- [X] T026 Dogfooding (SC-007), done with the maintainer:
   - use SpecForge with the claude preset for one session, with at least one brief, explanations and the judge in `show` mode;
   - compare one call's figures in the view with that call's `usage` output;
   - confirm the header matches Today.

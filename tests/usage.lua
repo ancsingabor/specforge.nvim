@@ -341,7 +341,7 @@ test('V3: a reply without usage is succeeded with no counts; shown as unknown, n
   recs[1].t = nil
   eq(recs[1], { v = 1, project = vim.NIL, kind = 'passage', outcome = 'succeeded' }, 'no counts')
   local lines = table.concat(usage.lines(), '\n')
-  check(lines:find('tokens  in — · out — · cache read — · cache write — · unknown: 1 calls', 1, true),
+  check(lines:find('tokens  in — · out — · cache read — · cache write — · unknown: 1 call', 1, true),
     'the view shows unknown and no zero:\n' .. lines)
 end)
 

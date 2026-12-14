@@ -385,13 +385,11 @@ local function table_lines(title, rows)
     end
   end
   local out = {}
-  for ri, row in ipairs(cells) do
+  for _, row in ipairs(cells) do
     local parts = {}
     for i, c in ipairs(row) do
       local pad = string.rep(' ', widths[i] - vim.fn.strdisplaywidth(c))
       if i == 1 then
-        parts[i] = c .. pad
-      elseif ri == 1 then
         parts[i] = c .. pad
       else
         parts[i] = pad .. c
@@ -415,7 +413,7 @@ local function period_lines(title, p)
   local tokens = string.format('  tokens  in %s · out %s · cache read %s · cache write %s',
     M.fmt_count(p['in'], p.n_in), M.fmt_count(p.out, p.n_out), M.fmt_count(p.cr, p.n_cr), M.fmt_count(p.cw, p.n_cw))
   if p.unknown > 0 then
-    tokens = tokens .. string.format(' · unknown: %s calls', group_digits(p.unknown))
+    tokens = tokens .. string.format(' · unknown: %s %s', group_digits(p.unknown), p.unknown == 1 and 'call' or 'calls')
   end
   lines[#lines + 1] = tokens
   local kinds = {}
