@@ -1721,8 +1721,8 @@ case('014 D3: another live Neovim holds the judge lock, so no judge here; a stal
   local lock = require('specforge.judgelock')
   lock.release()
   local function put_pid(pid)
-    vim.fn.mkdir(vim.fs.dirname(lock.path()), 'p')
-    write(lock.path(), tostring(pid) .. '\n')
+    vim.fn.mkdir(lock.dir(), 'p')
+    write(lock.path(A), tostring(pid) .. '\n')
   end
   setup()
   set_judge({ [A] = { mode = 'show', judge = FAKE } }, { timeout_ms = 500 })
@@ -1734,6 +1734,7 @@ case('014 D3: another live Neovim holds the judge lock, so no judge here; a stal
   eq(#FJ.calls, 0, 'no judge call while another Neovim holds the lock')
   check(waiting(P[1]) and waiting(P[1]).decision == nil, 'listed from the adapter, with no decision')
   eq(it.wparse.source, 'adapter', 'read by the adapter')
+  eq(it.main or it.project, A, 'the lock is the project\'s main checkout')
   -- A process that has exited: its lock is stale and taken over.
   local dead = vim.system({ 'true' })
   local pid = dead.pid
@@ -1742,9 +1743,46 @@ case('014 D3: another live Neovim holds the judge lock, so no judge here; a stal
   finish(P[1], 'LOCK2: I finished another step. Should I continue with the next task?')
   eq(decided(P[1]).outcome, 'proposed', 'this Neovim judges after taking the stale lock')
   eq(#FJ.calls, 1, 'one judge call')
-  eq(vim.trim(read_file(lock.path())), tostring(uv.os_getpid()), 'the lock now names this Neovim')
-  lock.release()
-  check(uv.fs_stat(lock.path()) == nil, 'released: the lock file is gone')
+  eq(vim.trim(read_file(lock.path(A))), tostring(uv.os_getpid()), 'the lock now names this Neovim')
+  -- Review 1 L2: the lock is per project; another project's is untouched.
+  check(uv.fs_stat(lock.path(B)) == nil, 'no lock for a project not judged')
+  -- Review 1 L2: when this Neovim stops watching, it gives the lock up.
+  inbox.stop()
+  check(uv.fs_stat(lock.path(A)) == nil, 'released when watching stops')
+end)
+
+case('014 Review 1 L1: Neovims racing to take over a stale judge lock: exactly one wins', function()
+  local lock = require('specforge.judgelock')
+  local script = T.TMP .. '/judgelock-race.lua'
+  write(script, table.concat({
+    'vim.opt.runtimepath:prepend(' .. vim.inspect(ROOT) .. ')',
+    'local l = require("specforge.judgelock")',
+    'local at = tonumber(os.getenv("RACE_AT"))',
+    'while vim.uv.hrtime() < at do end',
+    'io.stdout:write(tostring(l.acquire("race")) .. "\\n")',
+    'vim.wait(1500)',
+  }, '\n'))
+  for round = 1, 5 do
+    local dead = vim.system({ 'true' })
+    local pid = dead.pid
+    dead:wait()
+    vim.fn.mkdir(lock.dir(), 'p')
+    write(lock.path('race'), tostring(pid) .. '\n')
+    local at = uv.hrtime() + 1500e6
+    local procs = {}
+    for k = 1, 8 do
+      procs[k] = vim.system({ vim.v.progpath, '--headless', '--clean', '-l', script },
+        { text = true, env = { RACE_AT = string.format('%d', at), XDG_STATE_HOME = vim.env.XDG_STATE_HOME } })
+    end
+    local wins = 0
+    for _, pr in ipairs(procs) do
+      if vim.trim(pr:wait().stdout or '') == 'true' then
+        wins = wins + 1
+      end
+    end
+    eq(wins, 1, 'round ' .. round .. ': one holder')
+    os.remove(lock.path('race'))
+  end
 end)
 
 for _, c in ipairs(CASES) do

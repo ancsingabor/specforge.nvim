@@ -2,6 +2,12 @@
 -- tui-plugin.md in specs/014-specforge-as-tui-plugin). Run by bin/open as
 -- `nvim --clean --headless -l`. Keeps a lock folder and panes.json (D4).
 -- Everything Herdr returns is untrusted: only IDs, paths and labels are used.
+-- Review 1 N5: vim.uv and vim.system need Neovim 0.10; say so on older ones.
+if vim.fn.has('nvim-0.10') == 0 then
+  vim.fn.system({ os.getenv('HERDR_BIN_PATH') or 'herdr', 'notification', 'show', 'SpecForge', '--body',
+    'SpecForge needs Neovim 0.10 or newer' })
+  os.exit(0)
+end
 local uv = vim.uv
 
 local BIN = os.getenv('HERDR_BIN_PATH') or 'herdr'
@@ -83,8 +89,12 @@ local function is_main(ws, panes, root)
   end
   for _, p in ipairs(panes) do
     if p.workspace_id == ws.workspace_id then
+      -- Review 1 L3: Git runs only in folders inside the project.
       local cwd = real(p.cwd)
-      local out = cwd and git(cwd, '--show-toplevel', '--git-common-dir')
+      if not cwd or (cwd ~= root and cwd:sub(1, #root + 1) ~= root .. '/') then
+        return false
+      end
+      local out = git(cwd, '--show-toplevel', '--git-common-dir')
       return out ~= nil and real(out[1]) == root and real(vim.fs.dirname(out[2] or '')) == root
     end
   end
@@ -229,7 +239,8 @@ local function run()
     if p.workspace_id == target and p.label == LABEL then
       local res, code = herdr({ 'plugin', 'pane', 'focus', p.pane_id })
       local pp = res and res.plugin_pane
-      log('focus', p.pane_id, code or (type(pp) == 'table' and (pp.plugin_id .. '/' .. pp.entrypoint)) or 'no plugin_pane')
+      log('focus', p.pane_id, code or (type(pp) == 'table' and (tostring(pp.plugin_id) .. '/' .. tostring(pp.entrypoint)))
+        or 'no plugin_pane')
       local mine = type(pp) == 'table' and pp.plugin_id == 'specforge' and pp.entrypoint == 'dashboard'
       local recorded = known[p.pane_id]
       if mine or (code == 'plugin_pane_not_found' and recorded and recorded == p.terminal_id) then

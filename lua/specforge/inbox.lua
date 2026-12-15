@@ -440,7 +440,7 @@ end
 local function judge_on(rec)
   local ok, policy = pcall(require, 'specforge.policy')
   if ok and policy.mode_for(rec.project, rec.main) ~= 'off' then
-    local mine, holder = require('specforge.judgelock').acquire()
+    local mine, holder = require('specforge.judgelock').acquire(rec.main or rec.project)
     if not mine then
       audit.debug('judge left to the SpecForge Neovim with PID ' .. tostring(holder) .. ', ' .. tostring(rec.key))
       return nil
@@ -1962,6 +1962,11 @@ function M.stop()
   local policy = package.loaded['specforge.policy']
   if policy then
     policy.clear()
+  end
+  -- 014 Review 1 L2: a Neovim that no longer watches gives the judge up.
+  local judgelock = package.loaded['specforge.judgelock']
+  if judgelock then
+    judgelock.release()
   end
   M.close_view()
   audit.close_view()

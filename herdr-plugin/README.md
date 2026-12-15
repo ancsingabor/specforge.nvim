@@ -52,10 +52,12 @@ Herdr doesn't sandbox plugins, so here is the full list:
 - `sh`
 - `nvim --clean --headless -l` on the plugin's own script
 - `nvim` with your own configuration, inside the tab
-- `git rev-parse` (read-only)
+- `git rev-parse` (read-only), in the focused workspace's folder and in folders inside the same project
 - `herdr api snapshot`
 - `herdr workspace create`
 - `herdr plugin pane focus`
+- `herdr workspace focus`, only to switch to the main checkout's workspace from another workspace
+- `herdr tab focus`
 - `herdr plugin pane open`
 - `herdr tab rename`
 - `herdr tab close`, only for a leftover SpecForge tab restored after a restart

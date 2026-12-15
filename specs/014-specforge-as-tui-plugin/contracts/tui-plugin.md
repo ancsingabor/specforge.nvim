@@ -38,7 +38,7 @@ Input: `HERDR_PLUGIN_CONTEXT_JSON` (`workspace_id`, `workspace_cwd`) and `herdr 
 3. Resolve the repository root from the focused workspace (R4). If there is no workspace or no folder, or the folder is not in a Git repository, show "SpecForge needs a workspace in a Git repository" and stop.
 3a. **Registered?** The root is registered when SpecForge's record file `stdpath('state')/specforge/projects/<sha256(root)>.json` exists. Computed with `vim.fn.stdpath('state')` and `vim.fn.sha256`, as `lua/specforge/registry.lua` does, on the canonical path. If the root is not registered, the **target workspace** is the focused workspace: go to step 5, and never create or focus another workspace (FR-009, Constitution V). If it is registered and the root folder is missing, show "The main checkout <path> is missing" and stop.
 4. Registered projects only: find the main workspace (`checkout_path` is the root and `is_linked_worktree` is false; for a workspace without provenance, Git in its first pane's folder decides, R4). If there is none, run `herdr workspace create --cwd <root> --label <repo name> --focus`. This is the target workspace. (Q2)
-5. For each pane in the target workspace labelled `SpecForge`, run `herdr plugin pane focus <pane_id>`. The first answer with `plugin_id = specforge` and `entrypoint = dashboard` ends the action: the tab is shown. (FR-005, R3)
+5. If the focused pane is the target workspace's SpecForge pane, stop: it is already shown (D2). Otherwise, for each pane in the target workspace labelled `SpecForge`, run `herdr plugin pane focus <pane_id>`. On the first answer with `plugin_id = specforge` and `entrypoint = dashboard`, show its tab with `herdr workspace focus <target>` (only when the target is not the focused workspace) and `herdr tab focus <tab_id>`, because the TUI's view does not follow `plugin pane focus` (D1). That ends the action. (FR-005, R3)
 5a. **Ownership forgotten, or a leftover after a restart** (R12, D4): Herdr answers `plugin_pane_not_found` both for a live pane after an unlink and relink (or a reinstall) and for a pane restored after a restart. A live pane keeps its `terminal_id`; a restored one gets a new one. So:
    - a pane recorded in `panes.json` with the **same** `terminal_id` is the plugin's live pane: it is shown as in step 5;
    - a pane recorded with a **different** `terminal_id` is a leftover;
@@ -64,6 +64,8 @@ The plugin runs only these:
 - `herdr api snapshot`
 - `herdr workspace create`
 - `herdr plugin pane focus`
+- `herdr workspace focus` (only when the target workspace is not the focused one; D1, D2)
+- `herdr tab focus` (D1)
 - `herdr plugin pane open`
 - `herdr tab rename`
 - `herdr tab close` (restored leftover SpecForge tabs only)
