@@ -71,4 +71,4 @@ It uses no network. It writes nothing except its lock folder under `HERDR_PLUGIN
 - **G1 — one tab per project:** a key press never leaves a project with two SpecForge tabs, as long as the developer has not renamed them. This includes leftovers restored after a restart (step 5a).
 - **G2 — the same session:** a key press with a SpecForge tab present focuses that tab, and the Neovim process is the same one.
 - **G3 — the mod is untouched:** nothing under `herdr-app/` changes. (FR-011)
-- **G4 — the core is unchanged:** SpecForge's Lua code needs no change for the plugin. (R7, FR-007)
+- **G4 — the core is unchanged except for one guard:** SpecForge's Lua code needs no change for the plugin itself. Dogfooding finding D3 added `judgelock.lua`, so that the several SpecForge Neovims that per-project tabs bring run only one judge between them. (R7, FR-007, verification.md D3)

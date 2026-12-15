@@ -884,6 +884,11 @@ do
   if again.pane_id ~= first.pane_id or again.terminal_id ~= first.terminal_id then
     die('the second press did not return to the same pane: ' .. vim.inspect({ first, again }))
   end
+  local s2 = snapshot()
+  if s2.focused_workspace_id ~= wA or s2.focused_tab_id ~= again.tab_id then
+    die('the second press did not focus the SpecForge tab: ' .. tostring(s2.focused_workspace_id) .. ' '
+      .. tostring(s2.focused_tab_id))
+  end
 
   -- 3. FR-008: the isolated HOME has no SpecForge, so the pane says so.
   local screen = ''

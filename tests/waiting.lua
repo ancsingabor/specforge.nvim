@@ -1714,6 +1714,39 @@ case('013 V6: a judged turn adds one judge record for the main checkout; the jud
   end
 end)
 
+-- Feature 014 D3: one judge across SpecForge Neovims
+---------------------------------------------------------------------------
+
+case('014 D3: another live Neovim holds the judge lock, so no judge here; a stale lock is taken over', function()
+  local lock = require('specforge.judgelock')
+  lock.release()
+  local function put_pid(pid)
+    vim.fn.mkdir(vim.fs.dirname(lock.path()), 'p')
+    write(lock.path(), tostring(pid) .. '\n')
+  end
+  setup()
+  set_judge({ [A] = { mode = 'show', judge = FAKE } }, { timeout_ms = 500 })
+  FJ.script = { { match = 'LOCK', result = pick('S1') } }
+  -- The parent process stands in for another SpecForge Neovim: alive, not us.
+  put_pid(uv.os_getppid())
+  local it = finish(P[1], 'LOCK1: I finished the step. Should I continue with the next task?')
+  vim.wait(500)
+  eq(#FJ.calls, 0, 'no judge call while another Neovim holds the lock')
+  check(waiting(P[1]) and waiting(P[1]).decision == nil, 'listed from the adapter, with no decision')
+  eq(it.wparse.source, 'adapter', 'read by the adapter')
+  -- A process that has exited: its lock is stale and taken over.
+  local dead = vim.system({ 'true' })
+  local pid = dead.pid
+  dead:wait()
+  put_pid(pid)
+  finish(P[1], 'LOCK2: I finished another step. Should I continue with the next task?')
+  eq(decided(P[1]).outcome, 'proposed', 'this Neovim judges after taking the stale lock')
+  eq(#FJ.calls, 1, 'one judge call')
+  eq(vim.trim(read_file(lock.path())), tostring(uv.os_getpid()), 'the lock now names this Neovim')
+  lock.release()
+  check(uv.fs_stat(lock.path()) == nil, 'released: the lock file is gone')
+end)
+
 for _, c in ipairs(CASES) do
   T.test(c[1], c[2])
 end

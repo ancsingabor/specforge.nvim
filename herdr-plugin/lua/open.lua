@@ -9,6 +9,11 @@ local STATE_DIR = os.getenv('HERDR_PLUGIN_STATE_DIR')
 local LABEL = 'SpecForge'
 local LOCK_STALE_S = 10
 
+--- One line per decision, kept by Herdr: `herdr plugin log list --plugin specforge`.
+local function log(...)
+  io.stdout:write(table.concat(vim.tbl_map(tostring, { ... }), ' ') .. '\n')
+end
+
 local function notify(body)
   vim.system({ BIN, 'notification', 'show', 'SpecForge', '--body', body }):wait()
 end
@@ -140,7 +145,9 @@ local function run()
   -- The target workspace: the main checkout's for a registered project,
   -- the focused one otherwise (FR-009, Constitution V).
   local target, cwd = focused_ws, focused_cwd
-  if registered(root) then
+  local is_registered = registered(root)
+  log('focused', focused_ws, 'root', root, 'registered', is_registered)
+  if is_registered then
     target, cwd = nil, root
     for _, w in ipairs(workspaces) do
       if is_main(w, panes, root) then
@@ -158,20 +165,37 @@ local function run()
     end
   end
 
+  log('target', target)
   -- Focus the project's SpecForge pane, closing leftovers of a restart (R3, R12).
   local tab_by_id = {}
   for _, t in ipairs(tabs) do
     tab_by_id[t.tab_id] = t
   end
   for _, p in ipairs(panes) do
+    if p.workspace_id == target and p.label == LABEL and p.pane_id == ctx.focused_pane_id then
+      log('already shown', p.pane_id)
+      return
+    end
+  end
+  for _, p in ipairs(panes) do
     if p.workspace_id == target and p.label == LABEL then
       local res, code = herdr({ 'plugin', 'pane', 'focus', p.pane_id })
       local pp = res and res.plugin_pane
+      log('focus', p.pane_id, code or (type(pp) == 'table' and (pp.plugin_id .. '/' .. pp.entrypoint)) or 'no plugin_pane')
       if type(pp) == 'table' and pp.plugin_id == 'specforge' and pp.entrypoint == 'dashboard' then
+        -- plugin pane focus confirms ownership, but the TUI's view does not
+        -- follow it; workspace and tab focus move the view (dogfooding).
+        -- Focusing the workspace that is already focused moved the view to
+        -- another workspace in dogfooding, so only switch when needed.
+        if target ~= focused_ws then
+          must({ 'workspace', 'focus', target })
+        end
+        must({ 'tab', 'focus', p.tab_id })
         return
       end
       local tab = tab_by_id[p.tab_id]
       if code == 'plugin_pane_not_found' and tab and tab.label == LABEL and tab.pane_count == 1 then
+        log('close leftover', p.tab_id)
         must({ 'tab', 'close', p.tab_id })
       end
     end
@@ -181,6 +205,7 @@ local function run()
   local res = must({ 'plugin', 'pane', 'open', '--plugin', 'specforge', '--entrypoint', 'dashboard',
     '--placement', 'tab', '--workspace', target, '--cwd', cwd, '--focus' })
   local pane = type(res.plugin_pane) == 'table' and res.plugin_pane.pane
+  log('opened', type(pane) == 'table' and pane.pane_id)
   if type(pane) == 'table' and type(pane.tab_id) == 'string' then
     must({ 'tab', 'rename', pane.tab_id, LABEL })
   end
@@ -205,11 +230,13 @@ local function take_lock()
   return uv.fs_mkdir(lock, tonumber('700', 8)) and true or false
 end
 if not take_lock() then
+  log('busy: another press is running')
   os.exit(0)
 end
 local okr, err = pcall(run)
 uv.fs_rmdir(lock)
 if not okr then
+  log('stopped:', type(err) == 'table' and err.msg or err)
   if type(err) == 'table' and err.stop then
     if err.msg then
       notify(err.msg)

@@ -19,7 +19,7 @@
 | FR-004 | Q-live-014: the `[[keys.command]]` block read from `herdr-plugin/README.md` reloads with `status: applied` and no diagnostics. The action opens the tab in the main checkout's workspace, from the linked worktree's workspace. | Pass |
 | FR-005 | Q-live-014: a second press gives the same pane and `terminal_id` (G1, G2). Two presses at once give one tab (the lock). The restored leftover tab after a server restart is replaced, leaving one tab (R12). | Pass |
 | FR-006 | Code review: `open.lua` runs only the commands in the contract's list. It never sends input to a pane. | Pass |
-| FR-007 | No core change (R7). The dashboard inside the tab is checked in dogfooding (T013, SC-004). | T013 |
+| FR-007 | The dashboard inside the tab worked in dogfooding: `n`, the inbox answer, the audit trail (T013, SC-004). The core changed only for D3 (the judge lock). | Pass |
 | FR-008 | Neovim missing: `bin/open` run with `PATH=/usr/bin:/bin` and a recording fake `HERDR_BIN_PATH` called `notification show SpecForge --body SpecForge needs Neovim 0.10 or newer` and exited 0 (manual check). SpecForge missing: Q-live-014 reads "SpecForge is not installed in this Neovim" on the pane's screen, and the tab stays open. | Pass |
 | FR-009 | Q-live-014: from a workspace outside Git, no workspace or tab is created. From unregistered `repoB-001`, the tab opens in that workspace, focus stays there, no workspace is created, and `repoB`'s own workspace is left alone. | Pass |
 | FR-010 | `herdr-plugin/README.md` lists every command and says the plugin uses no network. The registry is only read. | Pass |
@@ -34,9 +34,9 @@
 | ID | Check | Result |
 | --- | --- | --- |
 | SC-001 | Q-live-014 (link, no warnings, key block applied). The GitHub install is checked in T013. | Pass (link); T013 |
-| SC-002 | Q-live-014 covers the first press, a repeat and a double press. The 10-press run is in T013. | T013 |
+| SC-002 | Q-live-014, plus well over 10 presses in dogfooding, about 9 of them after fixes D1 and D2 | Pass |
 | SC-003 | Q-live-014 (link and unlink). The GitHub install and uninstall are checked in T013. | Pass (link); T013 |
-| SC-004 | T013 | Open |
+| SC-004 | Dogfooding step 3 | Pass |
 | SC-005 | `git diff main -- herdr-app/` is empty, and Q-live-012 passes. | Pass |
 | SC-006 | Listing checklist below | Open until acceptance |
 | SC-007 | T013 | Open |
@@ -47,6 +47,28 @@
 - [ ] The repository is public, not a fork and not archived. Check this at acceptance.
 - [x] The README has the install line `herdr plugin install ancsingabor/specforge.nvim/herdr-plugin`, the key block, the list of commands and the choice between plugin and mod.
 - [ ] The topic `herdr-plugin` is **waiting for acceptance** (FR-012). Then confirm that the marketplace card appears.
+
+## Dogfooding (T013), 2026-12-15, with the maintainer
+
+Done in the maintainer's own Herdr TUI (0.9.5), with the plugin linked from this worktree and the README's key block (`ctrl+b f`) in their config.
+
+- **Step 1:** link and key block. The first reload reported `partial`, because the `[[keys.command]]` header line was lost when the block was copied into `config.toml`. With the header added, it reported `status: applied` and no diagnostics. The plugin README is correct; the header was simply lost in copying.
+- **Step 2 (SC-002):** the first press, from the `014-specforge-as-tui-plugin` worktree workspace, opened a `SpecForge` tab in specforge's main workspace, with the maintainer's LazyVim and the live dashboard. After fixes D1 and D2, about 9 more presses worked: from the worktree workspace, from other tabs and panes, from a new tab, and double presses. Each showed the same session, the cursor stayed where it was left, and there was never a second tab.
+- **Step 3 (SC-004):** from the specforge tab, `n` on sf-dogfood started `003-014-plugin-check` (worktree, workspace and Claude). A press in its workspace created the `sf-dogfood` main workspace with its own SpecForge tab (the registered-project path). From that tab's inbox, the question "Should the button be blue or green?" was answered `Blue`. It was confirmed, Claude carried on, and the answer was recorded in the audit trail like any other.
+- **Step 4:** `:qa` in a SpecForge tab closed the tab. The next press opened a fresh one.
+- **Step 5 (GitHub install, update and uninstall):** see below.
+
+### Findings and fixes
+
+- **D1 — the screen did not follow `plugin pane focus`.** After the first press, later presses ran and Herdr answered `specforge/dashboard`, but the maintainer's screen stayed where it was. `plugin pane focus` changes Herdr's state, which is all research R3 and Q-live had checked, but the TUI's view does not follow it. **Fix:** the plugin keeps `plugin pane focus` as the ownership check, then runs `workspace focus` and `tab focus`. Q-live-014 now also checks the focused workspace and tab after the second press.
+- **D2 — a press inside the SpecForge tab jumped to another project's tab.** A press in sf-dogfood's SpecForge tab (or from another tab of the same workspace) moved the screen to specforge's SpecForge tab. The plugin had found the right pane (log: `focus w14:p2 specforge/dashboard`). On an isolated server, `plugin pane focus` on a focused pane changes nothing, so the jump came from `workspace focus` on the workspace that was already focused, as seen in the real TUI. **Fix:** a press in the focused SpecForge pane does nothing (`already shown`), and `workspace focus` runs only when the target workspace is not the focused one. Both cases were confirmed by the maintainer.
+- **D3 — every open SpecForge Neovim ran its own judge.** With one tab per project, plus a hand-started dashboard, each turn was judged three times (three `judge` records, three model calls). In auto mode, two Neovims could have replied to the same turn: each re-reads the screen before sending, but two judgements that end at the same moment could both pass that check. Both the "judged once" memory and the send guard lived inside one Neovim. **Fix (core change, so G4 no longer holds, with the maintainer's agreement):** `lua/specforge/judgelock.lua`. The first Neovim that needs the judge creates `stdpath('state')/specforge/judge.lock` with its PID and keeps it until it exits. The other Neovims leave the judge off and list waiting items from the adapter's reading, as with the judge off. A lock whose process is gone is taken over. Test: `tests/waiting.lua` case "014 D3". Dogfooding: after restarting the tabs, one Neovim held the lock (a plugin tab's `nvim`), and the next turn had one judge record.
+  - **To revisit later (maintainer):**
+    - Only the lock holder shows the judge's proposals in its inbox, so in the other tabs, `y` (accept) has nothing to accept.
+    - Which Neovim holds the lock depends on which one needed the judge first.
+    - A PID reused by an unrelated process keeps a stale lock until that process ends.
+    - Alternatives: one SpecForge tab for all projects, a judge per project, or a separate judge process.
+- **Logging:** the action now writes one line per decision to Herdr's plugin log (`herdr plugin log list --plugin specforge`). This is how D1 and D2 were found.
 
 ## Design notes and corrections made at implementation
 
