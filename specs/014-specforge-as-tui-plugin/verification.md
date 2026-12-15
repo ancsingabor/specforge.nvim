@@ -2,12 +2,12 @@
 
 **Status:** implemented (T001–T012). Dogfooding (T013) and Review 1 and Review 2 (T014) are still to come.
 
-**Tested tree:** uncommitted changes on top of `e56294c`, run in the 014 worktree on 2026-12-15. Herdr 0.9.5, Neovim 0.12.2, macOS. Record the commit hash here once the maintainer has the slice committed.
+**Tested commit:** `062ed52`, run on a fresh clone of that commit on 2026-12-15 (T012). Herdr 0.9.5, Neovim 0.12.2, macOS. Before the commit, the same suites also passed twice in the worktree.
 
 | Suite | Result |
 | --- | --- |
 | `sh tests/offline.sh` | exit 0. No suite changed, because the Lua core is unchanged. |
-| `sh tests/herdr_live.sh` | Q-live-005, 006, 007, 008, 012 and 014 ok (`ok (0.9.5)`), on two runs in a row |
+| `sh tests/herdr_live.sh` | Q-live-005, 006, 007, 008, 012 and 014 ok (`ok (0.9.5)`) |
 
 ## Requirements
 

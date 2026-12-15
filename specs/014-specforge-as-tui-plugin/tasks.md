@@ -126,7 +126,7 @@ description: "Tasks for 014: SpecForge as a Herdr TUI Plugin"
 
 ## Phase 6: Polish and verification
 
-- [ ] T012 Run `sh tests/offline.sh` (it must be unchanged and green) and `sh tests/herdr_live.sh` (Q-live-005 to Q-live-014) on a clean checkout of the tested commit. Record the commit, the results and the design notes in `specs/014-specforge-as-tui-plugin/verification.md`, with requirement IDs mapped to the checks as quickstart.md does (Constitution VI).
+- [X] T012 Run `sh tests/offline.sh` (it must be unchanged and green) and `sh tests/herdr_live.sh` (Q-live-005 to Q-live-014) on a clean checkout of the tested commit. Record the commit, the results and the design notes in `specs/014-specforge-as-tui-plugin/verification.md`, with requirement IDs mapped to the checks as quickstart.md does (Constitution VI).
 - [ ] T013 Dogfooding with the maintainer, together (quickstart.md, "Dogfooding", steps 1–6; SC-002, SC-004, SC-007):
   1. Link the plugin from this worktree, add the key block and reload.
   2. Press `prefix+f` 10 times across tabs and workspaces of SpecForge or sf-dogfood.
