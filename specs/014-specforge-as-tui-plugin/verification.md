@@ -89,3 +89,28 @@ Done in the maintainer's own Herdr TUI (0.9.5), with the plugin linked from this
 - **`plugins.json` after unlink:** before the first link the file does not exist. After unlink it holds `[]`. Both are the same empty plugin list, so SC-003 compares the decoded lists.
 - **Lock:** `$HERDR_PLUGIN_STATE_DIR/open.lock` is a `mkdir` lock. If it is held and less than 10 s old, the action exits silently. If it is older, it is treated as stale and taken over. It is removed after the action, including after errors (`pcall`).
 - **Errors:** every expected stop (no Git, a missing main checkout, a Herdr refusal) becomes a Herdr notification. The action always exits 0, so Herdr's plugin log shows `succeeded` even after a notification.
+
+## Independent Review 1
+
+**Reviewer:** an independent agent with no part in writing the slice, judging against the 014 documents, the constitution and the full `git diff main...HEAD`. It ran both test scripts with every `HERDR_*` and `HC_*` variable unset, and raced 10 headless Neovims on `judgelock.acquire()` for 30 rounds under a scratch `XDG_STATE_HOME`. It touched no real Herdr session or state and changed no repository files.
+
+**State reviewed:** `0345660`, clean tree. `sh tests/offline.sh` exited 0: 7 suites, 180 passed (including "014 D3"); release checks ok. `sh tests/herdr_live.sh`: Q-live-005, 006, 007, 008, 012 and 014 ok, `ok (0.9.5)`.
+
+**Verdict:** pass with fixes. FR-001–009 and FR-011–015 pass. FR-010 fails on the README's command list (B1). SC-001–006 pass. SC-007 waits for the maintainer.
+
+**Blockers:**
+- **B1 (FR-010):** the README and the contract's lists of commands leave out `herdr workspace focus` and `herdr tab focus`, which the D1 and D2 fixes added (`open.lua:213`, `215`). Contract step 5 doesn't mention them either. Fix: add both commands to the README, the contract's list and contract step 5.
+
+**Limitations:**
+- **L1 (D3), two Neovims can both take the judge lock:** reading the lock, removing a stale one and creating a new one are separate steps (`judgelock.lua:65-72`). Neovim B, having read the same dead PID, can remove A's fresh lock. A reader can also see an empty lock between `create` and the PID write, and remove it. A probe seeded a dead PID and started 10 Neovims in the same millisecond: 2 of 15 rounds gave two holders. Takeover happens when the old holder exits, which is also when every Neovim handles the same finished turn. Fix: write the PID to a temporary file and `fs_link` it into place (atomic, never empty). To take over a stale lock, rename it to a unique name, then check it again.
+- **L2 (D3), a holder that stops judging keeps the lock:** the lock lasts as long as the process, but judging stops when the dashboard closes with `watch = false`, or when the holder's config has the judge off for a project. No Neovim then judges, and only an `audit.debug` line shows it. Fix: release the lock when feeding stops, or keep it alive with a heartbeat and treat an old lock as stale.
+- **L3 (FR-010), reads beyond the focused workspace's folder:** for workspaces without provenance, `is_main` (`open.lua:84-89`) runs `git rev-parse` in the first pane's folder of other workspaces, unrelated projects included. Fix: only check panes whose resolved cwd is under the root, or document it.
+
+**Notes:**
+- **N1:** D4 cannot close a live Neovim. Closing needs a recorded pane, `plugin_pane_not_found`, a changed terminal ID, the `SpecForge` labels and a tab with a single pane. A missing or corrupt `panes.json` reads as empty, so the worst case is a second tab. The design assumes Herdr changes a terminal ID only on a restart; that is checked for relink and restart only.
+- **N2:** the stale takeover of `open.lock` can race, but only after a press has hung for 10 s or more, because `vim.system():wait()` has no timeout. Low impact.
+- **N3:** "The main checkout … is missing" also stops an unregistered linked worktree whose main checkout is gone, although contract step 3a limits it to registered projects. Harmless.
+- **N4:** a non-string `plugin_id` or `entrypoint` from Herdr makes the log line throw (`open.lua:232`). The `pcall` turns that into a notification. `tostring` both.
+- **N5:** `bin/open` checks that `nvim` exists, not that it is 0.10 or newer. On 0.9 the action fails without a notification.
+- **N6:** PID reuse, non-holders showing no proposals, and which Neovim holds the lock are already in the "to revisit" list. These are trade-offs, not defects.
+- **N7:** checked: the unregistered path (no workspace created or focused), root canonicalisation matching `registry.M.has`, and Herdr arguments always passed as argument lists, never through a shell.
