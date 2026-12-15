@@ -1,6 +1,6 @@
 # Verification: SpecForge as a Herdr TUI Plugin (014)
 
-**Status:** implemented (T001–T012) and dogfooded (T013, fixes D1–D3 in `33b1f68`). Review 1 and Review 2 (T014) are still to come.
+**Status:** implemented (T001–T012), dogfooded (T013; fixes D1–D4) and reviewed twice (T014). Review 2 recommends accepting the slice. The maintainer's decision is pending.
 
 **Tested commit:** `062ed52`, run on a fresh clone of that commit on 2026-12-15 (T012). Herdr 0.9.5, Neovim 0.12.2, macOS. Before the commit, the same suites also passed twice in the worktree.
 
@@ -124,3 +124,22 @@ Done in the maintainer's own Herdr TUI (0.9.5), with the plugin linked from this
 - **N5:** `lua/open.lua` first checks `has('nvim-0.10')`. On an older Neovim, it shows "SpecForge needs Neovim 0.10 or newer" through `vim.fn.system` and stops. Not run on 0.9, because none is installed.
 
 After the fixes, `sh tests/offline.sh` exited 0 (observer 30, reader 55, agents 26, workspaces 20, inbox 11, waiting 16, usage 23; release checks ok), and `sh tests/herdr_live.sh` printed Q-live-005…014 ok.
+
+## Independent Review 2
+
+**Reviewer:** an independent agent with no part in the slice or in Review 1. It read verification.md, the contract, the README, `git diff 0345660..ac0d12c` and the relevant parts of `main...HEAD`. It ran both test scripts with every `HERDR_*` and `HC_*` variable unset, and raced `judgelock.acquire()` across headless Neovims under a scratch `XDG_STATE_HOME`. It touched no real Herdr session or state and changed no repository files.
+
+**State reviewed:** `ac0d12c`, clean tree. `sh tests/offline.sh` exited 0: 181 passed, 0 failed (waiting 16, including "014 D3" and "014 Review 1 L1"); release checks ok. `sh tests/herdr_live.sh`: Q-live-005, 006, 007, 008, 012 and 014 ok, `ok (0.9.5)`.
+
+**Review 1 fixes:**
+- **B1 — confirmed.** Every command run by `bin/open` and `open.lua` is listed in the README (`README.md:52-65`) and the contract. Contract step 5 describes the D1 and D2 focus steps.
+- **L1 — confirmed.** The hard-linked create never leaves an empty lock, and only one link can succeed. Stale replacement is serialised by the `.takeover` folder, which checks again inside. Racing 10 Neovims for 40 rounds with no lock and 40 rounds with a stale lock gave 0 bad rounds. A 5 s-old leftover takeover folder still gave exactly one holder (3 of 6 rounds).
+- **L2 — confirmed.** The lock is per project (`judgelock.lua:27`, `inbox.lua:443`) and is taken only with the judge on. It is released in `inbox.stop()` and on `VimLeavePre`, and only if the file names this PID. A non-holder never reaches `judge_rec`, so it cannot auto-reply. `stop_herdr` is called only from the tests' `M._reset()`.
+- **L3 — confirmed** (`open.lua:93-97`). **N4 — confirmed** (`open.lua:242`). **N5 — confirmed by reading only**; no Neovim 0.9 is installed.
+- **D1, D2, D4 — still hold.** The fix commit doesn't touch them, and Q-live-014 passes, including the unlink-and-relink and restart steps.
+
+**New findings:** no blockers, no limitations.
+- **R-N1:** removing a stale takeover folder is stat-then-rmdir, so after a crash or a stall of more than 5 s inside the mutex, two Neovims could replace the lock at once. That gives two holders for one turn, until the loser's next `acquire()` steps down. During those 5 s no Neovim judges, and finished turns are listed without a judgement. Low impact.
+- **R-N2:** the lock key is `rec.main or rec.project`, and `rec.main` is nil for a worktree's agents until the dashboard's Git reads finish. That normally leaves the judge off for them. Only a worktree path listed in `judge.projects` could make two Neovims use different locks for the same agent. An edge case.
+
+**Recommendation:** accept. R-N1 and R-N2 are recorded as notes, with no fix needed in this slice.
