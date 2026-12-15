@@ -899,6 +899,20 @@ do
     die('no "not installed" message in the SpecForge pane:\n' .. screen)
   end
 
+  -- 3b. D4: after an unlink and relink, Herdr forgets the pane's ownership,
+  -- but the live pane keeps its terminal_id: it is shown again, not closed.
+  json({ 'herdr', 'plugin', 'unlink', 'specforge' })
+  json({ 'herdr', 'plugin', 'link', ROOT .. '/herdr-plugin' })
+  invoke(wA1)
+  local relinked = sf_in(wA)
+  if #relinked ~= 1 or relinked[1].pane_id ~= first.pane_id or relinked[1].terminal_id ~= first.terminal_id then
+    die('after a relink the live SpecForge pane was not kept: ' .. vim.inspect(relinked))
+  end
+  local s3 = snapshot()
+  if s3.focused_workspace_id ~= wA or s3.focused_tab_id ~= first.tab_id then
+    die('after a relink the SpecForge tab was not shown')
+  end
+
   -- 4. Two presses at once: one tab (the R3 lock). Close it first.
   sh({ 'herdr', 'tab', 'close', first.tab_id })
   wait(function()

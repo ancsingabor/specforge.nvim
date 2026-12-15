@@ -1,6 +1,6 @@
 -- specforge.open: show the project's single SpecForge tab (contracts/
 -- tui-plugin.md in specs/014-specforge-as-tui-plugin). Run by bin/open as
--- `nvim --clean --headless -l`. Keeps no state apart from a lock folder.
+-- `nvim --clean --headless -l`. Keeps a lock folder and panes.json (D4).
 -- Everything Herdr returns is untrusted: only IDs, paths and labels are used.
 local uv = vim.uv
 
@@ -105,6 +105,45 @@ local function registered(root)
   return ok and type(rec) == 'table' and rec.schema_version == 1 and rec.path == root
 end
 
+--- The panes this plugin opened: pane_id -> terminal_id, kept in
+--- $HERDR_PLUGIN_STATE_DIR/panes.json (dogfooding finding D4). Herdr forgets
+--- a pane's plugin ownership after an unlink and relink, or a reinstall, but
+--- the live pane keeps its terminal_id. A pane restored after a restart gets
+--- a new one. So only a recorded pane whose terminal_id changed is a leftover.
+local PANES_FILE = (STATE_DIR or '') .. '/panes.json'
+
+local function read_panes()
+  local fd = uv.fs_open(PANES_FILE, 'r', 0)
+  if not fd then
+    return {}
+  end
+  local st = uv.fs_fstat(fd)
+  local data = uv.fs_read(fd, st and st.size or 0, 0)
+  uv.fs_close(fd)
+  local ok, t = pcall(vim.json.decode, data or '')
+  return ok and type(t) == 'table' and t or {}
+end
+
+--- Keep the records of panes still in the snapshot, plus `add`.
+local function write_panes(known, panes, add)
+  local out = {}
+  for _, p in ipairs(panes) do
+    if type(known[p.pane_id]) == 'string' then
+      out[p.pane_id] = known[p.pane_id]
+    end
+  end
+  for k, v in pairs(add or {}) do
+    out[k] = v
+  end
+  local tmp = PANES_FILE .. '.tmp'
+  local fd = uv.fs_open(tmp, 'w', tonumber('600', 8))
+  if fd then
+    uv.fs_write(fd, vim.json.encode(vim.tbl_isempty(out) and vim.empty_dict() or out), 0)
+    uv.fs_close(fd)
+    uv.fs_rename(tmp, PANES_FILE)
+  end
+end
+
 local function snapshot()
   local res = must({ 'api', 'snapshot' })
   local s = type(res.snapshot) == 'table' and res.snapshot or res
@@ -166,6 +205,15 @@ local function run()
   end
 
   log('target', target)
+  local known = read_panes()
+  local function show(p)
+    -- The TUI's view does not follow plugin pane focus (D1), and focusing
+    -- the workspace already focused moved the view away (D2).
+    if target ~= focused_ws then
+      must({ 'workspace', 'focus', target })
+    end
+    must({ 'tab', 'focus', p.tab_id })
+  end
   -- Focus the project's SpecForge pane, closing leftovers of a restart (R3, R12).
   local tab_by_id = {}
   for _, t in ipairs(tabs) do
@@ -182,21 +230,23 @@ local function run()
       local res, code = herdr({ 'plugin', 'pane', 'focus', p.pane_id })
       local pp = res and res.plugin_pane
       log('focus', p.pane_id, code or (type(pp) == 'table' and (pp.plugin_id .. '/' .. pp.entrypoint)) or 'no plugin_pane')
-      if type(pp) == 'table' and pp.plugin_id == 'specforge' and pp.entrypoint == 'dashboard' then
-        -- plugin pane focus confirms ownership, but the TUI's view does not
-        -- follow it; workspace and tab focus move the view (dogfooding).
-        -- Focusing the workspace that is already focused moved the view to
-        -- another workspace in dogfooding, so only switch when needed.
-        if target ~= focused_ws then
-          must({ 'workspace', 'focus', target })
+      local mine = type(pp) == 'table' and pp.plugin_id == 'specforge' and pp.entrypoint == 'dashboard'
+      local recorded = known[p.pane_id]
+      if mine or (code == 'plugin_pane_not_found' and recorded and recorded == p.terminal_id) then
+        if not mine then
+          log('live, ownership forgotten by Herdr', p.pane_id)
         end
-        must({ 'tab', 'focus', p.tab_id })
+        write_panes(known, panes, { [p.pane_id] = p.terminal_id })
+        show(p)
         return
       end
       local tab = tab_by_id[p.tab_id]
-      if code == 'plugin_pane_not_found' and tab and tab.label == LABEL and tab.pane_count == 1 then
+      if code == 'plugin_pane_not_found' and recorded and recorded ~= p.terminal_id
+        and tab and tab.label == LABEL and tab.pane_count == 1 then
         log('close leftover', p.tab_id)
         must({ 'tab', 'close', p.tab_id })
+      elseif code then
+        log('left alone (not known as ours)', p.pane_id)
       end
     end
   end
@@ -206,6 +256,9 @@ local function run()
     '--placement', 'tab', '--workspace', target, '--cwd', cwd, '--focus' })
   local pane = type(res.plugin_pane) == 'table' and res.plugin_pane.pane
   log('opened', type(pane) == 'table' and pane.pane_id)
+  if type(pane) == 'table' and type(pane.pane_id) == 'string' and type(pane.terminal_id) == 'string' then
+    write_panes(known, panes, { [pane.pane_id] = pane.terminal_id })
+  end
   if type(pane) == 'table' and type(pane.tab_id) == 'string' then
     must({ 'tab', 'rename', pane.tab_id, LABEL })
   end

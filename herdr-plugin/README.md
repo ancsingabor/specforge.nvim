@@ -43,7 +43,7 @@ When you press the key in a workspace:
 - **In a Git repository that SpecForge doesn't know yet**: the tab opens in the current workspace, and no other workspace is created or focused. The dashboard then offers to register the project.
 - **Outside a Git repository**: a notification says so, and nothing opens.
 - **If a SpecForge tab already exists** for the project: it is focused, and nothing new opens.
-- **After a Herdr restart**: Herdr restores SpecForge tabs without their Neovim. The next key press closes such a tab and opens a fresh one.
+- **After a Herdr restart**: Herdr restores SpecForge tabs without their Neovim. The next key press closes such a tab and opens a fresh one. It closes only tabs it opened itself and that Herdr has restarted, never a live Neovim.
 
 ## Every command the plugin runs
 
@@ -61,7 +61,7 @@ Herdr doesn't sandbox plugins, so here is the full list:
 - `herdr tab close`, only for a leftover SpecForge tab restored after a restart
 - `herdr notification show`
 
-The plugin uses no network. It writes nothing except a short-lived lock folder under its Herdr state folder. It reads SpecForge's project registry but never writes to it. It never sends input to an agent and never labels a workspace.
+The plugin uses no network. In its Herdr state folder it writes only a short-lived lock folder and `panes.json`, which lists the panes it opened and their terminal IDs, so that it never mistakes a live SpecForge tab for one left over from a restart. It reads SpecForge's project registry but never writes to it. It never sends input to an agent and never labels a workspace.
 
 ## Limitations
 

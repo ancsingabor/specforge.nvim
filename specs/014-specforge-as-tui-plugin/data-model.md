@@ -1,6 +1,6 @@
 # Data Model: SpecForge as a Herdr TUI Plugin
 
-The plugin stores no data. Everything below is read again from Herdr and Git on every key press (Constitution III, research R3).
+The plugin stores almost no data. Everything below is read again from Herdr and Git on every key press (Constitution III, research R3). The exception is `panes.json` (D4, at the end).
 
 ## Project (derived)
 
@@ -38,3 +38,10 @@ absent ──key──▶ open (shown) ──another tab or workspace──▶ o
 ## Lock (transient)
 
 `$HERDR_PLUGIN_STATE_DIR/open.lock/` is created with `mkdir` at the start of an action and removed at its end. A lock older than 10 s counts as stale and is removed.
+
+## Opened panes (`$HERDR_PLUGIN_STATE_DIR/panes.json`, added for dogfooding finding D4)
+
+This maps each pane the plugin opened, by pane ID, to its `terminal_id`. Entries for panes no longer in the snapshot are dropped on the next press. A SpecForge pane that Herdr does not recognise as the plugin's is treated like this:
+- recorded with the same terminal ID: the plugin's live pane, shown;
+- recorded with a different terminal ID: a leftover after a restart, closed;
+- not recorded: left alone.
