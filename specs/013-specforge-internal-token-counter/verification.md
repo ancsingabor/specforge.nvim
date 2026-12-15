@@ -1,6 +1,6 @@
 # Verification: SpecForge's Internal Token Counter (013)
 
-**Status:** implemented, dogfooded with the maintainer (SC-007), and ready for Review 1.
+**Status:** accepted by the maintainer on 2026-12-15, after Review 1 and Review 2. Not yet merged.
 
 **Tested commit:** `ae3f185`, plus the two view fixes found while dogfooding (see SC-007 below), which are covered by `tests/usage.lua`. Neovim 0.12.2, macOS. `tests/offline.sh` exits 0 with network access denied.
 
@@ -91,3 +91,23 @@ On 2026-12-14 the maintainer used SpecForge with the claude preset (claude 2.1.3
 - **L2:** `policy.build_input` sets `project = it.main or it.project`. Regression test "Review 1 L2" asserts the fallback without a main checkout and that the main checkout is still preferred.
 - **N3:** the README now says records hold no file paths "(only the project folder)".
 - Both regression tests fail on `803b833` and pass with the fixes. `tests/offline.sh` exits 0 with the deny profile active: observer 30, reader 55, agents 26, workspaces 20, inbox 11, waiting 14, usage 23; `release.sh` 44 checks ok.
+
+## Independent Review 2
+
+**Reviewer:** a second independent agent with no part in writing the slice or its fixes, confirming only (Constitution VI). Same isolation as Review 1: HOME, every XDG folder and TMPDIR in scratch folders, HERDR_* unset, no network, no model provider, repository unchanged.
+
+**State reviewed:** `e3e1ea4`, clean tree. `tests/offline.sh` exited 0 with the deny profile active: observer 30, reader 55, agents 26, workspaces 20, inbox 11, waiting 14, usage 23; `release.sh` 44 checks ok.
+
+- **L1:** fixed, with a regression test. A real `mkdir` failure (state folder under a regular file) still returns `false` with the error.
+- **L2:** fixed, with a regression test. The project stays out of the judge prompt.
+- **N3:** fixed (wording).
+- **Fail before, pass after:** `tests/usage.lua` on scratch copies of `e3e1ea4`: fixed tree 23/0; both files from `803b833` 21/2 (L1, L2); only `usage.lua` from `803b833` 22/1 (L1); only `policy.lua` from `803b833` 22/1 (L2).
+- **Problems caused by a fix:** none.
+
+**Verdict:** ready for the maintainer's decision.
+
+## Decision
+
+Accepted by the maintainer on 2026-12-15, after Review 1 (`803b833`, pass, no blockers; L1, L2 and N3 fixed in `e3e1ea4`) and Review 2 (`e3e1ea4`, ready for decision). Accepted as recorded: N1 (header recomputes all totals on each redraw), N2 (any unknown count marks the call), N4 (tables show total calls, not by outcome) and N5 (outside in-place truncation; calls cancelled at exit).
+
+Next: merge to main.
