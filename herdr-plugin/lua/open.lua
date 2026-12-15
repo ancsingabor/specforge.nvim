@@ -1,0 +1,221 @@
+-- specforge.open: show the project's single SpecForge tab (contracts/
+-- tui-plugin.md in specs/014-specforge-as-tui-plugin). Run by bin/open as
+-- `nvim --clean --headless -l`. Keeps no state apart from a lock folder.
+-- Everything Herdr returns is untrusted: only IDs, paths and labels are used.
+local uv = vim.uv
+
+local BIN = os.getenv('HERDR_BIN_PATH') or 'herdr'
+local STATE_DIR = os.getenv('HERDR_PLUGIN_STATE_DIR')
+local LABEL = 'SpecForge'
+local LOCK_STALE_S = 10
+
+local function notify(body)
+  vim.system({ BIN, 'notification', 'show', 'SpecForge', '--body', body }):wait()
+end
+
+--- Stop the action with a message (nil: silently).
+local function stop(msg)
+  error({ stop = true, msg = msg }, 0)
+end
+
+--- Run a Herdr command. Returns result or nil, error code. Herdr writes a
+--- result to stdout and an error to stderr.
+local function herdr(args)
+  local cmd = { BIN }
+  vim.list_extend(cmd, args)
+  local r = vim.system(cmd, { text = true }):wait()
+  local out = r.code == 0 and r.stdout or r.stderr
+  local ok, obj = pcall(vim.json.decode, out or '')
+  if not ok or type(obj) ~= 'table' then
+    return nil, 'herdr ' .. args[1] .. ' failed (exit ' .. tostring(r.code) .. ')'
+  end
+  if type(obj.error) == 'table' then
+    return nil, tostring(obj.error.code or 'error')
+  end
+  if r.code ~= 0 or type(obj.result) ~= 'table' then
+    return nil, 'herdr ' .. args[1] .. ' failed (exit ' .. tostring(r.code) .. ')'
+  end
+  return obj.result
+end
+
+--- Like herdr(), but stops the action with the error code.
+local function must(args)
+  local res, code = herdr(args)
+  if not res then
+    stop('Herdr refused "' .. args[1] .. ' ' .. (args[2] or '') .. '": ' .. code)
+  end
+  return res
+end
+
+local function real(path)
+  if type(path) ~= 'string' or path == '' then
+    return nil
+  end
+  return uv.fs_realpath(path)
+end
+
+local function git(cwd, ...)
+  local cmd = { 'git', '-C', cwd, 'rev-parse', '--path-format=absolute', ... }
+  local r = vim.system(cmd, { text = true }):wait()
+  if r.code ~= 0 then
+    return nil
+  end
+  return vim.split(vim.trim(r.stdout), '\n', { plain = true })
+end
+
+--- Root of the repository whose main checkout holds cwd's common Git dir.
+local function root_from_git(cwd)
+  local out = git(cwd, '--git-common-dir')
+  return out and real(vim.fs.dirname(out[1]))
+end
+
+--- Is this workspace the main checkout of root? Uses Herdr's worktree
+--- provenance; without it, asks Git in the workspace's first pane's folder.
+local function is_main(ws, panes, root)
+  local wt = ws.worktree
+  if type(wt) == 'table' and type(wt.checkout_path) == 'string' then
+    return wt.is_linked_worktree == false and real(wt.checkout_path) == root
+  end
+  for _, p in ipairs(panes) do
+    if p.workspace_id == ws.workspace_id then
+      local cwd = real(p.cwd)
+      local out = cwd and git(cwd, '--show-toplevel', '--git-common-dir')
+      return out ~= nil and real(out[1]) == root and real(vim.fs.dirname(out[2] or '')) == root
+    end
+  end
+  return false
+end
+
+--- SpecForge's registry, read-only (lua/specforge/registry.lua, M.has).
+local function registered(root)
+  local file = vim.fn.stdpath('state') .. '/specforge/projects/' .. vim.fn.sha256(root) .. '.json'
+  local fd = uv.fs_open(file, 'r', 0)
+  if not fd then
+    return false
+  end
+  local st = uv.fs_fstat(fd)
+  local data = uv.fs_read(fd, st and st.size or 0, 0)
+  uv.fs_close(fd)
+  local ok, rec = pcall(vim.json.decode, data or '')
+  return ok and type(rec) == 'table' and rec.schema_version == 1 and rec.path == root
+end
+
+local function snapshot()
+  local res = must({ 'api', 'snapshot' })
+  local s = type(res.snapshot) == 'table' and res.snapshot or res
+  return s.workspaces or {}, s.panes or {}, s.tabs or {}
+end
+
+local function run()
+  local ok, ctx = pcall(vim.json.decode, os.getenv('HERDR_PLUGIN_CONTEXT_JSON') or '')
+  if not ok or type(ctx) ~= 'table' then
+    ctx = {}
+  end
+  local focused_ws, focused_cwd = ctx.workspace_id, real(ctx.workspace_cwd)
+  local need_repo = 'SpecForge needs a workspace in a Git repository'
+  if type(focused_ws) ~= 'string' or not focused_cwd then
+    stop(need_repo)
+  end
+  local workspaces, panes, tabs = snapshot()
+
+  -- The project root (research R4).
+  local root_raw
+  local wt = type(ctx.worktree) == 'table' and ctx.worktree or nil
+  for _, w in ipairs(workspaces) do
+    if not wt and w.workspace_id == focused_ws and type(w.worktree) == 'table' then
+      wt = w.worktree
+    end
+  end
+  if wt and type(wt.repo_root) == 'string' then
+    root_raw = wt.repo_root
+  end
+  local root = root_raw and real(root_raw) or root_from_git(focused_cwd)
+  if not root then
+    if root_raw then
+      stop('The main checkout ' .. root_raw .. ' is missing')
+    end
+    stop(need_repo)
+  end
+
+  -- The target workspace: the main checkout's for a registered project,
+  -- the focused one otherwise (FR-009, Constitution V).
+  local target, cwd = focused_ws, focused_cwd
+  if registered(root) then
+    target, cwd = nil, root
+    for _, w in ipairs(workspaces) do
+      if is_main(w, panes, root) then
+        target = w.workspace_id
+        break
+      end
+    end
+    if not target then
+      local res = must({ 'workspace', 'create', '--cwd', root, '--label', vim.fs.basename(root), '--focus' })
+      target = type(res.workspace) == 'table' and res.workspace.workspace_id
+      if type(target) ~= 'string' then
+        stop('Herdr created no workspace for ' .. root)
+      end
+      workspaces, panes, tabs = snapshot()
+    end
+  end
+
+  -- Focus the project's SpecForge pane, closing leftovers of a restart (R3, R12).
+  local tab_by_id = {}
+  for _, t in ipairs(tabs) do
+    tab_by_id[t.tab_id] = t
+  end
+  for _, p in ipairs(panes) do
+    if p.workspace_id == target and p.label == LABEL then
+      local res, code = herdr({ 'plugin', 'pane', 'focus', p.pane_id })
+      local pp = res and res.plugin_pane
+      if type(pp) == 'table' and pp.plugin_id == 'specforge' and pp.entrypoint == 'dashboard' then
+        return
+      end
+      local tab = tab_by_id[p.tab_id]
+      if code == 'plugin_pane_not_found' and tab and tab.label == LABEL and tab.pane_count == 1 then
+        must({ 'tab', 'close', p.tab_id })
+      end
+    end
+  end
+
+  -- Otherwise a new tab (R2).
+  local res = must({ 'plugin', 'pane', 'open', '--plugin', 'specforge', '--entrypoint', 'dashboard',
+    '--placement', 'tab', '--workspace', target, '--cwd', cwd, '--focus' })
+  local pane = type(res.plugin_pane) == 'table' and res.plugin_pane.pane
+  if type(pane) == 'table' and type(pane.tab_id) == 'string' then
+    must({ 'tab', 'rename', pane.tab_id, LABEL })
+  end
+end
+
+-- The lock against double presses (R3).
+if not STATE_DIR or STATE_DIR == '' then
+  notify('SpecForge: HERDR_PLUGIN_STATE_DIR is not set')
+  os.exit(0)
+end
+vim.fn.mkdir(STATE_DIR, 'p')
+local lock = STATE_DIR .. '/open.lock'
+local function take_lock()
+  if uv.fs_mkdir(lock, tonumber('700', 8)) then
+    return true
+  end
+  local st = uv.fs_stat(lock)
+  if st and os.time() - st.mtime.sec < LOCK_STALE_S then
+    return false
+  end
+  uv.fs_rmdir(lock)
+  return uv.fs_mkdir(lock, tonumber('700', 8)) and true or false
+end
+if not take_lock() then
+  os.exit(0)
+end
+local okr, err = pcall(run)
+uv.fs_rmdir(lock)
+if not okr then
+  if type(err) == 'table' and err.stop then
+    if err.msg then
+      notify(err.msg)
+    end
+  else
+    notify('SpecForge: ' .. tostring(err))
+  end
+end
+os.exit(0)

@@ -5,6 +5,9 @@
 # runs tests/herdr_live.lua against it, and stops it again, also on failure.
 # Run after every Herdr or herdr-core upgrade. Skipped when herdr is not
 # installed; Q-live-012 is skipped when hc is not installed.
+# Q-live-014 links herdr-plugin/ under the temporary HOME, so only its
+# plugins.json and config.toml are touched, and restarts the isolated server
+# once; the cleanup's `herdr server stop` stops the restarted one too.
 set -eu
 cd "$(dirname "$0")/.."
 

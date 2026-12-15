@@ -13,7 +13,7 @@ This contract sets out what the plugin declares to Herdr 0.9.5, what it calls in
 | `description` | One line: opens SpecForge's Neovim dashboard for the project, in its own tab | FR-012 |
 | `platforms` | `["macos"]` | FR-003 |
 | `[[actions]]` | `id = "open"`, `title = "Open SpecForge"`, `contexts = ["workspace"]`, `command = ["sh", "bin/open"]` | FR-004 |
-| `[[panes]]` | `id = "dashboard"`, `title = "SpecForge"`, `placement = "tab"`, `command` = `nvim` with the guarded `:SpecForge` (R6) | FR-004, FR-008 |
+| `[[panes]]` | `id = "dashboard"`, `title = "SpecForge"`, `placement = "tab"`, `command` = `nvim -c "lua …"`, running `:SpecForge` if it exists and otherwise putting the "not installed" message in the buffer (R6) | FR-004, FR-008 |
 
 The manifest declares nothing else: no `[[build]]`, `[[startup]]`, `[[events]]`, `[[link_handlers]]` or `[[keys.command]]`. The last is ignored in a manifest anyway (R5).
 
@@ -37,7 +37,7 @@ Input: `HERDR_PLUGIN_CONTEXT_JSON` (`workspace_id`, `workspace_cwd`) and `herdr 
 2. Take the lock (`$HERDR_PLUGIN_STATE_DIR/open.lock`, a `mkdir` lock). If it is held and less than 10 s old, stop silently. (R3)
 3. Resolve the repository root from the focused workspace (R4). If there is no workspace or no folder, or the folder is not in a Git repository, show "SpecForge needs a workspace in a Git repository" and stop.
 3a. **Registered?** The root is registered when SpecForge's record file `stdpath('state')/specforge/projects/<sha256(root)>.json` exists. Computed with `vim.fn.stdpath('state')` and `vim.fn.sha256`, as `lua/specforge/registry.lua` does, on the canonical path. If the root is not registered, the **target workspace** is the focused workspace: go to step 5, and never create or focus another workspace (FR-009, Constitution V). If it is registered and the root folder is missing, show "The main checkout <path> is missing" and stop.
-4. Registered projects only: find the main workspace (`checkout_path` is the root and `is_linked_worktree` is false). If there is none, run `herdr workspace create --cwd <root> --label <repo name> --focus`. This is the target workspace. (Q2)
+4. Registered projects only: find the main workspace (`checkout_path` is the root and `is_linked_worktree` is false; for a workspace without provenance, Git in its first pane's folder decides, R4). If there is none, run `herdr workspace create --cwd <root> --label <repo name> --focus`. This is the target workspace. (Q2)
 5. For each pane in the target workspace labelled `SpecForge`, run `herdr plugin pane focus <pane_id>`. The first answer with `plugin_id = specforge` and `entrypoint = dashboard` ends the action: the tab is shown. (FR-005, R3)
 5a. **Leftovers after a restart** (R12): a pane that answers `plugin_pane_not_found` is closed with `herdr tab close <tab_id>`, but only when all of these hold:
     - its label is `SpecForge`;
@@ -47,7 +47,7 @@ Input: `HERDR_PLUGIN_CONTEXT_JSON` (`workspace_id`, `workspace_cwd`) and `herdr 
 6. Otherwise run `herdr plugin pane open --plugin specforge --entrypoint dashboard --placement tab --workspace <target ws> --cwd <root or focused cwd> --focus`, then `herdr tab rename <new tab> SpecForge`. (FR-004, R2)
 7. Release the lock.
 
-Every Herdr call goes through `$HERDR_BIN_PATH`. Snapshot text is untrusted (Constitution V): the action uses only IDs, paths and labels, and compares paths after resolving symlinks.
+Every Herdr call goes through `$HERDR_BIN_PATH`. Herdr prints a result as JSON on stdout and an error as JSON on stderr, with exit status 1. Snapshot text is untrusted (Constitution V): the action uses only IDs, paths and labels, and compares paths after resolving symlinks.
 
 ## The plugin's effects (what the README lists, FR-010)
 

@@ -57,6 +57,8 @@ The probe plugin had one action, one tab pane and a `[[keys.command]]` block.
 - `w1`: `checkout_path` is `…/repoA`, `is_linked_worktree` is false and `repo_root` is `…/repoA`.
 - `w2`: `checkout_path` is `…/repoA-001`, `is_linked_worktree` is true and `repo_root` is `…/repoA`.
 
+*Corrected at implementation:* a workspace gets this provenance only once its repository has a linked worktree. A plain `workspace create` in a repository without one has no `worktree` field, nor does a plain workspace reopened on a worktree folder. For such a workspace, the plugin asks Git in its first pane's folder: it is the main checkout when `--show-toplevel` and the parent of `--git-common-dir` both resolve to the root.
+
 Paths may be given with or without the `/private` prefix (`/tmp` and `/private/tmp`). They must be compared after resolving symlinks, as 005's `canonical` does.
 
 **Decision**:
@@ -96,10 +98,12 @@ This keeps Constitution V: the plugin opens workspaces only for user-approved pr
 - The pane entrypoint runs Neovim with the user's own configuration, in the project root:
 
 ```
-nvim -c "if exists(':SpecForge') == 2 | SpecForge | else | echo '…' | endif"
+nvim -c "lua if vim.fn.exists(':SpecForge') == 2 then vim.cmd('SpecForge') else <put the message in the buffer> end"
 ```
 
   When SpecForge is missing, the tab stays open and shows the message inside Neovim. Nothing is checked before Neovim starts.
+
+  *Corrected at implementation:* the planned Vimscript form, `if exists(':SpecForge') == 2 | SpecForge | else | echo '…' | endif`, does not work. `:SpecForge` takes the rest of the line (`| else …`) as its argument, and an `echo` is hidden by Neovim's intro screen. Q-live-014 caught both problems.
 
 **Rationale**:
 - Neovim (0.10+) is already SpecForge's runtime and a stated prerequisite, so `nvim -l` adds no dependency. `jq`, Node and Python were rejected because none of them is guaranteed.

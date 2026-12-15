@@ -1,0 +1,22 @@
+id = "specforge"
+name = "SpecForge"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Opens SpecForge's Neovim dashboard for the project, in its own tab"
+platforms = ["macos"]
+
+[[actions]]
+id = "open"
+title = "Open SpecForge"
+contexts = ["workspace"]
+command = ["sh", "bin/open"]
+
+# Pane commands run in the pane's --cwd, not in this folder (research R1).
+[[panes]]
+id = "dashboard"
+title = "SpecForge"
+placement = "tab"
+# Lua, not Vimscript: `if ... | SpecForge | else` would hand "| else ..." to
+# :SpecForge as its argument. Without SpecForge, the message goes into the
+# buffer, because an echo is hidden by Neovim's intro screen.
+command = ["nvim", "-c", "lua if vim.fn.exists(':SpecForge') == 2 then vim.cmd('SpecForge') else vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'SpecForge is not installed in this Neovim: see herdr-plugin/README.md' }) vim.bo.modified = false end"]

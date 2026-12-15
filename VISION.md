@@ -32,7 +32,7 @@ SpecForge should grow into a vendor-agnostic and platform-agnostic hybrid agent 
 - keep shared context in version-controlled specifications and durable artifacts;
 - keep human oversight, bounded autonomy and evidence-based completion wherever the work runs.
 
-GitHub and GitLab are first-class integration targets. They act as remote control planes alongside local orchestration. Platform-specific concepts stay outside the core orchestration domain, so other providers can be added without reshaping SpecForge. Herdr remains the local runtime. Over time it becomes one runtime among several, behind the same boundary: the Herdr TUI is the full local integration, and the Herdr app is read-only (since 012).
+GitHub and GitLab are first-class integration targets. They act as remote control planes alongside local orchestration. Platform-specific concepts stay outside the core orchestration domain, so other providers can be added without reshaping SpecForge. Herdr remains the local runtime. Over time it becomes one runtime among several, behind the same boundary: the Herdr TUI is the full local integration, reachable through SpecForge's Herdr plugin (since 014), and the Herdr app is read-only (since 012).
 
 As an open-source project, SpecForge serves both individual developers and enterprise teams, including self-hosted setups. It respects organizational security policies, access boundaries and data privacy, and stays local-first.
 
@@ -52,7 +52,8 @@ The goal is more than managing several coding agents: to orchestrate a governed,
 - 011: Open-Source Release Readiness (done) — Apache-2.0, README, a release check for secrets and personal data, a proven author-address rewrite; publication on GitHub follows the Herdr gallery mod slice.
 - 012: SpecForge Mod for the Herdr App (done) — a Herdr-app mod (gallery topic `herdr-mod`) that opens SpecForge's Neovim dashboard in a pane, per space; Herdr-app agents show in the dashboard read-only.
 - 013: SpecForge's Internal Token Counter — counts the tokens of SpecForge's own model calls (brief, explanations, judge) by kind and project, locally, with unknown usage never shown as zero.
-- 014: Evidence Hooks & Completion Gate — the requirement-linked evidence contract, the configurable gate and bounded rework, built against a first reference adapter (GitHub Actions and Playwright) kept in a separate repository.
+- 014: SpecForge as a Herdr TUI Plugin — a Herdr TUI plugin (marketplace topic `herdr-plugin`) that opens SpecForge's Neovim dashboard in one tab per project; the app mod (012) stays.
+- 015: Evidence Hooks & Completion Gate — the requirement-linked evidence contract, the configurable gate and bounded rework, built against a first reference adapter (GitHub Actions and Playwright) kept in a separate repository.
 
 These are delivery slices, not a commitment to a fixed implementation architecture. Dogfood each usable slice on SpecForge itself.
 
