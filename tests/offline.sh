@@ -1,7 +1,8 @@
 #!/bin/sh
 # Run the Feature 001 (observer), Features 002–003 (reader), Feature 004
-# (agents), Feature 005 (workspaces), Feature 006 (inbox) and Feature 007
-# (waiting agents and the continue policy) acceptance suites, and the
+# (agents), Feature 005 (workspaces), Feature 006 (inbox), Feature 007
+# (waiting agents and the continue policy) and Feature 013 (SpecForge's own
+# token counter) acceptance suites, and the
 # Feature 011 release-tool suite (tests/release.sh, C1–C5), with network
 # access denied (macOS sandbox-exec).
 # Child editor sessions and git inherit the denial. The one exception is
@@ -9,8 +10,8 @@
 # inbox and waiting suites needs
 # (research R11); internet access stays blocked, as the probe below checks.
 # Exit status: nonzero if any suite fails, or 2 if the deny profile is not
-# effective. The reader and waiting suites use only the local fake provider
-# command.
+# effective. The reader, waiting and usage suites use only the local fake
+# provider command.
 set -eu
 cd "$(dirname "$0")/.."
 profile='(version 1)(allow default)(deny network*)(allow network* (remote unix-socket))'
@@ -38,6 +39,7 @@ sandbox-exec -p "$profile" nvim --headless --clean -l tests/agents.lua || status
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/workspaces.lua || status=$?
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/inbox.lua || status=$?
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/waiting.lua || status=$?
+sandbox-exec -p "$profile" nvim --headless --clean -l tests/usage.lua || status=$?
 sandbox-exec -p "$profile" sh tests/release.sh || status=$?
 if [ -s "$trip/calls" ]; then
   echo "offline: a suite ran the real hc (herdr-core):" >&2

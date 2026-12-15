@@ -15,7 +15,7 @@ function M.judge(input, cb)
       return cb(nil, err or 'no result')
     end
     cb(res)
-  end)
+  end, { project = input.project })
 end
 
 return M

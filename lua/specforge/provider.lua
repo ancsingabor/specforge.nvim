@@ -387,12 +387,55 @@ local function is_wrapper(obj)
   return obj.type == 'result' or obj.structured_output ~= nil or obj.is_error ~= nil
 end
 
+-- Feature 013 (contracts/provider-usage.md): the optional top-level
+-- `usage` object. A count is kept only when it is a whole number from 0 to
+-- 2^53; anything else is unknown (nil), never 0.
+local USAGE_KEYS = {
+  ['in'] = 'input_tokens',
+  out = 'output_tokens',
+  cr = 'cache_read_input_tokens',
+  cw = 'cache_creation_input_tokens',
+}
+M.MAX_COUNT = 2 ^ 53
+
+function M.valid_count(v)
+  return type(v) == 'number' and v == v and v >= 0 and v <= M.MAX_COUNT and math.floor(v) == v
+end
+
+--- The four token counts of a decoded stdout object (wrapper or bare
+--- result): {in=, out=, cr=, cw=}, each a whole number or nil (unknown).
+--- Every other key of `usage` is ignored. Pure.
+function M.usage_of(obj)
+  local u = type(obj) == 'table' and obj.usage or nil
+  if type(u) ~= 'table' then
+    return {}
+  end
+  local out = {}
+  for short, key in pairs(USAGE_KEYS) do
+    if M.valid_count(u[key]) then
+      out[short] = u[key]
+    end
+  end
+  return out
+end
+
 --- Parse provider stdout: the result object itself or a wrapper such as
 --- Claude Code's { is_error, result, structured_output }.
 function M.parse(kind, stdout)
   local obj = decode(stdout)
   if not obj then
     return nil, M.failure(stdout, 'invalid result: provider output is not JSON')
+  end
+  return M.parse_obj(kind, obj)
+end
+
+--- M.parse on an already decoded object (Feature 013: stdout is decoded once).
+function M.parse_obj(kind, obj)
+  if not is_wrapper(obj) then
+    -- Feature 013: a bare result's usage is metadata, never part of the
+    -- result; removed so closed schemas (the judge's) never see it.
+    obj = vim.deepcopy(obj)
+    obj.usage = nil
   end
   if is_wrapper(obj) then
     if obj.is_error then
@@ -572,10 +615,47 @@ local function describe_exit(r)
   return M.failure(msg)
 end
 
+-- Feature 013: provider request kind -> usage record kind.
+M.RECORD_KIND = { brief = 'brief', explanation = 'word', passage = 'passage', judge = 'judge' }
+
 --- Run one request. cb(result | nil, error) is called once on the main loop,
---- unless the handle is cancelled first. Returns a handle with :cancel().
-function M.run(kind, prompt, cb)
+--- unless the handle is cancelled first. Returns a handle with
+--- :cancel(reason). meta = {project = <main checkout>} is optional (Feature
+--- 013). Once the provider process has started, the end of the call appends
+--- one usage record (specforge.usage) before cb; a failure to record never
+--- changes what cb receives.
+function M.run(kind, prompt, cb, meta)
+  -- The start time and project are locals: callers own handle fields
+  -- (reader.lua sets handle.started itself).
+  local started_at = os.time()
+  local project = type(meta) == 'table' and type(meta.project) == 'string' and meta.project or nil
   local handle = { kind = kind, done = false }
+  local function record(res, err)
+    local outcome, counts
+    if handle.cancelled then
+      outcome, counts = handle.cancel_outcome or 'cancelled', {}
+    elseif handle.timed_out then
+      outcome, counts = 'timed out', {}
+    elseif res ~= nil and err == nil then
+      outcome, counts = 'succeeded', handle.usage or {}
+    else
+      outcome, counts = 'failed', handle.usage or {}
+    end
+    local ok, written, werr = pcall(function()
+      return require('specforge.usage').append({
+        t = started_at,
+        project = project,
+        kind = M.RECORD_KIND[kind] or kind,
+        outcome = outcome,
+        ['in'] = counts['in'], out = counts.out, cr = counts.cr, cw = counts.cw,
+      })
+    end)
+    if not ok or not written then
+      pcall(function()
+        require('specforge.audit').debug('usage record not written: ' .. tostring(ok and werr or written))
+      end)
+    end
+  end
   local function finish(res, err)
     if handle.done then
       return
@@ -589,18 +669,23 @@ function M.run(kind, prompt, cb)
     end
     local dir = handle.dir
     handle.dir = nil
+    local started_process = handle.proc ~= nil
     vim.schedule(function()
       cleanup_dir(dir)
+      if started_process then
+        record(res, err)
+      end
       if not handle.cancelled then
         cb(res, err)
       end
     end)
   end
-  function handle:cancel()
+  function handle:cancel(reason)
     if self.done then
       return
     end
     self.cancelled = true
+    self.cancel_outcome = reason == 'timed out' and 'timed out' or 'cancelled'
     if self.proc then
       pcall(self.proc.kill, self.proc, 'sigkill')
     end
@@ -624,11 +709,19 @@ function M.run(kind, prompt, cb)
     if handle.timed_out then
       return
     end
+    -- Feature 013: stdout is decoded once; usage is read on every exit status.
+    local obj = decode(r.stdout)
+    handle.usage = M.usage_of(obj)
     if r.code ~= 0 or (r.signal and r.signal ~= 0) then
       finish(nil, describe_exit(r))
       return
     end
-    local res, perr = M.parse(kind, r.stdout)
+    local res, perr
+    if obj then
+      res, perr = M.parse_obj(kind, obj)
+    else
+      res, perr = M.parse(kind, r.stdout)
+    end
     finish(res, perr)
   end)
   if not ok then

@@ -1330,6 +1330,66 @@ test('Boundary: escaping link and vanished file give item errors; navigation sta
   unlock_all()
 end)
 
+test('013 V16: the header shows today\'s SpecForge model calls and updates when a call ends; U opens the usage view', function()
+  local usage = require('specforge.usage')
+  local provider = require('specforge.provider')
+  usage.reset_cache()
+  local reply = TMP .. '/usage-reply.json'
+  local f = assert(io.open(reply, 'wb'))
+  f:write('{"meaning":"m","equivalent":"e","undetermined":false}')
+  f:close()
+  vim.g.specforge = { provider = { 'sh', ROOT .. '/tests/fixtures/fake_provider.sh' }, provider_timeout_ms = 5000 }
+  vim.env.SPECFORGE_FAKE_REPLY, vim.env.SPECFORGE_FAKE_MODE = reply, 'reply'
+  vim.env.SPECFORGE_FAKE_USAGE = '{"input_tokens":1234,"output_tokens":3,"cache_read_input_tokens":0,'
+    .. '"cache_creation_input_tokens":7}'
+  open_dashboard()
+  local function header()
+    for _, l in ipairs(lines()) do
+      if l:find('^SpecForge model calls today: ') then
+        return l
+      end
+    end
+  end
+  eq(header(), 'SpecForge model calls today: none', 'none at first')
+  check(text():find('[U] usage', 1, true), 'U in the key hints')
+  local done
+  provider.run('explanation', 'Explain.', function()
+    done = true
+  end)
+  wait(function()
+    return done and header() == 'SpecForge model calls today: 1 · in 1,234 · out 3'
+  end, 'the header updated without a refresh: ' .. tostring(header()))
+  -- Two calls without usage: — and the unknown count, never 0 (C1).
+  os.remove(usage.path())
+  usage.reset_cache()
+  usage.append({ t = os.time(), kind = 'word', outcome = 'succeeded' })
+  usage.append({ t = os.time(), kind = 'judge', outcome = 'failed' })
+  wait(function()
+    return header() == 'SpecForge model calls today: 2 · in — · out — · 2 with unknown tokens'
+  end, 'unknown tokens: ' .. tostring(header()))
+  -- Seeded records: the header equals the view's Today figures.
+  usage.append({ t = os.time(), project = '/w/a', kind = 'brief', outcome = 'succeeded', ['in'] = 1000, out = 20,
+    cr = 0, cw = 0 })
+  usage.append({ t = os.time() - 9 * 86400, kind = 'brief', outcome = 'succeeded', ['in'] = 5, out = 5 })
+  local today = usage.totals(usage.read().records, os.time()).today
+  local want = string.format('SpecForge model calls today: %d · in %s · out %s · %d with unknown tokens', today.calls,
+    usage.fmt_count(today['in'], today.n_in), usage.fmt_count(today.out, today.n_out), today.unknown)
+  eq(want, 'SpecForge model calls today: 3 · in 1,000 · out 20 · 2 with unknown tokens', 'today by hand')
+  wait(function()
+    return header() == want
+  end, 'the header equals totals.today: ' .. tostring(header()))
+  -- U opens the usage view; closing the dashboard drops the redraw hook.
+  vim.api.nvim_set_current_win(vim.fn.bufwinid(S.buf))
+  vim.api.nvim_feedkeys('U', 'x', false)
+  check(vim.api.nvim_buf_get_name(0):find('specforge://usage', 1, true), 'U opened the usage view')
+  usage.close_view()
+  check(usage.on_change ~= nil, 'the hook is set while the dashboard is open')
+  dashboard.close()
+  eq(usage.on_change, nil, 'closing the dashboard clears the hook')
+  vim.env.SPECFORGE_FAKE_REPLY, vim.env.SPECFORGE_FAKE_MODE, vim.env.SPECFORGE_FAKE_USAGE = nil, nil, nil
+  vim.g.specforge = nil
+end)
+
 ---------------------------------------------------------------------------
 -- Report
 ---------------------------------------------------------------------------

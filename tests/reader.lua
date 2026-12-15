@@ -2227,6 +2227,52 @@ test('P8: passage validation: undetermined, empty meaning, empty notes dropped, 
   check(not r and err:find("unexpected field 'notes[1].extra'", 1, true), 'extra note field invalid')
 end)
 
+test('013 V1/V7: brief, word and passage each add one usage record for the main checkout; a saved brief adds none', function()
+  local usage = require('specforge.usage')
+  os.remove(usage.path())
+  usage.reset_cache()
+  local function recs()
+    usage.reset_cache()
+    return usage.read().records
+  end
+  local p = std_project()
+  local buf
+  preserving({ p }, 'open spec', function()
+    buf = open_via_dashboard(p, REL)
+  end)
+  fake('reply', explanation('Kiépítés.', 'kiépítés'))
+  preserving({ p }, 'K', function()
+    return explain_word(buf, 'Provisioning')
+  end)
+  fake('reply', brief_reply(), 'BRIEF')
+  preserving({ p }, 'gs', function()
+    return brief_at(buf)
+  end)
+  -- Showing the saved brief again runs no provider and records nothing.
+  local n = #requests()
+  preserving({ p }, 'gs again', function()
+    return brief_at(buf)
+  end)
+  eq(#requests(), n, 'no new request')
+  eq(#recs(), 2, 'no new record')
+  -- A worktree's calls name its main checkout (010 layout cache, R4).
+  local q = passage_project()
+  local layout = require('specforge.layout')
+  vim.fn.mkdir(vim.fs.dirname(layout.file()), 'p')
+  local lf = assert(io.open(layout.file(), 'wb'))
+  lf:write(vim.json.encode({ schema_version = layout.SCHEMA_VERSION,
+    entries = { [q] = { common_dir = '/w/main-of-q/.git', main_checkout = '/w/main-of-q' } } }))
+  lf:close()
+  local pbuf = open_source(q, PREL)
+  fake('reply', passage('Öt másodpercen belül.', {}))
+  highlight(pbuf, 'v', 'copies each', 0, 'resolved by', 7)
+  os.remove(layout.file())
+  eq(vim.tbl_map(function(x)
+    return { x.kind, x.outcome, x.project }
+  end, recs()), { { 'word', 'succeeded', p }, { 'brief', 'succeeded', p },
+    { 'passage', 'succeeded', '/w/main-of-q' } }, 'one record per call, its kind and its main checkout')
+end)
+
 ---------------------------------------------------------------------------
 -- Report
 ---------------------------------------------------------------------------
