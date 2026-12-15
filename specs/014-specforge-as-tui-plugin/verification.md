@@ -1,6 +1,6 @@
 # Verification: SpecForge as a Herdr TUI Plugin (014)
 
-**Status:** implemented (T001–T012). Dogfooding (T013) and Review 1 and Review 2 (T014) are still to come.
+**Status:** implemented (T001–T012) and dogfooded (T013, fixes D1–D3 in `33b1f68`). Review 1 and Review 2 (T014) are still to come.
 
 **Tested commit:** `062ed52`, run on a fresh clone of that commit on 2026-12-15 (T012). Herdr 0.9.5, Neovim 0.12.2, macOS. Before the commit, the same suites also passed twice in the worktree.
 
@@ -14,7 +14,7 @@
 | ID | Check | Result |
 | --- | --- | --- |
 | FR-001 | `herdr-plugin/` is a separate top-level folder. `git diff main -- lua/ plugin/ herdr-app/` is empty. | Pass |
-| FR-002 | Q-live-014: `plugin link` reports `plugin_linked` with no `warnings`. `plugin unlink` leaves `plugins.json` and `config.toml` as before. There is no installer. The GitHub `install`, `update` and `uninstall` are checked in dogfooding (T013). | Pass (link); install in T013 |
+| FR-002 | Q-live-014: `plugin link` reports `plugin_linked` with no `warnings`, and `plugin unlink` leaves `plugins.json` and `config.toml` as before. Dogfooding step 5: GitHub `install`, `update` and `uninstall`. There is no installer. | Pass |
 | FR-003 | Q-live-014: the parsed manifest has `min_herdr_version` 0.9.5 and platforms `["macos"]`. | Pass |
 | FR-004 | Q-live-014: the `[[keys.command]]` block read from `herdr-plugin/README.md` reloads with `status: applied` and no diagnostics. The action opens the tab in the main checkout's workspace, from the linked worktree's workspace. | Pass |
 | FR-005 | Q-live-014: a second press gives the same pane and `terminal_id` (G1, G2). Two presses at once give one tab (the lock). The restored leftover tab after a server restart is replaced, leaving one tab (R12). | Pass |
@@ -33,13 +33,13 @@
 
 | ID | Check | Result |
 | --- | --- | --- |
-| SC-001 | Q-live-014 (link, no warnings, key block applied). The GitHub install is checked in T013. | Pass (link); T013 |
+| SC-001 | Q-live-014 (link, no warnings, key block applied); dogfooding step 5 (GitHub install) | Pass |
 | SC-002 | Q-live-014, plus well over 10 presses in dogfooding, about 9 of them after fixes D1 and D2 | Pass |
-| SC-003 | Q-live-014 (link and unlink). The GitHub install and uninstall are checked in T013. | Pass (link); T013 |
+| SC-003 | Q-live-014 (link and unlink); dogfooding step 5: `config.toml` and `plugins.json` byte-identical before the install and after the uninstall | Pass |
 | SC-004 | Dogfooding step 3 | Pass |
 | SC-005 | `git diff main -- herdr-app/` is empty, and Q-live-012 passes. | Pass |
 | SC-006 | Listing checklist below | Open until acceptance |
-| SC-007 | T013 | Open |
+| SC-007 | Dogfooding done (T013); acceptance after the reviews | Open until acceptance |
 
 ## Listing checklist (SC-006)
 
@@ -56,7 +56,14 @@ Done in the maintainer's own Herdr TUI (0.9.5), with the plugin linked from this
 - **Step 2 (SC-002):** the first press, from the `014-specforge-as-tui-plugin` worktree workspace, opened a `SpecForge` tab in specforge's main workspace, with the maintainer's LazyVim and the live dashboard. After fixes D1 and D2, about 9 more presses worked: from the worktree workspace, from other tabs and panes, from a new tab, and double presses. Each showed the same session, the cursor stayed where it was left, and there was never a second tab.
 - **Step 3 (SC-004):** from the specforge tab, `n` on sf-dogfood started `003-014-plugin-check` (worktree, workspace and Claude). A press in its workspace created the `sf-dogfood` main workspace with its own SpecForge tab (the registered-project path). From that tab's inbox, the question "Should the button be blue or green?" was answered `Blue`. It was confirmed, Claude carried on, and the answer was recorded in the audit trail like any other.
 - **Step 4:** `:qa` in a SpecForge tab closed the tab. The next press opened a fresh one.
-- **Step 5 (GitHub install, update and uninstall):** see below.
+- **Step 5 (GitHub install, update and uninstall; SC-001, SC-003):** the branch was pushed with the maintainer's go-ahead, and the linked plugin was unlinked first, since Herdr refuses an install over a link with the same ID.
+  - `herdr plugin install ancsingabor/specforge.nvim/herdr-plugin --ref 014-specforge-as-tui-plugin --yes` previewed commit `33b1f68` (1 action, 1 pane, no build, startup, event or link-handler commands) and installed it.
+  - A press from the 014 worktree focused the existing SpecForge tab (`focus wX:p5 specforge/dashboard`). The tab opened by the linked copy still counted as the plugin's after the reinstall, so no Neovim was closed.
+  - `herdr plugin update specforge --yes` answered `specforge is already up to date.`
+  - `herdr plugin uninstall specforge` answered `Uninstalled specforge.` It takes no `--yes`.
+  - `config.toml` and `plugins.json` were byte-identical before the install and after the uninstall (`[]`). Herdr's own `plugins/config` and `plugins/github-installations` folders stay, as research R8 expected.
+
+**Verdict:** the maintainer did steps 1–5 together with Claude on 2026-12-15, and all of them passed after fixes D1–D3. SC-007 still needs the maintainer's acceptance, after the reviews.
 
 ### Findings and fixes
 
