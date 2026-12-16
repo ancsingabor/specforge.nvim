@@ -1,6 +1,6 @@
 # Verification: SpecForge as a Herdr TUI Plugin (014)
 
-**Status:** implemented (T001–T012), dogfooded (T013; fixes D1–D4) and reviewed twice (T014). Review 2 recommends accepting the slice. The maintainer's decision is pending.
+**Status:** accepted by the maintainer on 2026-12-16, after dogfooding (T013; fixes D1–D4), Review 1 and Review 2 (T014). Merged into `main`. The `herdr-plugin` topic is added only with the maintainer's go-ahead.
 
 **Tested commit:** `062ed52`, run on a fresh clone of that commit on 2026-12-15 (T012). Herdr 0.9.5, Neovim 0.12.2, macOS. Before the commit, the same suites also passed twice in the worktree.
 
@@ -39,7 +39,7 @@
 | SC-004 | Dogfooding step 3 | Pass |
 | SC-005 | `git diff main -- herdr-app/` is empty, and Q-live-012 passes. | Pass |
 | SC-006 | Listing checklist below | Open until acceptance |
-| SC-007 | Dogfooding done (T013); acceptance after the reviews | Open until acceptance |
+| SC-007 | Dogfooding (T013), then the maintainer's acceptance on 2026-12-16 | Pass |
 
 ## Listing checklist (SC-006)
 
@@ -143,3 +143,12 @@ After the fixes, `sh tests/offline.sh` exited 0 (observer 30, reader 55, agents 
 - **R-N2:** the lock key is `rec.main or rec.project`, and `rec.main` is nil for a worktree's agents until the dashboard's Git reads finish. That normally leaves the judge off for them. Only a worktree path listed in `judge.projects` could make two Neovims use different locks for the same agent. An edge case.
 
 **Recommendation:** accept. R-N1 and R-N2 are recorded as notes, with no fix needed in this slice.
+
+## Acceptance
+
+On 2026-12-16 the maintainer accepted 014 after Review 2. Accepted as recorded:
+- Review 1 notes N2, N3 and N6;
+- Review 2 notes R-N1 and R-N2;
+- the D3 "to revisit later" list (judge lock per project, or one tab for all projects).
+
+Usage decision: the plugin's tabs are the maintainer's only SpecForge. Their Neovim config now loads SpecForge only on `:SpecForge` (`cmd = "SpecForge"` instead of `lazy = false`), so editing Neovims no longer run the watcher or take the judge lock. Agents are started from the dashboard with `n` and `A`.

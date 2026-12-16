@@ -135,7 +135,7 @@ description: "Tasks for 014: SpecForge as a Herdr TUI Plugin"
   5. Install from GitHub, then update and uninstall it. The maintainer picks the source: a pushed feature branch with `--ref`, or `main` after the merge.
 
   Record the verdicts in `verification.md`. Explain each Herdr step to the maintainer as it happens.
-- [ ] T014 Review 1, then Review 2: independent agents, at most two reviews, as the constitution requires. Record them in `verification.md`. After the maintainer accepts the slice and it is merged, add the GitHub topic `herdr-plugin` to `ancsingabor/specforge.nvim`, with the maintainer's go-ahead. Then confirm that the marketplace card appears (SC-006).
+- [X] T014 Review 1, then Review 2: independent agents, at most two reviews, as the constitution requires. Record them in `verification.md`. After the maintainer accepts the slice and it is merged, add the GitHub topic `herdr-plugin` to `ancsingabor/specforge.nvim`, with the maintainer's go-ahead. Then confirm that the marketplace card appears (SC-006).
 
 ---
 
