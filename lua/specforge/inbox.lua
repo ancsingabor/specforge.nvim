@@ -435,10 +435,16 @@ local function place_item(it, v, pl)
 end
 
 --- The judge module when the item's project has the judge on (Feature 007
---- amendment), or nil.
+--- amendment) and this Neovim runs the judge (Feature 014 D3: one judge
+--- across SpecForge Neovims), or nil.
 local function judge_on(rec)
   local ok, policy = pcall(require, 'specforge.policy')
   if ok and policy.mode_for(rec.project, rec.main) ~= 'off' then
+    local mine, holder = require('specforge.judgelock').acquire(rec.main or rec.project)
+    if not mine then
+      audit.debug('judge left to the SpecForge Neovim with PID ' .. tostring(holder) .. ', ' .. tostring(rec.key))
+      return nil
+    end
     return policy
   end
 end
@@ -1956,6 +1962,11 @@ function M.stop()
   local policy = package.loaded['specforge.policy']
   if policy then
     policy.clear()
+  end
+  -- 014 Review 1 L2: a Neovim that no longer watches gives the judge up.
+  local judgelock = package.loaded['specforge.judgelock']
+  if judgelock then
+    judgelock.release()
   end
   M.close_view()
   audit.close_view()

@@ -91,6 +91,19 @@ Configuration lives in `vim.g.specforge` (for example the helper language, the a
 start, the inbox and the judge). See the examples in
 `specs/005-feature-workspaces/quickstart.md` and `specs/007-waiting-agents/quickstart.md`.
 
+## Using SpecForge with Herdr
+
+Herdr has two front ends, and SpecForge has one integration for each:
+
+- **The Herdr TUI** → the [Herdr plugin](herdr-plugin/README.md). This is the full
+  integration: the agent view, the inbox, answering, the judge and feature workspaces. One
+  key opens SpecForge's dashboard in its own tab, one tab per project:
+  `herdr plugin install ancsingabor/specforge.nvim/herdr-plugin`.
+- **The Herdr app** → the [mod](herdr-app/RECIPE.md). It opens the dashboard in a pane;
+  Herdr-app agents show in it read-only.
+
+If you use the TUI, choose the plugin. Choose the mod only for the app.
+
 ## Model usage
 
 SpecForge records each of its own model calls (the file brief, word and passage

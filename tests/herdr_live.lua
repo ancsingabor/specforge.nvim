@@ -6,7 +6,9 @@
 -- line-reading fake agent (Q-live-006), and a finished turn that asks
 -- something, read and replied to (Q-live-007), and text sent with no keys
 -- that waits unsubmitted (Q-live-008), and a Herdr-app agent read from an
--- isolated herdr-core (Q-live-012, Feature 012). Exits nonzero on failure.
+-- isolated herdr-core (Q-live-012, Feature 012), and the Herdr TUI plugin
+-- linked into the isolated HOME (Q-live-014, Feature 014). Exits nonzero on
+-- failure.
 local uv = vim.uv
 local script = debug.getinfo(1, 'S').source:sub(2)
 local ROOT = uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(vim.fn.fnamemodify(script, ':p')))))
@@ -694,6 +696,333 @@ if os.getenv('LIVE_HC') == '1' then
   io.stdout:write('herdr_live: Q-live-012 ok\n')
 else
   io.stdout:write('herdr_live: Q-live-012 skipped (hc not installed)\n')
+end
+
+---------------------------------------------------------------------------
+-- Q-live-014: the Herdr TUI plugin (Feature 014, contracts/tui-plugin.md).
+-- Linked into the isolated HOME only; the maintainer's plugins are never
+-- touched. repoA is registered, repoB is not.
+---------------------------------------------------------------------------
+do
+  local CONFIG = assert(os.getenv('XDG_CONFIG_HOME')) .. '/herdr'
+  if CONFIG:sub(1, #LIVE_TMP) ~= LIVE_TMP then
+    die('refusing to run Q-live-014: Herdr config is not the isolated one: ' .. CONFIG)
+  end
+  local PLUGINS_JSON, CONFIG_TOML = CONFIG .. '/plugins.json', CONFIG .. '/config.toml'
+  local function slurp(path)
+    local fh = io.open(path, 'rb')
+    if not fh then
+      return nil
+    end
+    local s = fh:read('*a')
+    fh:close()
+    return s
+  end
+  local function spit(path, text)
+    vim.fn.mkdir(vim.fs.dirname(path), 'p')
+    local fh = assert(io.open(path, 'wb'))
+    fh:write(text)
+    fh:close()
+  end
+  local function json(args)
+    local r = vim.system(args, { text = true }):wait()
+    local ok, obj = pcall(vim.json.decode, r.stdout or '')
+    if not ok or type(obj) ~= 'table' or type(obj.result) ~= 'table' then
+      die(table.concat(args, ' ') .. ': ' .. (r.stdout or '') .. (r.stderr or ''))
+    end
+    return obj.result
+  end
+  local function new_repo(name)
+    local dir = LIVE_TMP .. '/' .. name
+    vim.fn.mkdir(dir, 'p')
+    sh({ 'git', '-C', dir, 'init', '-q', '-b', 'main' })
+    sh({ 'git', '-C', dir, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false',
+      'commit', '-q', '--allow-empty', '-m', 'init' })
+    return uv.fs_realpath(dir)
+  end
+  local function real(p)
+    return type(p) == 'string' and (uv.fs_realpath(p) or p) or nil
+  end
+  local function worktree(repo, name)
+    local res = json({ 'herdr', 'worktree', 'create', '--cwd', repo, '--branch', name, '--base', 'main',
+      '--path', LIVE_TMP .. '/' .. name, '--label', name, '--no-focus' })
+    return res.workspace.workspace_id
+  end
+  --- Invoke specforge.open with ws focused, and wait until the action ends.
+  local function invoke(ws, n)
+    sh({ 'herdr', 'workspace', 'focus', ws })
+    local ids = {}
+    local procs = {}
+    for i = 1, n or 1 do
+      procs[i] = vim.system({ 'herdr', 'plugin', 'action', 'invoke', 'specforge.open' }, { text = true })
+    end
+    for i, pr in ipairs(procs) do
+      local r = pr:wait()
+      local ok, obj = pcall(vim.json.decode, r.stdout or '')
+      if not ok or type(obj) ~= 'table' or type(obj.result) ~= 'table' then
+        die('plugin action invoke: ' .. (r.stdout or '') .. (r.stderr or ''))
+      end
+      ids[i] = obj.result.log.log_id
+    end
+    for _, id in ipairs(ids) do
+      local log
+      wait(function()
+        for _, l in ipairs(json({ 'herdr', 'plugin', 'log', 'list', '--plugin', 'specforge' }).logs) do
+          if l.log_id == id and l.status ~= 'running' then
+            log = l
+            return true
+          end
+        end
+      end, 15000, 'specforge.open (' .. id .. ') to finish')
+      if log.exit_code ~= 0 then
+        die('specforge.open failed: ' .. vim.inspect(log))
+      end
+    end
+  end
+  local function state()
+    local s = snapshot()
+    local sf = {}
+    for _, p in ipairs(s.panes) do
+      if p.label == 'SpecForge' then
+        sf[#sf + 1] = p
+      end
+    end
+    return s, sf
+  end
+  local function sf_in(ws)
+    local _, sf = state()
+    local out = {}
+    for _, p in ipairs(sf) do
+      if p.workspace_id == ws then
+        out[#out + 1] = p
+      end
+    end
+    return out
+  end
+  --- The main checkout's workspace of repo, from the snapshot.
+  --- Without provenance (a fresh workspace), its first pane's cwd decides.
+  local function main_ws(repo)
+    local s = snapshot()
+    for _, w in ipairs(s.workspaces) do
+      if type(w.worktree) == 'table' then
+        if w.worktree.is_linked_worktree == false and real(w.worktree.checkout_path) == repo then
+          return w.workspace_id
+        end
+      else
+        for _, p in ipairs(s.panes) do
+          if p.workspace_id == w.workspace_id then
+            if real(p.cwd) == repo then
+              return w.workspace_id
+            end
+            break
+          end
+        end
+      end
+    end
+  end
+  --- One SpecForge tab in ws, named SpecForge, holding a live plugin pane.
+  local function one_tab(ws, what)
+    local s = snapshot()
+    local panes = sf_in(ws)
+    if #panes ~= 1 then
+      die(what .. ': expected one SpecForge pane in ' .. ws .. ', got ' .. vim.inspect(panes))
+    end
+    for _, t in ipairs(s.tabs) do
+      if t.tab_id == panes[1].tab_id and (t.label ~= 'SpecForge' or t.pane_count ~= 1) then
+        die(what .. ': the SpecForge tab is ' .. vim.inspect(t))
+      end
+    end
+    local r = vim.system({ 'herdr', 'plugin', 'pane', 'focus', panes[1].pane_id }, { text = true }):wait()
+    if not (r.stdout or ''):find('"plugin_id":"specforge"', 1, true) then
+      die(what .. ': the SpecForge pane is not the plugin\'s: ' .. (r.stdout or ''))
+    end
+    return panes[1]
+  end
+
+  -- Link, and add the README's key block (US2, FR-004).
+  local plugins_before, config_before = slurp(PLUGINS_JSON), slurp(CONFIG_TOML)
+  local linked = json({ 'herdr', 'plugin', 'link', ROOT .. '/herdr-plugin' })
+  if linked.type ~= 'plugin_linked' or (linked.warnings and #linked.warnings > 0)
+    or linked.plugin.min_herdr_version ~= '0.9.5' or not vim.deep_equal(linked.plugin.platforms, { 'macos' }) then
+    die('plugin link: ' .. vim.inspect(linked))
+  end
+  local readme = assert(slurp(ROOT .. '/herdr-plugin/README.md'), 'herdr-plugin/README.md missing')
+  local block = readme:match('```toml\n(%[%[keys%.command%]%].-)```')
+  if not block then
+    die('no [[keys.command]] block in herdr-plugin/README.md')
+  end
+  local config_with = (config_before or '') .. '\n' .. block
+  spit(CONFIG_TOML, config_with)
+  local reloaded = json({ 'herdr', 'server', 'reload-config' })
+  if reloaded.status ~= 'applied' or (reloaded.diagnostics and #reloaded.diagnostics > 0) then
+    die('reload-config with the key block: ' .. vim.inspect(reloaded))
+  end
+
+  local repoA = new_repo('repoA')
+  assert(require('specforge.registry').add(repoA))
+  local wA = json({ 'herdr', 'workspace', 'create', '--cwd', repoA, '--label', 'repoA', '--no-focus' })
+    .workspace.workspace_id
+  local wA1 = worktree(repoA, 'repoA-001')
+
+  -- 1. From the linked worktree: the tab opens in the main checkout's workspace.
+  invoke(wA1)
+  local s1 = snapshot()
+  if s1.focused_workspace_id ~= wA then
+    die('specforge.open did not focus repoA\'s workspace: ' .. tostring(s1.focused_workspace_id))
+  end
+  local first = one_tab(wA, 'first press')
+  if real(first.cwd) ~= repoA then
+    die('the SpecForge pane does not run in repoA: ' .. tostring(first.cwd))
+  end
+  if #sf_in(wA1) ~= 0 then
+    die('a SpecForge tab opened in the linked worktree\'s workspace')
+  end
+
+  -- 2. Again: the same pane, the same process (G1, G2).
+  invoke(wA1)
+  local again = one_tab(wA, 'second press')
+  if again.pane_id ~= first.pane_id or again.terminal_id ~= first.terminal_id then
+    die('the second press did not return to the same pane: ' .. vim.inspect({ first, again }))
+  end
+  local s2 = snapshot()
+  if s2.focused_workspace_id ~= wA or s2.focused_tab_id ~= again.tab_id then
+    die('the second press did not focus the SpecForge tab: ' .. tostring(s2.focused_workspace_id) .. ' '
+      .. tostring(s2.focused_tab_id))
+  end
+
+  -- 3. FR-008: the isolated HOME has no SpecForge, so the pane says so.
+  local screen = ''
+  if not vim.wait(10000, function()
+    screen = sh({ 'herdr', 'pane', 'read', first.pane_id, '--source', 'visible' })
+    return screen:find('SpecForge is not installed in this Neovim', 1, true) ~= nil
+  end, 200) then
+    die('no "not installed" message in the SpecForge pane:\n' .. screen)
+  end
+
+  -- 3b. D4: after an unlink and relink, Herdr forgets the pane's ownership,
+  -- but the live pane keeps its terminal_id: it is shown again, not closed.
+  json({ 'herdr', 'plugin', 'unlink', 'specforge' })
+  json({ 'herdr', 'plugin', 'link', ROOT .. '/herdr-plugin' })
+  invoke(wA1)
+  local relinked = sf_in(wA)
+  if #relinked ~= 1 or relinked[1].pane_id ~= first.pane_id or relinked[1].terminal_id ~= first.terminal_id then
+    die('after a relink the live SpecForge pane was not kept: ' .. vim.inspect(relinked))
+  end
+  local s3 = snapshot()
+  if s3.focused_workspace_id ~= wA or s3.focused_tab_id ~= first.tab_id then
+    die('after a relink the SpecForge tab was not shown')
+  end
+
+  -- 4. Two presses at once: one tab (the R3 lock). Close it first.
+  sh({ 'herdr', 'tab', 'close', first.tab_id })
+  wait(function()
+    return #sf_in(wA) == 0
+  end, 5000, 'the SpecForge tab to close')
+  invoke(wA1, 2)
+  vim.wait(500)
+  one_tab(wA, 'two presses at once')
+
+  -- 5. The main workspace closed: it is recreated, with one tab. Herdr closes
+  -- a main workspace only with its linked worktrees (--group), so repoA-001
+  -- is reopened as a plain workspace, which may have no worktree provenance.
+  sh({ 'herdr', 'workspace', 'close', wA, '--group' })
+  wait(function()
+    return not main_ws(repoA)
+  end, 5000, 'repoA\'s workspace to close')
+  wA1 = json({ 'herdr', 'workspace', 'create', '--cwd', LIVE_TMP .. '/repoA-001', '--label', 'repoA-001',
+    '--no-focus' }).workspace.workspace_id
+  invoke(wA1)
+  local wA2
+  wait(function()
+    wA2 = main_ws(repoA)
+    return wA2
+  end, 5000, 'repoA\'s workspace recreated')
+  one_tab(wA2, 'recreated workspace')
+
+  -- 6. Outside Git: nothing is created (FR-009).
+  local plain = LIVE_TMP .. '/q014-plain'
+  vim.fn.mkdir(plain, 'p')
+  local wP = json({ 'herdr', 'workspace', 'create', '--cwd', plain, '--no-focus' }).workspace.workspace_id
+  local before = snapshot()
+  invoke(wP)
+  local after = snapshot()
+  if #after.workspaces ~= #before.workspaces or #after.tabs ~= #before.tabs then
+    die('specforge.open outside Git created a workspace or tab')
+  end
+
+  -- 7. An unregistered repository: the focused workspace, nothing else (FR-009).
+  local repoB = new_repo('repoB')
+  local wB1 = worktree(repoB, 'repoB-001')
+  -- herdr worktree create opens repoB's own workspace too; it stays as it is.
+  local nws, wB = #snapshot().workspaces, main_ws(repoB)
+  invoke(wB1)
+  one_tab(wB1, 'unregistered repoB')
+  if #snapshot().workspaces ~= nws or main_ws(repoB) ~= wB or (wB and #sf_in(wB) > 0) then
+    die('specforge.open touched another workspace for unregistered repoB: ' .. vim.inspect(snapshot().workspaces))
+  end
+  if snapshot().focused_workspace_id ~= wB1 then
+    die('specforge.open moved focus away from repoB-001')
+  end
+
+  -- 8. After a server restart, the restored leftover tab is replaced (R12).
+  sh({ 'herdr', 'server', 'stop' })
+  wait(function()
+    return not uv.fs_stat(SOCK)
+  end, 10000, 'the server to stop')
+  vim.system({ 'herdr', 'server' }, { detach = true, stdout = false, stderr = false })
+  wait(function()
+    return uv.fs_stat(SOCK) ~= nil
+  end, 10000, 'the server to start again')
+  local wA3, wA1r
+  local restored = vim.wait(10000, function()
+    wA3 = main_ws(repoA)
+    local w = find_ws(function(w)
+      return w.label == 'repoA-001'
+    end)
+    wA1r = w and w.workspace_id
+    return wA3 and wA1r and #sf_in(wA3) == 1
+  end, 100)
+  if not restored then
+    local rs = snapshot()
+    die('the session was not restored with its leftover SpecForge pane: ' .. vim.inspect({ main = wA3,
+      linked = wA1r, workspaces = rs.workspaces, panes = vim.tbl_map(function(p)
+        return { p.pane_id, p.label, p.cwd }
+      end, rs.panes) }))
+  end
+  local leftover = sf_in(wA3)[1]
+  invoke(wA1r)
+  local fresh = one_tab(wA3, 'after a restart')
+  if fresh.pane_id == leftover.pane_id then
+    die('the leftover pane was kept after a restart')
+  end
+
+  -- 9. Unlink: plugins.json and config.toml as before (SC-003).
+  json({ 'herdr', 'plugin', 'unlink', 'specforge' })
+  if slurp(CONFIG_TOML) ~= config_with then
+    die('config.toml changed while the plugin was linked')
+  end
+  if config_before then
+    spit(CONFIG_TOML, config_before)
+  else
+    os.remove(CONFIG_TOML)
+  end
+  json({ 'herdr', 'server', 'reload-config' })
+  -- Herdr writes [] once a plugin was linked; a missing file is the same
+  -- empty plugin list.
+  local function plugin_list(text)
+    local ok, v = pcall(vim.json.decode, text or '[]')
+    return ok and v or text
+  end
+  local plugins_after = slurp(PLUGINS_JSON)
+  local pb, pa = plugin_list(plugins_before), plugin_list(plugins_after)
+  local empty = function(v)
+    return type(v) == 'table' and next(v) == nil
+  end
+  if not (vim.deep_equal(pb, pa) or (empty(pb) and empty(pa))) then
+    die('plugins.json differs after unlink:\nbefore: ' .. tostring(plugins_before) .. '\nafter:  '
+      .. tostring(plugins_after))
+  end
+  io.stdout:write('herdr_live: Q-live-014 ok\n')
 end
 
 io.stdout:write('herdr_live: ok (' .. version .. ')\n')
