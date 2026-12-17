@@ -1,11 +1,14 @@
 -- specforge.open: show the project's single SpecForge tab (contracts/
--- tui-plugin.md in specs/014-specforge-as-tui-plugin). Run by bin/open as
+-- tui-plugin.md in specs/014-specforge-as-tui-plugin, with the changes in
+-- specs/015-specforge-pane-revinements). Run by bin/open as
 -- `nvim --clean --headless -l`. Keeps a lock folder and panes.json (D4).
 -- Everything Herdr returns is untrusted: only IDs, paths and labels are used.
 -- Review 1 N5: vim.uv and vim.system need Neovim 0.10; say so on older ones.
 if vim.fn.has('nvim-0.10') == 0 then
-  vim.fn.system({ os.getenv('HERDR_BIN_PATH') or 'herdr', 'notification', 'show', 'SpecForge', '--body',
-    'SpecForge needs Neovim 0.10 or newer' })
+  local bin, msg = os.getenv('HERDR_BIN_PATH') or 'herdr', 'SpecForge needs Neovim 0.10 or newer'
+  vim.fn.system({ bin, 'notification', 'show', 'SpecForge', '--body', msg })
+  vim.fn.system({ bin, 'plugin', 'pane', 'open', '--plugin', 'specforge', '--entrypoint', 'message', '--env',
+    'SPECFORGE_MESSAGE=' .. msg })
   os.exit(0)
 end
 local uv = vim.uv
@@ -18,10 +21,6 @@ local LOCK_STALE_S = 10
 --- One line per decision, kept by Herdr: `herdr plugin log list --plugin specforge`.
 local function log(...)
   io.stdout:write(table.concat(vim.tbl_map(tostring, { ... }), ' ') .. '\n')
-end
-
-local function notify(body)
-  vim.system({ BIN, 'notification', 'show', 'SpecForge', '--body', body }):wait()
 end
 
 --- Stop the action with a message (nil: silently).
@@ -47,6 +46,20 @@ local function herdr(args)
     return nil, 'herdr ' .. args[1] .. ' failed (exit ' .. tostring(r.code) .. ')'
   end
   return obj.result
+end
+
+--- Show a stop's message: Herdr's notification, which Herdr shows only with
+--- [ui.toast] delivery set (015 research R3), then the message popup (R4).
+local function show(body)
+  local res, code = herdr({ 'notification', 'show', 'SpecForge', '--body', body })
+  if res and res.shown == false then
+    log('notification not shown:', tostring(res.reason))
+  elseif not res then
+    log('notification failed:', code)
+  end
+  local _, pcode = herdr({ 'plugin', 'pane', 'open', '--plugin', 'specforge', '--entrypoint', 'message',
+    '--env', 'SPECFORGE_MESSAGE=' .. body })
+  log(pcode and ('popup failed: ' .. pcode) or 'popup ok')
 end
 
 --- Like herdr(), but stops the action with the error code.
@@ -154,6 +167,55 @@ local function write_panes(known, panes, add)
   end
 end
 
+--- The project root (015 contracts/tui-plugin.md, step 3): the first of
+--- four folders that gives one. The workspace's come first, so a workspace
+--- in Git decides as in 014 (FR-002). The pane's foreground folder follows
+--- `cd` where the recorded one can be a stale OSC 7 report (research R2).
+--- Returns root, source, folder; or nil, tried ({ source, folder, reason }).
+local function find_root(ctx, workspaces, panes)
+  local wt = type(ctx.worktree) == 'table' and ctx.worktree or nil
+  for _, w in ipairs(workspaces) do
+    if not wt and type(w) == 'table' and w.workspace_id == ctx.workspace_id and type(w.worktree) == 'table' then
+      wt = w.worktree
+    end
+  end
+  if wt and type(wt.repo_root) == 'string' then
+    local root = real(wt.repo_root)
+    if not root then
+      stop('The main checkout ' .. wt.repo_root .. ' is missing')
+    end
+    return root, 'workspace', root
+  end
+  local fg
+  for _, p in ipairs(panes) do
+    if type(p) == 'table' and type(ctx.focused_pane_id) == 'string' and p.pane_id == ctx.focused_pane_id then
+      fg = p.foreground_cwd
+    end
+  end
+  local candidates = {
+    { 'workspace', ctx.workspace_cwd },
+    { 'pane', fg },
+    { 'pane', ctx.focused_pane_cwd },
+  }
+  local tried, seen = {}, {}
+  for _, c in ipairs(candidates) do
+    local source, raw = c[1], c[2]
+    local folder = real(raw)
+    if not folder then
+      -- A field Herdr did not give is logged as '-'.
+      tried[#tried + 1] = { source, type(raw) == 'string' and raw ~= '' and raw or '-', 'missing' }
+    elseif not seen[folder] then
+      seen[folder] = true
+      local root = root_from_git(folder)
+      if root then
+        return root, source, folder
+      end
+      tried[#tried + 1] = { source, folder, 'not in Git' }
+    end
+  end
+  return nil, tried
+end
+
 local function snapshot()
   local res = must({ 'api', 'snapshot' })
   local s = type(res.snapshot) == 'table' and res.snapshot or res
@@ -165,37 +227,28 @@ local function run()
   if not ok or type(ctx) ~= 'table' then
     ctx = {}
   end
-  local focused_ws, focused_cwd = ctx.workspace_id, real(ctx.workspace_cwd)
-  local need_repo = 'SpecForge needs a workspace in a Git repository'
-  if type(focused_ws) ~= 'string' or not focused_cwd then
-    stop(need_repo)
+  local focused_ws = ctx.workspace_id
+  if type(focused_ws) ~= 'string' then
+    stop('Open SpecForge from a Herdr workspace')
   end
   local workspaces, panes, tabs = snapshot()
 
-  -- The project root (research R4).
-  local root_raw
-  local wt = type(ctx.worktree) == 'table' and ctx.worktree or nil
-  for _, w in ipairs(workspaces) do
-    if not wt and w.workspace_id == focused_ws and type(w.worktree) == 'table' then
-      wt = w.worktree
-    end
-  end
-  if wt and type(wt.repo_root) == 'string' then
-    root_raw = wt.repo_root
-  end
-  local root = root_raw and real(root_raw) or root_from_git(focused_cwd)
+  local root, source, folder = find_root(ctx, workspaces, panes)
   if not root then
-    if root_raw then
-      stop('The main checkout ' .. root_raw .. ' is missing')
+    local parts = {}
+    for _, t in ipairs(source) do
+      parts[#parts + 1] = t[1] .. ' ' .. t[2] .. ' (' .. t[3] .. ')'
     end
-    stop(need_repo)
+    log('no root: ' .. (#parts > 0 and table.concat(parts, ', ') or '-'))
+    stop('Open SpecForge from a folder inside a Git repository')
   end
 
   -- The target workspace: the main checkout's for a registered project,
-  -- the focused one otherwise (FR-009, Constitution V).
-  local target, cwd = focused_ws, focused_cwd
+  -- the focused one otherwise (FR-009, Constitution V). An unregistered
+  -- repository's tab starts in the folder that gave the root (015 FR-004).
+  local target, cwd = focused_ws, folder
   local is_registered = registered(root)
-  log('focused', focused_ws, 'root', root, 'registered', is_registered)
+  log('focused', focused_ws, 'root', root, 'source', source, 'registered', is_registered)
   if is_registered then
     target, cwd = nil, root
     for _, w in ipairs(workspaces) do
@@ -216,7 +269,7 @@ local function run()
 
   log('target', target)
   local known = read_panes()
-  local function show(p)
+  local function show_tab(p)
     -- The TUI's view does not follow plugin pane focus (D1), and focusing
     -- the workspace already focused moved the view away (D2).
     if target ~= focused_ws then
@@ -248,7 +301,7 @@ local function run()
           log('live, ownership forgotten by Herdr', p.pane_id)
         end
         write_panes(known, panes, { [p.pane_id] = p.terminal_id })
-        show(p)
+        show_tab(p)
         return
       end
       local tab = tab_by_id[p.tab_id]
@@ -277,7 +330,7 @@ end
 
 -- The lock against double presses (R3).
 if not STATE_DIR or STATE_DIR == '' then
-  notify('SpecForge: HERDR_PLUGIN_STATE_DIR is not set')
+  show('SpecForge: HERDR_PLUGIN_STATE_DIR is not set')
   os.exit(0)
 end
 vim.fn.mkdir(STATE_DIR, 'p')
@@ -303,10 +356,10 @@ if not okr then
   log('stopped:', type(err) == 'table' and err.msg or err)
   if type(err) == 'table' and err.stop then
     if err.msg then
-      notify(err.msg)
+      show(err.msg)
     end
   else
-    notify('SpecForge: ' .. tostring(err))
+    show('SpecForge: ' .. tostring(err))
   end
 end
 os.exit(0)

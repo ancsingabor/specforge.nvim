@@ -1,0 +1,17 @@
+#!/bin/sh
+# specforge message popup (specs/015 contracts/tui-plugin.md): print
+# SPECFORGE_MESSAGE without control characters, then close on any key.
+msg=$(printf '%s' "${SPECFORGE_MESSAGE:-SpecForge stopped; see herdr plugin log list --plugin specforge}" |
+  tr -d '\000-\010\013-\037\177')
+printf 'SpecForge\n\n%s\n\nPress any key to close' "$msg"
+saved=$(stty -g 2>/dev/null) || saved=""
+restore() {
+  if [ -n "$saved" ]; then
+    stty "$saved" 2>/dev/null
+  fi
+}
+trap 'restore; exit 0' INT TERM HUP
+stty -icanon -echo min 1 2>/dev/null
+dd bs=1 count=1 >/dev/null 2>&1
+restore
+exit 0

@@ -37,11 +37,11 @@ Without a key, you can run the action from a shell with `herdr plugin action inv
 
 ## What it does
 
-When you press the key in a workspace:
+When you press the key in a workspace, the plugin finds the project from the workspace's folder. If that folder isn't in a Git repository, it uses the folder of the pane you are in instead, so a pane that has `cd`'d into a project works from a general workspace such as `~/Munka`. When both folders are in Git, the workspace's folder wins.
 
 - **In a registered SpecForge project** (or one of its worktrees): the SpecForge tab opens in the workspace of the project's main checkout. If that workspace isn't open, the plugin creates it, labelled with the repository's name.
 - **In a Git repository that SpecForge doesn't know yet**: the tab opens in the current workspace, and no other workspace is created or focused. The dashboard then offers to register the project.
-- **Outside a Git repository**: a notification says so, and nothing opens.
+- **Outside a Git repository**: a small popup says so and closes on any key, and nothing opens. Herdr's notification is sent too, but Herdr shows notifications only when `[ui.toast] delivery` is set in its configuration (it is `"off"` by default).
 - **If a SpecForge tab already exists** for the project: it is focused, and nothing new opens.
 - **After a Herdr restart**: Herdr restores SpecForge tabs without their Neovim. The next key press closes such a tab and opens a fresh one. It closes only tabs it opened itself and that Herdr has restarted, never a live Neovim.
 
@@ -52,13 +52,14 @@ Herdr doesn't sandbox plugins, so here is the full list:
 - `sh`
 - `nvim --clean --headless -l` on the plugin's own script
 - `nvim` with your own configuration, inside the tab
-- `git rev-parse` (read-only), in the focused workspace's folder and in folders inside the same project
+- `sh bin/message`, inside the message popup, which runs `stty`, `dd` and `tr`
+- `git rev-parse` (read-only), in the focused workspace's folder, in the focused pane's folder and in folders inside the same project
 - `herdr api snapshot`
 - `herdr workspace create`
 - `herdr plugin pane focus`
 - `herdr workspace focus`, only to switch to the main checkout's workspace from another workspace
 - `herdr tab focus`
-- `herdr plugin pane open`
+- `herdr plugin pane open`, for the SpecForge tab and for the message popup
 - `herdr tab rename`
 - `herdr tab close`, only for a leftover SpecForge tab restored after a restart
 - `herdr notification show`
@@ -68,6 +69,7 @@ The plugin uses no network. In its Herdr state folder it writes only a short-liv
 ## Limitations
 
 - If you rename the SpecForge pane, the plugin no longer recognises it and opens a second tab.
+- Herdr can keep an old folder for a pane when a program in it reported one. If that old folder is inside another Git repository, that repository's tab opens. The log (`herdr plugin log list --plugin specforge`) then shows `source workspace` and the root it used.
 - Remote Herdr sessions are not tested.
 - macOS only.
 - For the Herdr **app** (not the TUI), use the [mod](../herdr-app/RECIPE.md) instead.

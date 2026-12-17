@@ -1,7 +1,11 @@
 #!/bin/sh
 # specforge.open: check for Neovim, then let lua/open.lua do the work.
 if ! command -v nvim >/dev/null 2>&1; then
-  "${HERDR_BIN_PATH:-herdr}" notification show SpecForge --body "SpecForge needs Neovim 0.10 or newer"
+  msg="SpecForge needs Neovim 0.10 or newer"
+  "${HERDR_BIN_PATH:-herdr}" notification show SpecForge --body "$msg"
+  # The popup needs no Neovim (specs/015 contracts/tui-plugin.md, "Stop").
+  "${HERDR_BIN_PATH:-herdr}" plugin pane open --plugin specforge --entrypoint message \
+    --env "SPECFORGE_MESSAGE=$msg" >/dev/null 2>&1 || true
   exit 0
 fi
 exec nvim --clean --headless -l "$HERDR_PLUGIN_ROOT/lua/open.lua"
