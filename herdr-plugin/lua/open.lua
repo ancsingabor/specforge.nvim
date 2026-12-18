@@ -247,14 +247,41 @@ local function run()
   -- the focused one otherwise (FR-009, Constitution V). An unregistered
   -- repository's tab starts in the folder that gave the root (015 FR-004).
   local target, cwd = focused_ws, folder
+  -- The workspace the TUI shows: workspace create --focus switches it.
+  local current_ws = focused_ws
   local is_registered = registered(root)
   log('focused', focused_ws, 'root', root, 'source', source, 'registered', is_registered)
+  local known = read_panes()
   if is_registered then
     target, cwd = nil, root
     for _, w in ipairs(workspaces) do
-      if is_main(w, panes, root) then
+      if type(w.worktree) == 'table' and is_main(w, panes, root) then
         target = w.workspace_id
         break
+      end
+    end
+    -- 015 dogfooding D2: without a worktree record, the workspace that holds
+    -- our live SpecForge pane for root is the project's, wherever its first
+    -- pane has moved. Live and ours: recorded with the same terminal_id.
+    if not target then
+      local no_record = {}
+      for _, w in ipairs(workspaces) do
+        if type(w.worktree) ~= 'table' then
+          no_record[w.workspace_id] = true
+        end
+      end
+      for _, p in ipairs(panes) do
+        if p.label == LABEL and no_record[p.workspace_id] and type(known[p.pane_id]) == 'string'
+          and known[p.pane_id] == p.terminal_id and real(p.cwd) == root then
+          target = p.workspace_id
+          log('main workspace from our pane', p.pane_id)
+          break
+        end
+      end
+    end
+    for _, w in ipairs(workspaces) do
+      if not target and type(w.worktree) ~= 'table' and is_main(w, panes, root) then
+        target = w.workspace_id
       end
     end
     if not target then
@@ -263,16 +290,16 @@ local function run()
       if type(target) ~= 'string' then
         stop('Herdr created no workspace for ' .. root)
       end
+      current_ws = target
       workspaces, panes, tabs = snapshot()
     end
   end
 
   log('target', target)
-  local known = read_panes()
   local function show_tab(p)
     -- The TUI's view does not follow plugin pane focus (D1), and focusing
     -- the workspace already focused moved the view away (D2).
-    if target ~= focused_ws then
+    if target ~= current_ws then
       must({ 'workspace', 'focus', target })
     end
     must({ 'tab', 'focus', p.tab_id })
@@ -325,6 +352,9 @@ local function run()
   end
   if type(pane) == 'table' and type(pane.tab_id) == 'string' then
     must({ 'tab', 'rename', pane.tab_id, LABEL })
+    -- 015 dogfooding D1: the --focus above does not move the TUI's view
+    -- either, so a new tab is shown like an existing one.
+    show_tab(pane)
   end
 end
 

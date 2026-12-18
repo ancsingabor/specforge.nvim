@@ -1137,6 +1137,21 @@ do
       die('case 4: a SpecForge tab opened in the general workspace')
     end
 
+    -- Case 6 (dogfooding D2): repoC's workspace has no worktree record and
+    -- its first pane has moved out of repoC. Its live SpecForge tab still
+    -- marks it as repoC's: no second workspace is created.
+    local dMoved = uv.fs_realpath(LIVE_TMP) .. '/q015-moved'
+    vim.fn.mkdir(dMoved, 'p')
+    stale_cd(pC, dMoved, dMoved)
+    stale_cd(pG, dG, repoC)
+    local n6 = #snapshot().workspaces
+    local log6 = stdout(invoke(wG))
+    one_tab(wC, 'case 6')
+    if #snapshot().workspaces ~= n6 then
+      die('case 6: a second workspace was created for repoC:\n' .. log6)
+    end
+    has(log6, 'main workspace from our pane', 'case 6')
+
     -- Case 5 (US3, FR-006, SC-004): neither folder in Git: nothing is
     -- created, and the message popup opens and waits for a key.
     local wN, pN, dN = plain_ws('q015-none')

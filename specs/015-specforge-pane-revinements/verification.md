@@ -1,6 +1,6 @@
 # Verification: Find the Project from the Focused Pane's Folder (015)
 
-**Status:** automated checks pass. Dogfooding (T017), Review 1 and Review 2 (T018) and the maintainer's acceptance are still open.
+**Status:** automated checks pass. Dogfooding (T017) passed on 2026-12-18 with fixes D1 and D2. Review 1 and Review 2 (T018) and the maintainer's acceptance are still open.
 
 **Tested commit:** `d4f6c09`, run on a fresh clone of that commit on 2026-12-17 (T016). Herdr 0.9.5, Neovim 0.12.2, macOS. The same suites also passed in the worktree before the commit.
 
@@ -29,15 +29,27 @@ Q-live-015 was also run against 014's `lua/open.lua` (the rest of the tree as in
 
 | ID | Check | Result |
 | --- | --- | --- |
-| SC-001 | Q-live-015 cases 1 and 4 (three presses); 10 tries in dogfooding step 1 | Automated pass; dogfooding open |
+| SC-001 | Q-live-015 cases 1, 4 and 6; dogfooding: every press from the `Munka` workspace with a pane in specforge or its worktree showed the tab once D1 and D2 were fixed, including the stale-folder press | Pass |
 | SC-002 | Q-live-014 steps 1–9 unchanged and passing; Q-live-015 case 3 | Pass |
-| SC-003 | Dogfooding step 3 (the popup within 2 s, one key closes it) | Open (dogfooding) |
+| SC-003 | Dogfooding steps 2–3: the popup appeared at once, one key closed it, tabs unchanged | Pass |
 | SC-004 | Q-live-015 log assertions in cases 1, 3 and 5 | Pass |
 | SC-005 | Dogfooding by the maintainer | Open (dogfooding) |
 
 ## Dogfooding (T017)
 
-Not run yet. Steps: [quickstart.md §2](quickstart.md#2-dogfooding-sc-003-sc-005).
+Started 2026-12-18 with the maintainer, the plugin linked from this worktree (`plugin_linked`, 0.2.0, no warnings). Steps: [quickstart.md §2](quickstart.md#2-dogfooding-sc-003-sc-005).
+
+| Step | Result |
+| --- | --- |
+| 1 (pane in `~/Munka/specforge`, from the `~/Munka` workspace) | Root found (`source workspace`: the pane's folder was not stale, so Herdr already passed it as `workspace_cwd`, research R1). Found D1, fixed; the retest shows the tab, and later presses return to it. |
+| 2 (specforge workspace, pane `cd ~`) | The popup, not the tab: `no root: workspace /Users/ancsingabor (not in Git)`. Herdr 0.9.5 has no folder of its own for a workspace without a worktree record (the `specforge` workspace was created by the plugin with `workspace create`), so `workspace_cwd` is the pane's folder, `~`. 014 stopped here too, so FR-002 and US2 hold; the quickstart's expectation was wrong and is corrected. The maintainer chose to keep this behaviour (option A) over a fallback to the workspace's other panes (option B), 2026-12-18. The README now says to press the key from a pane inside the project. |
+| 3 (the popup) | Seen in step 2: readable, the right size, the right message. It closed on one key and left the tabs as they were (the maintainer). |
+| 4 (pane in the 015 worktree, from the `~/Munka` workspace) | Landed on specforge's SpecForge tab, but in a second `specforge` workspace: D2, fixed. Retest after closing the duplicate: the same tab, one `specforge` workspace, both before and after `cd ~` in its first pane (log: `main workspace from our pane w1E:p2`). |
+| Extra: the stale folder (research R2) | In `Munka` tab 2: `printf '\033]7;file://localhost/Users/ancsingabor/Munka\007'`, then `cd ~/Munka/specforge`. Herdr recorded `cwd` `~/Munka`, `foreground_cwd` `~/Munka/specforge`. The press showed the SpecForge tab; log `source pane`. This is the reported failure, reproduced on the maintainer's machine and fixed. |
+
+**D1 (014 bug, found here):** when the plugin opened a *new* SpecForge tab, the TUI's view stayed on the workspace's first tab: `plugin pane open --focus` does not move the view (014's D1 was fixed only for an existing tab). It showed here because closing the old SpecForge tab also closed its workspace, so the press created a new one. Fix (uncommitted): after the rename, `open.lua` shows the new tab with `show_tab`, which focuses the workspace only when it is not the one already shown; a workspace just created with `--focus` counts as shown (014's D2). Q-live-005 to Q-live-015 still pass; the view itself is checked only by hand, as headless Herdr has no screen.
+
+**D2 (014 bug, found here):** a project's main workspace without a worktree record was recognised only by its first pane's folder. After step 2's `cd ~` in that pane, the next press no longer found the `specforge` workspace and created a second one. Fix (uncommitted): workspaces with a worktree record decide first, as before; then the workspace holding the plugin's own live SpecForge pane for the root (recorded in `panes.json` with the same `terminal_id`, running in the root) is the project's, logged as `main workspace from our pane`; only then the first pane's folder. New Q-live-015 case 6 moves the first pane of repoC's workspace out of repoC and presses from a general workspace: no new workspace, the same tab. It fails without the fix ("a second workspace was created for repoC") and passes with it, as do Q-live-005 to Q-live-015.
 
 ## Reviews (T018)
 

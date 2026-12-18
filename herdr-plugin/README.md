@@ -37,7 +37,7 @@ Without a key, you can run the action from a shell with `herdr plugin action inv
 
 ## What it does
 
-When you press the key in a workspace, the plugin finds the project from the workspace's folder. If that folder isn't in a Git repository, it uses the folder of the pane you are in instead, so a pane that has `cd`'d into a project works from a general workspace such as `~/Munka`. When both folders are in Git, the workspace's folder wins.
+When you press the key in a workspace, the plugin finds the project from the workspace's folder. If that folder isn't in a Git repository, it uses the folder of the pane you are in instead, so a pane that has `cd`'d into a project works from a general workspace such as `~/Munka`. When both folders are in Git, the workspace's folder wins. Herdr remembers its own folder for a workspace only when it made the workspace with `herdr worktree create`; otherwise the "workspace's folder" is the folder Herdr recorded for the pane you are in. So press the key from a pane inside the project: from a pane in `~`, even in the project's workspace, the popup tells you there is no project.
 
 - **In a registered SpecForge project** (or one of its worktrees): the SpecForge tab opens in the workspace of the project's main checkout. If that workspace isn't open, the plugin creates it, labelled with the repository's name.
 - **In a Git repository that SpecForge doesn't know yet**: the tab opens in the current workspace, and no other workspace is created or focused. The dashboard then offers to register the project.
