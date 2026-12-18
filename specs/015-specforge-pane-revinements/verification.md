@@ -2,6 +2,8 @@
 
 **Status:** automated checks pass. Dogfooding (T017) passed on 2026-12-18 with fixes D1 and D2. Review 1 and Review 2 (T018) and the maintainer's acceptance are still open.
 
+**Tested commit after dogfooding:** `fcabc9a` (fixes D1 and D2, Q-live-015 case 6), run on a fresh clone on 2026-12-18: `sh tests/offline.sh` exit 0, no `not ok`; `sh tests/herdr_live.sh` Q-live-005 to Q-live-015 ok (`ok (0.9.5)`).
+
 **Tested commit:** `d4f6c09`, run on a fresh clone of that commit on 2026-12-17 (T016). Herdr 0.9.5, Neovim 0.12.2, macOS. The same suites also passed in the worktree before the commit.
 
 | Suite | Result |
