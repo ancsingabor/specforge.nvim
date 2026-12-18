@@ -13,7 +13,7 @@ This contract lists only what changes from [014's contract](../../014-specforge-
 
 Input: `SPECFORGE_MESSAGE` in its environment.
 
-1. Delete control characters from the message (`tr -d '\000-\010\013-\037\177'`), because it can hold folder paths from Herdr (FR-005, Constitution V).
+1. Delete control characters from the message, byte-wise (`LC_ALL=C tr -d '\000-\010\013-\037\177'`), because it can hold folder paths from Herdr (FR-005, Constitution V). Then fold it to 60 columns (`fold -s -w 60`) in the user's locale, so multibyte letters are not split.
 2. Print `SpecForge`, a blank line, the message and `Press any key to close`.
 3. Read one key with the terminal in raw mode, restore the terminal, and exit 0. Herdr then closes the popup.
 
@@ -64,7 +64,7 @@ All other lines are as in 014.
 
 Added to the list of what the plugin runs:
 - `sh bin/message` (in the popup)
-- `stty`, `dd` and `tr` (in `bin/message`)
+- `stty`, `dd`, `tr` and `fold` (in `bin/message`)
 
 `herdr plugin pane open` is already listed; it now also opens the message popup. The plugin now reads the focused pane's folder, as well as the workspace's folder (amends 014 FR-010).
 

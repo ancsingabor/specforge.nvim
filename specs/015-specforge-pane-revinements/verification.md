@@ -1,6 +1,6 @@
 # Verification: Find the Project from the Focused Pane's Folder (015)
 
-**Status:** automated checks pass. Dogfooding (T017) passed on 2026-12-18 with fixes D1 and D2. Review 1 and Review 2 (T018) and the maintainer's acceptance are still open.
+**Status:** accepted by the maintainer on 2026-12-18, after dogfooding (T017; fixes D1 and D2), Review 1 (fixes in `360bd5f`) and Review 2 (accept). Merged into `main`.
 
 **Tested commit after dogfooding:** `fcabc9a` (fixes D1 and D2, Q-live-015 case 6), run on a fresh clone on 2026-12-18: `sh tests/offline.sh` exit 0, no `not ok`; `sh tests/herdr_live.sh` Q-live-005 to Q-live-015 ok (`ok (0.9.5)`).
 
@@ -71,3 +71,12 @@ Recommendation: accept after fixes (B1, L1, L2). Both suites passed for the revi
 | N5 | The popup's close on a key is checked by hand only | Accepted: dogfooding step 3 |
 | N6 | D1 for a new tab in an existing workspace was checked by hand in one path | Already covered: the D1 retest was that path (workspace `w1D` existed, the tab was new) |
 | N7 | Workspaces with a record now precede those without | Accepted; stated in the contract |
+
+### Review 2 (independent agent, 2026-12-18, on `360bd5f`)
+
+Recommendation: accept. Both suites passed for the reviewer (Q-live-015 with cases 1–7). Every Review 1 fix is confirmed, and N5–N7 are found reasonable. G1–G7 hold, and no regression from `360bd5f` was found. Checked in passing: `fold` counts characters in the maintainer's `hu_HU.UTF-8` locale (it runs outside `LC_ALL=C`), and `gsub` as a concatenation operand yields one value.
+
+| ID | Finding | Resolution |
+| --- | --- | --- |
+| L1 | The README and the contract named `stty`, `dd` and `tr`, not `fold` | Fixed: both lists, and the contract's popup step 1 |
+| N1 | The 9-row popup holds about three 60-column message lines; only a path over about 150 characters would push the header off | Accepted; every current message fits |

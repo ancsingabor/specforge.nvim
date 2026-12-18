@@ -52,7 +52,7 @@ Herdr doesn't sandbox plugins, so here is the full list:
 - `sh`
 - `nvim --clean --headless -l` on the plugin's own script
 - `nvim` with your own configuration, inside the tab
-- `sh bin/message`, inside the message popup, which runs `stty`, `dd` and `tr`
+- `sh bin/message`, inside the message popup, which runs `stty`, `dd`, `tr` and `fold`
 - `git rev-parse` (read-only), in the focused workspace's folder, in the focused pane's folder and in folders inside the same project
 - `herdr api snapshot`
 - `herdr workspace create`

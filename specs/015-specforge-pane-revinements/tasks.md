@@ -122,7 +122,7 @@ description: "Task list for 015: find the project from the focused pane's folder
   - "Limitations": a pane folder that Herdr recorded from an old report can still win when it is inside another Git repository (plan Risks). The log shows `source workspace` then.
 - [X] T016 Run `sh tests/offline.sh` (unchanged, green) and `sh tests/herdr_live.sh` (Q-live-005 to Q-live-015) on a clean checkout of the tested commit. Create `specs/015-specforge-pane-revinements/verification.md` with the commit, the results, and each FR and SC mapped to its check, as quickstart.md's table does (Constitution VI). Mark SC-003 and SC-005 as dogfooding checks.
 - [X] T017 Dogfooding with the maintainer (quickstart.md §2, steps 1–4): relink the plugin from this worktree in the maintainer's Herdr, run the four steps and record the results and any finding in `verification.md`.
-- [ ] T018 Review 1, then Review 2, by independent agents, at most two reviews (Constitution VI). Record them in `verification.md`. The maintainer accepts or rejects the slice.
+- [X] T018 Review 1, then Review 2, by independent agents, at most two reviews (Constitution VI). Record them in `verification.md`. The maintainer accepts or rejects the slice.
 
 ---
 
