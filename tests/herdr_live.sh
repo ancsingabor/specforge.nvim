@@ -8,6 +8,7 @@
 # Q-live-014 links herdr-plugin/ under the temporary HOME, so only its
 # plugins.json and config.toml are touched, and restarts the isolated server
 # once; the cleanup's `herdr server stop` stops the restarted one too.
+# Q-live-015 (Feature 015) runs inside Q-live-014, on the restarted server.
 set -eu
 cd "$(dirname "$0")/.."
 

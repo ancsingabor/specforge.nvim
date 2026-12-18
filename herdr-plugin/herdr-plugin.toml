@@ -1,6 +1,6 @@
 id = "specforge"
 name = "SpecForge"
-version = "0.1.0"
+version = "0.2.0"
 min_herdr_version = "0.9.5"
 description = "Opens SpecForge's Neovim dashboard for the project, in its own tab"
 platforms = ["macos"]
@@ -20,3 +20,13 @@ placement = "tab"
 # :SpecForge as its argument. Without SpecForge, the message goes into the
 # buffer, because an echo is hidden by Neovim's intro screen.
 command = ["nvim", "-c", "lua if vim.fn.exists(':SpecForge') == 2 then vim.cmd('SpecForge') else vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'SpecForge is not installed in this Neovim: see herdr-plugin/README.md' }) vim.bo.modified = false end"]
+
+# A stop's message, shown until any key (specs/015 research R4). Pane commands
+# run in the pane's cwd, so the path uses $HERDR_PLUGIN_ROOT (014 research R1).
+[[panes]]
+id = "message"
+title = "SpecForge"
+placement = "popup"
+width = 64
+height = 9
+command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/bin/message\""]

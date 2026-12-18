@@ -7,8 +7,9 @@
 -- something, read and replied to (Q-live-007), and text sent with no keys
 -- that waits unsubmitted (Q-live-008), and a Herdr-app agent read from an
 -- isolated herdr-core (Q-live-012, Feature 012), and the Herdr TUI plugin
--- linked into the isolated HOME (Q-live-014, Feature 014). Exits nonzero on
--- failure.
+-- linked into the isolated HOME (Q-live-014, Feature 014), finding the
+-- project from the focused pane's folder and the message popup (Q-live-015,
+-- Feature 015). Exits nonzero on failure.
 local uv = vim.uv
 local script = debug.getinfo(1, 'S').source:sub(2)
 local ROOT = uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(vim.fn.fnamemodify(script, ':p')))))
@@ -749,6 +750,7 @@ do
     return res.workspace.workspace_id
   end
   --- Invoke specforge.open with ws focused, and wait until the action ends.
+  --- Returns the finished log entries, in order (Q-live-015 reads stdout).
   local function invoke(ws, n)
     sh({ 'herdr', 'workspace', 'focus', ws })
     local ids = {}
@@ -764,6 +766,7 @@ do
       end
       ids[i] = obj.result.log.log_id
     end
+    local logs = {}
     for _, id in ipairs(ids) do
       local log
       wait(function()
@@ -777,7 +780,9 @@ do
       if log.exit_code ~= 0 then
         die('specforge.open failed: ' .. vim.inspect(log))
       end
+      logs[#logs + 1] = log
     end
+    return logs
   end
   local function state()
     local s = snapshot()
@@ -994,6 +999,212 @@ do
   local fresh = one_tab(wA3, 'after a restart')
   if fresh.pane_id == leftover.pane_id then
     die('the leftover pane was kept after a restart')
+  end
+
+  -------------------------------------------------------------------------
+  -- Q-live-015: the project from the focused pane's folder, and the message
+  -- popup (Feature 015, specs/015-specforge-pane-revinements/contracts/
+  -- tui-plugin.md). Runs on the restarted server, before the unlink.
+  -------------------------------------------------------------------------
+  do
+    --- A workspace in LIVE_TMP/<name>, outside Git. Returns its ID, its first
+    --- pane's ID and its folder.
+    local function plain_ws(name)
+      local dir = LIVE_TMP .. '/' .. name
+      vim.fn.mkdir(dir, 'p')
+      dir = uv.fs_realpath(dir)
+      local ws = json({ 'herdr', 'workspace', 'create', '--cwd', dir, '--label', name, '--no-focus' })
+        .workspace.workspace_id
+      local pane
+      wait(function()
+        for _, p in ipairs(snapshot().panes) do
+          if p.workspace_id == ws then
+            pane = p.pane_id
+            return true
+          end
+        end
+      end, 5000, 'a pane in ' .. name)
+      return ws, pane, dir
+    end
+    --- Research R2: the shell reports `reported` with OSC 7, then cds into
+    --- dir. Herdr's recorded folder stays `reported`; only foreground_cwd
+    --- follows.
+    local function stale_cd(pane, reported, dir)
+      sh({ 'herdr', 'pane', 'send-text', pane, "printf '\\033]7;file://localhost" .. reported .. "\\007'" })
+      sh({ 'herdr', 'pane', 'send-keys', pane, 'Enter' })
+      sh({ 'herdr', 'pane', 'send-text', pane, "cd '" .. dir .. "'" })
+      sh({ 'herdr', 'pane', 'send-keys', pane, 'Enter' })
+      wait(function()
+        for _, p in ipairs(snapshot().panes) do
+          if p.pane_id == pane then
+            return real(p.foreground_cwd) == dir and real(p.cwd) == reported
+          end
+        end
+      end, 5000, 'pane ' .. pane .. ' in ' .. dir .. ' with a stale recorded folder ' .. reported)
+    end
+    local function stdout(logs)
+      local out = {}
+      for _, l in ipairs(logs) do
+        out[#out + 1] = type(l.stdout) == 'string' and l.stdout or ''
+      end
+      return table.concat(out, '\n')
+    end
+    local function has(text, want, what)
+      if not text:find(want, 1, true) then
+        die(what .. ': the log has no "' .. want .. '":\n' .. text)
+      end
+    end
+
+    -- Case 1 (US1, SC-001): a general workspace, the pane cd'd into
+    -- registered repoA: repoA's tab, in repoA's main workspace.
+    for _, p in ipairs(sf_in(main_ws(repoA))) do
+      sh({ 'herdr', 'tab', 'close', p.tab_id })
+    end
+    wait(function()
+      return #sf_in(main_ws(repoA)) == 0
+    end, 5000, 'repoA\'s SpecForge tab to close')
+    local wG, pG, dG = plain_ws('q015-general')
+    stale_cd(pG, dG, repoA)
+    local log1 = stdout(invoke(wG))
+    local mA = main_ws(repoA)
+    local tab1 = one_tab(mA, 'case 1')
+    if snapshot().focused_workspace_id ~= mA then
+      die('case 1: repoA\'s workspace is not focused')
+    end
+    has(log1, 'source pane', 'case 1')
+    invoke(wG)
+    if one_tab(mA, 'case 1, again').pane_id ~= tab1.pane_id then
+      die('case 1: the second press did not reuse the SpecForge tab')
+    end
+
+    -- Case 2 (FR-004): unregistered repoB: a tab in the focused workspace,
+    -- starting in repoB, and no workspace created.
+    local wU, pU, dU = plain_ws('q015-unregistered')
+    stale_cd(pU, dU, repoB)
+    local nws, mB = #snapshot().workspaces, main_ws(repoB)
+    invoke(wU)
+    local tab2 = one_tab(wU, 'case 2')
+    if real(tab2.cwd) ~= repoB then
+      die('case 2: the SpecForge pane does not start in repoB: ' .. tostring(tab2.cwd))
+    end
+    if #snapshot().workspaces ~= nws or (mB and #sf_in(mB) > 0) then
+      die('case 2: specforge.open touched another workspace for unregistered repoB')
+    end
+
+    -- Case 3 (US2, FR-002, SC-002): a workspace in registered repoC, the pane
+    -- cd'd into repoB: workspace_cwd (candidate 2) decides.
+    local repoC = new_repo('repoC')
+    assert(require('specforge.registry').add(repoC))
+    local wC = json({ 'herdr', 'workspace', 'create', '--cwd', repoC, '--label', 'repoC', '--no-focus' })
+      .workspace.workspace_id
+    local pC
+    wait(function()
+      for _, p in ipairs(snapshot().panes) do
+        if p.workspace_id == wC then
+          pC = p.pane_id
+          return true
+        end
+      end
+    end, 5000, 'a pane in repoC')
+    for _, w in ipairs(snapshot().workspaces) do
+      if w.workspace_id == wC and w.worktree ~= nil then
+        die('case 3: repoC\'s workspace has a worktree record, so candidate 2 is not tested: '
+          .. vim.inspect(w.worktree))
+      end
+    end
+    stale_cd(pC, repoC, repoB)
+    local _, sf_before = state()
+    local log3 = stdout(invoke(wC))
+    one_tab(wC, 'case 3')
+    local _, sf_after = state()
+    if #sf_after ~= #sf_before + 1 then
+      die('case 3: expected one new SpecForge pane, got ' .. (#sf_after - #sf_before))
+    end
+    has(log3, 'source workspace', 'case 3')
+    has(log3, 'root ' .. repoC, 'case 3')
+
+    -- Case 4 (US1 scenario 3): the pane in repoA's linked worktree: the root
+    -- is the main checkout.
+    local wt_dir = uv.fs_realpath(LIVE_TMP .. '/repoA-001')
+    if not wt_dir then
+      die('case 4: repoA-001 is missing')
+    end
+    local wW, pW, dW = plain_ws('q015-worktree')
+    stale_cd(pW, dW, wt_dir)
+    invoke(wW)
+    one_tab(main_ws(repoA), 'case 4')
+    if #sf_in(wW) ~= 0 then
+      die('case 4: a SpecForge tab opened in the general workspace')
+    end
+
+    -- Case 6 (dogfooding D2): repoC's workspace has no worktree record and
+    -- its first pane has moved out of repoC. Its live SpecForge tab still
+    -- marks it as repoC's: no second workspace is created.
+    local dMoved = uv.fs_realpath(LIVE_TMP) .. '/q015-moved'
+    vim.fn.mkdir(dMoved, 'p')
+    stale_cd(pC, dMoved, dMoved)
+    stale_cd(pG, dG, repoC)
+    local n6 = #snapshot().workspaces
+    local log6 = stdout(invoke(wG))
+    one_tab(wC, 'case 6')
+    if #snapshot().workspaces ~= n6 then
+      die('case 6: a second workspace was created for repoC:\n' .. log6)
+    end
+    has(log6, 'main workspace from our pane', 'case 6')
+
+    -- Case 7 (Review 1 B1): a tab opened in a general workspace while repoD
+    -- was unregistered (FR-004) must not win, once repoD is registered,
+    -- over repoD's own workspace.
+    local repoD = new_repo('repoD')
+    local wDg, pDg, dDg = plain_ws('q015-before-register')
+    stale_cd(pDg, dDg, repoD)
+    invoke(wDg)
+    one_tab(wDg, 'case 7, unregistered')
+    assert(require('specforge.registry').add(repoD))
+    local wD = json({ 'herdr', 'workspace', 'create', '--cwd', repoD, '--label', 'repoD', '--no-focus' })
+      .workspace.workspace_id
+    wait(function()
+      for _, p in ipairs(snapshot().panes) do
+        if p.workspace_id == wD and real(p.cwd) == repoD then
+          return true
+        end
+      end
+    end, 5000, 'a pane in repoD')
+    local n7 = #snapshot().workspaces
+    local log7 = stdout(invoke(wD))
+    one_tab(wD, 'case 7, registered')
+    if #snapshot().workspaces ~= n7 or snapshot().focused_workspace_id ~= wD then
+      die('case 7: repoD\'s own workspace was not used:\n' .. log7)
+    end
+    if #sf_in(wDg) ~= 1 then
+      die('case 7: the earlier tab in the general workspace changed')
+    end
+
+    -- Case 5 (US3, FR-006, SC-004): neither folder in Git: nothing is
+    -- created, and the message popup opens and waits for a key.
+    local wN, pN, dN = plain_ws('q015-none')
+    vim.fn.mkdir(LIVE_TMP .. '/q015-elsewhere', 'p')
+    local dE = uv.fs_realpath(LIVE_TMP .. '/q015-elsewhere')
+    stale_cd(pN, dN, dE)
+    local b5 = snapshot()
+    local log5 = stdout(invoke(wN))
+    local a5 = snapshot()
+    if #a5.workspaces ~= #b5.workspaces or #a5.tabs ~= #b5.tabs or #a5.panes ~= #b5.panes then
+      die('case 5: specforge.open outside Git changed the session')
+    end
+    has(log5, 'stopped: Open SpecForge from a folder inside a Git repository', 'case 5')
+    has(log5, 'notification not shown: disabled', 'case 5')
+    has(log5, 'popup ok', 'case 5')
+    has(log5, 'no root:', 'case 5')
+    has(log5, 'workspace ' .. dN .. ' (not in Git)', 'case 5')
+    has(log5, 'pane ' .. dE .. ' (not in Git)', 'case 5')
+    -- The popup has no pane ID; a second one is refused while it waits.
+    local busy = vim.system({ 'herdr', 'plugin', 'pane', 'open', '--plugin', 'specforge', '--entrypoint', 'message' },
+      { text = true }):wait()
+    if not ((busy.stdout or '') .. (busy.stderr or '')):find('ui_busy', 1, true) then
+      die('case 5: the message popup is not waiting for a key: ' .. (busy.stdout or '') .. (busy.stderr or ''))
+    end
+    io.stdout:write('herdr_live: Q-live-015 ok\n')
   end
 
   -- 9. Unlink: plugins.json and config.toml as before (SC-003).
