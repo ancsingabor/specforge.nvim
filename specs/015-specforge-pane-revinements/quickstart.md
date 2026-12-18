@@ -22,6 +22,7 @@ It must end with `herdr_live: Q-live-014 ok` and `herdr_live: Q-live-015 ok`. Q-
 | 3 | Workspace in a registered project with no linked worktree, so no worktree record; pane `cd`'d into another repository, with OSC 7 still naming the project, so `workspace_cwd` stays in the project | The workspace's project, decided by `workspace_cwd`; log has `source workspace` | US2, FR-002, SC-002 |
 | 4 | Non-Git workspace; pane `cd`'d into a linked worktree of a registered project | Root is the main checkout | US1 scenario 3 |
 | 6 | repoC's workspace (no worktree record) with its first pane moved out of repoC; press from a non-Git workspace with a pane in repoC | The same SpecForge tab in repoC's workspace; no second workspace; log has `main workspace from our pane` (dogfooding D2) | FR-003 |
+| 7 | A tab opened from a non-Git workspace while repoD was unregistered; repoD then registered, and the key pressed in repoD's own workspace | The tab opens in repoD's workspace; the earlier tab is left alone (Review 1 B1) | FR-003, FR-002 |
 | 5 | Non-Git workspace; pane in another non-Git folder | No tab, pane or workspace added; log has `no root:` with both folders, `notification not shown: disabled` and `popup ok` | US3, FR-006, FR-008, SC-004 |
 
 Also run the offline suite to show nothing else moved: `sh tests/offline.sh`.

@@ -28,5 +28,5 @@ id = "message"
 title = "SpecForge"
 placement = "popup"
 width = 64
-height = 7
+height = 9
 command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/bin/message\""]

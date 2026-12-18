@@ -1152,6 +1152,34 @@ do
     end
     has(log6, 'main workspace from our pane', 'case 6')
 
+    -- Case 7 (Review 1 B1): a tab opened in a general workspace while repoD
+    -- was unregistered (FR-004) must not win, once repoD is registered,
+    -- over repoD's own workspace.
+    local repoD = new_repo('repoD')
+    local wDg, pDg, dDg = plain_ws('q015-before-register')
+    stale_cd(pDg, dDg, repoD)
+    invoke(wDg)
+    one_tab(wDg, 'case 7, unregistered')
+    assert(require('specforge.registry').add(repoD))
+    local wD = json({ 'herdr', 'workspace', 'create', '--cwd', repoD, '--label', 'repoD', '--no-focus' })
+      .workspace.workspace_id
+    wait(function()
+      for _, p in ipairs(snapshot().panes) do
+        if p.workspace_id == wD and real(p.cwd) == repoD then
+          return true
+        end
+      end
+    end, 5000, 'a pane in repoD')
+    local n7 = #snapshot().workspaces
+    local log7 = stdout(invoke(wD))
+    one_tab(wD, 'case 7, registered')
+    if #snapshot().workspaces ~= n7 or snapshot().focused_workspace_id ~= wD then
+      die('case 7: repoD\'s own workspace was not used:\n' .. log7)
+    end
+    if #sf_in(wDg) ~= 1 then
+      die('case 7: the earlier tab in the general workspace changed')
+    end
+
     -- Case 5 (US3, FR-006, SC-004): neither folder in Git: nothing is
     -- created, and the message popup opens and waits for a key.
     local wN, pN, dN = plain_ws('q015-none')

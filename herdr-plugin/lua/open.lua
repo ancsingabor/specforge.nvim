@@ -184,7 +184,9 @@ local function find_root(ctx, workspaces, panes)
     if not root then
       stop('The main checkout ' .. wt.repo_root .. ' is missing')
     end
-    return root, 'workspace', root
+    -- Review 1 L1: an unregistered repository's tab starts in the
+    -- workspace's folder, as in 014.
+    return root, 'workspace', real(ctx.workspace_cwd) or root
   end
   local fg
   for _, p in ipairs(panes) do
@@ -237,7 +239,8 @@ local function run()
   if not root then
     local parts = {}
     for _, t in ipairs(source) do
-      parts[#parts + 1] = t[1] .. ' ' .. t[2] .. ' (' .. t[3] .. ')'
+      -- Review 1 N3: folders come from Herdr; no control characters in the log.
+      parts[#parts + 1] = t[1] .. ' ' .. t[2]:gsub('%c', '?') .. ' (' .. t[3] .. ')'
     end
     log('no root: ' .. (#parts > 0 and table.concat(parts, ', ') or '-'))
     stop('Open SpecForge from a folder inside a Git repository')
@@ -260,9 +263,16 @@ local function run()
         break
       end
     end
-    -- 015 dogfooding D2: without a worktree record, the workspace that holds
-    -- our live SpecForge pane for root is the project's, wherever its first
-    -- pane has moved. Live and ours: recorded with the same terminal_id.
+    for _, w in ipairs(workspaces) do
+      if not target and type(w.worktree) ~= 'table' and is_main(w, panes, root) then
+        target = w.workspace_id
+      end
+    end
+    -- 015 dogfooding D2: when no workspace's first pane is in root any more,
+    -- the workspace that holds our live SpecForge pane for root is the
+    -- project's. Live and ours: recorded with the same terminal_id. Last,
+    -- so a tab opened before the project was registered (FR-004) does not
+    -- win over the project's own workspace (Review 1 B1).
     if not target then
       local no_record = {}
       for _, w in ipairs(workspaces) do
@@ -277,11 +287,6 @@ local function run()
           log('main workspace from our pane', p.pane_id)
           break
         end
-      end
-    end
-    for _, w in ipairs(workspaces) do
-      if not target and type(w.worktree) ~= 'table' and is_main(w, panes, root) then
-        target = w.workspace_id
       end
     end
     if not target then

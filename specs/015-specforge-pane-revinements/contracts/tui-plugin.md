@@ -7,7 +7,7 @@ This contract lists only what changes from [014's contract](../../014-specforge-
 | Field | Change | Requirement |
 | --- | --- | --- |
 | `version` | `0.1.0` → `0.2.0` | 014 FR-012 |
-| `[[panes]]` (new) | `id = "message"`, `title = "SpecForge"`, `placement = "popup"`, `width = 64`, `height = 7`, `command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/bin/message\""]` | FR-007 (research R4) |
+| `[[panes]]` (new) | `id = "message"`, `title = "SpecForge"`, `placement = "popup"`, `width = 64`, `height = 9`, `command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/bin/message\""]` | FR-007 (research R4) |
 
 ## `bin/message` (new, POSIX `sh`)
 
@@ -38,7 +38,10 @@ Input: `HERDR_PLUGIN_CONTEXT_JSON` (`workspace_id`, `workspace_cwd`, `worktree`,
 
 - If no candidate gives a root, log `no root:` and each candidate tried with its folder, then stop with "Open SpecForge from a folder inside a Git repository".
 
-**Step 3a onwards**: as in 014, with one change for an unregistered repository: the new tab's `--cwd` is the folder of the candidate that gave the root, not `workspace_cwd` (FR-004).
+**Step 3a onwards**: as in 014, with these changes:
+- For an unregistered repository, the new tab's `--cwd` is the folder of the candidate that gave the root (FR-004). For candidate 1 that is `workspace_cwd`, as in 014, or the root when it does not resolve.
+- The main checkout's workspace of a registered root is, in order: a workspace whose worktree record says it is the main checkout; a workspace without a record whose first pane is in the root (014's Git check); then a workspace without a record holding the plugin's own live SpecForge pane for the root (recorded in `panes.json` with the same `terminal_id`, running in the root; dogfooding D2, logged as `main workspace from our pane`). Workspaces with a record now come before those without, whatever their order in the snapshot (Review 1 N7).
+- A new SpecForge tab is shown like an existing one: `workspace focus` when the target is not the workspace on screen, then `tab focus` (dogfooding D1).
 
 **Stop** (every stop with a message, in `lua/open.lua` and `bin/open`):
 1. `herdr notification show SpecForge --body <message>`. Log its result when Herdr says it was not shown, for example `notification not shown: disabled`.
