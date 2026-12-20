@@ -81,6 +81,13 @@ All four run inside the action, right before `agent.start`, after the confirmati
 
 **To verify at implementation (Q-live-017, quickstart).** On an isolated headless Herdr server: (a) a new workspace's root pane passes all four checks once the shell is ready; (b) after `pane.send_text` of unsubmitted text (as Q-live-008 does), check 4 fails; (c) with `sleep 30` running, check 3 fails; (d) what `agent.start` does with unsubmitted text at the prompt, recorded here. If (a) fails on a standard `zsh`/`bash` prompt, the prompt list is corrected; if it cannot pass, Story 3 ships disabled (always a new tab), which FR-011 still allows, and the maintainer is told.
 
+**Verified at implementation (Q-live-017, Herdr 0.9.5, 2026-12-20).** On the isolated headless server, with a plain-git worktree opened by `worktree.open` (it returned `root_pane.pane_id` and `already_open`) and the default `zsh` prompt of an empty `HOME` (`user@host 017-live %`):
+- (a) Once the prompt showed, all four checks passed: `reuse = true` on the root pane. Story 3 ships enabled.
+- (b) After `pane.send_input` of `echo hi` with no keys, check 4 failed (`text is typed at the prompt or the prompt is not recognised`).
+- (c) With `sleep 30` running, check 3 failed (`a command is running`): `foreground_process_group_id` differed from `shell_pid`.
+- (d) With `echo hi` typed but not submitted, `agent.start` (kind `kiro`, not installed) answered **ok**. It appended its own command to the typed text and ran the result: the screen showed `% echo hikiro-cli`, then `hikiro-cli`. So Herdr does not refuse a prompt with typed text; it runs it. Check 4 is what protects the developer's text, and its known gaps (above) are the only way that text could be lost.
+- `pane.process_info` answers `{ type = "pane_process_info", process_info = { pane_id, shell_pid, foreground_process_group_id, foreground_processes, tty } }`. The result key is `process_info`, as in the schema; the fake server uses the same shape.
+
 **Alternatives.**
 - Trust `agent.start`'s own `agent_pane_busy` check: it only says whether the shell is at a prompt, not whether text is typed there; it could lose typed text.
 - Reuse only a pane SpecForge itself just opened: SpecForge cannot know what happened in it since, so the typed-text check is still needed.

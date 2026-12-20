@@ -18,6 +18,7 @@
 --   SpecForgeAgentText      -> Comment          inbox: choices, recent output, context
 --   SpecForgeStale         -> DiagnosticWarn   Feature 016: the age of old data
 --                              ("observed 17 h ago", "last read 3 min ago")
+--   SpecForgeUnregistered  -> SpecForgeDim     Feature 017: a worktree not registered yet; slice D picks the style
 --   SpecForgeQuestion       -> Visual's background (else CursorLine's) + bold, whole line;
 --                              inbox question lines and the dashboard's question excerpt
 --
@@ -42,12 +43,15 @@ M.STYLES = {
   { 'SpecForgeAgentText', 'Comment' },
   -- Feature 016: old data's age marker; slice D picks the colour.
   { 'SpecForgeStale', 'DiagnosticWarn' },
+  -- Feature 017: a worktree not registered yet; slice D picks the style.
+  { 'SpecForgeUnregistered', 'SpecForgeDim' },
 }
 
 M.QUESTION = 'SpecForgeQuestion'
 M.AGENT_TEXT = 'SpecForgeAgentText'
 M.DIM = 'SpecForgeDim'
 M.STALE = 'SpecForgeStale'
+M.UNREGISTERED = 'SpecForgeUnregistered'
 M.FEATURE_ACTIVE = 'SpecForgeFeatureActive'
 
 local STATE_GROUP = {

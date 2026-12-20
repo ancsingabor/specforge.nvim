@@ -21,6 +21,10 @@
 -- placed from Git's record or the layout cache (R4, FR-007, FR-008).
 -- Folders Git cannot read stay flat (FR-016). Project, worktree and flat
 -- rows and the header roll up their agents by state (R5, FR-009–FR-012).
+-- Feature 017: a project's linked worktrees that are not registered but
+-- have an own feature are dimmed `unregistered` rows (id u:<path>); a
+-- registers one, D all of them, after a confirmation. A on a feature
+-- without a workspace opens it and starts the agent in its first pane.
 local observer = require('specforge.observer')
 local registry = require('specforge.registry')
 local reader = require('specforge.reader')
@@ -74,6 +78,11 @@ local S = {
   refresh_waiters = {}, -- on_done callbacks of the coalesced run
   last_full = nil, -- uv.now() when the last full refresh (or the opening) finished
   registry_watch = nil, -- the registry.watch subscription while open
+  -- Feature 017 (data-model.md, "Unregistered worktree"): main checkout ->
+  -- list of { path, branch, current, own, main }, re-read after every Git read.
+  unregistered = {},
+  unreg_token = 0,
+  unreg_scheduled = false,
 }
 M._state = S
 
@@ -785,7 +794,9 @@ local function build()
   --- One checkout's expanded body, `depth` levels (4 spaces each) deeper
   --- than 001's layout. filter (a linked worktree): features(path, obs)
   --- returns the listed features, the changed-only set and a note.
-  local function checkout_body(path, depth, filter)
+  --- below (Feature 017, a main checkout): the number of distinct own
+  --- features of the project's linked worktrees, registered or not.
+  local function checkout_body(path, depth, filter, below)
     local pad = string.rep(' ', 4 * depth)
     local p = project(path)
     local obs = p.obs
@@ -809,7 +820,13 @@ local function build()
         add(pad .. '    ' .. note)
       end
       if #features == 0 and not obs.features_error then
-        add(pad .. (filter and '    no feature for this branch' or '    No features: no feature folders under specs/.'))
+        if filter then
+          add(pad .. '    no feature for this branch')
+        elseif below and below > 0 then
+          add(pad .. string.format('    No features here; %d in worktrees below.', below)) -- Feature 017, FR-007
+        else
+          add(pad .. '    No features: no feature folders under specs/.')
+        end
       end
       for _, f in ipairs(features) do
         local fid = 'f:' .. path .. '\0' .. f.id
@@ -958,9 +975,29 @@ local function build()
       -- n uses repo_path, x refuses it (R2.4, R6).
       add(text, e.main_registered and { kind = 'project', id = pid, path = main }
         or { kind = 'project', id = pid, repo_path = e.members[1] }, tmarks)
+      -- Feature 017: unregistered feature worktrees of this project, and
+      -- the distinct own features of all its linked worktrees (FR-007).
+      local unreg, below = {}, 0
+      do
+        local ids = {}
+        for _, path in ipairs(e.worktrees) do
+          for _, id in ipairs(workspaces.own_features(worktree_entry(S.repos[path], path))) do
+            ids[id] = true
+          end
+        end
+        for _, u in ipairs(S.unregistered[main] or {}) do
+          if not S.members[u.path] then
+            unreg[#unreg + 1] = u
+            for _, id in ipairs(u.own) do
+              ids[id] = true
+            end
+          end
+        end
+        below = vim.tbl_count(ids)
+      end
       if open then
         if e.main_registered then
-          checkout_body(main, 0, nil)
+          checkout_body(main, 0, nil, below)
         end
         for _, path in ipairs(e.worktrees) do
           local wid = 'p:' .. path
@@ -984,6 +1021,13 @@ local function build()
           if wopen then
             checkout_body(path, 1, worktree_features)
           end
+        end
+        -- Feature 017 (FR-001a): one dimmed line, no marker, no body.
+        for _, u in ipairs(unreg) do
+          local utext = string.format('      %s  (not registered) · %d feature%s', safe(name_of(u.path)), #u.own,
+            #u.own == 1 and '' or 's')
+          add(utext, { kind = 'unregistered', id = 'u:' .. u.path, path = u.path, main = u.main, own = u.own },
+            { { 0, #utext, ui.UNREGISTERED } })
         end
         for _, m in ipairs(e.missing) do
           missing_row(m, '    ', main)
@@ -1331,11 +1375,52 @@ end
 --- Read Git for one checkout, read-only, whether or not Herdr runs (010
 --- R1: the tree needs the common directory and the worktree list).
 --- on_done() after.
+--- Feature 017 (research R1, R2): after a Git read, read once more which
+--- linked worktrees of each project are unregistered feature worktrees.
+--- Coalesced: one pass per main-loop turn; a later pass drops an earlier
+--- one's results.
+local function read_unregistered_all()
+  if S.unreg_scheduled then
+    return
+  end
+  S.unreg_scheduled = true
+  vim.schedule(function()
+    S.unreg_scheduled = false
+    if not is_open() then
+      return
+    end
+    S.unreg_token = S.unreg_token + 1
+    local token, session = S.unreg_token, S.session
+    local fresh, seen, pending = {}, {}, 1
+    local function step()
+      pending = pending - 1
+      if pending == 0 and S.session == session and token == S.unreg_token then
+        S.unregistered = fresh
+        render()
+      end
+    end
+    for _, e in ipairs(tree()) do
+      if e.kind == 'repo' and not seen[e.repo.common_dir] then
+        seen[e.repo.common_dir] = true
+        pending = pending + 1
+        local main = e.main
+        workspaces.read_unregistered(e.repo, S.members, function(list)
+          fresh[main] = type(list) == 'table' and not list.error and list or {}
+          step()
+        end)
+      end
+    end
+    step()
+  end)
+end
+M._read_unregistered_all = read_unregistered_all
+
 local function read_repo(path, on_done)
   local session = S.session
   workspaces.read_repo(path, function(repo)
     if S.session == session and S.members[path] then
       S.repos[path] = repo
+      read_unregistered_all()
       apply_reserved(path)
       -- 010 R4: remember where the folder sits, so it is placed under its
       -- project if it goes missing. The cache only places missing rows, so
@@ -1448,6 +1533,8 @@ local function reload_membership(entries, errors)
       S.repos[path], S.expanded['p:' .. path], S.layout[path] = nil, nil, nil
     end
   end
+  -- Feature 017: a worktree removed from the registry may be dimmed now.
+  read_unregistered_all()
 end
 
 ---------------------------------------------------------------------------
@@ -1736,9 +1823,28 @@ end
 -- Actions
 ---------------------------------------------------------------------------
 
+--- Feature 017 (FR-001a): keys that act on a checkout or feature say what
+--- to do on a dimmed (unregistered) row and do nothing else. True when the
+--- cursor is on one.
+local function on_unregistered(on_done)
+  local row = current_row()
+  if not (row and row.kind == 'unregistered') then
+    return false
+  end
+  message(safe(name_of(row.path)) .. " is not registered: press a to register it, or D for all of this project's worktrees.")
+  render()
+  if on_done then
+    on_done()
+  end
+  return true
+end
+
 function M.activate(on_done)
   local row = current_row()
   if not row then
+    return
+  end
+  if on_unregistered(on_done) then
     return
   end
   if row.kind == 'project' or row.kind == 'worktree' or row.kind == 'feature' then
@@ -1922,6 +2028,9 @@ function M.prompt_discover()
 end
 
 function M.remove_selected()
+  if on_unregistered() then
+    return
+  end
   local row = current_row()
   if not row or not row.path then
     message('Select a registered folder to remove.')
@@ -2253,6 +2362,123 @@ local function confirm_start(path, prep, on_done)
   end)
 end
 
+---------------------------------------------------------------------------
+-- Registering unregistered worktrees (Feature 017, research R3)
+---------------------------------------------------------------------------
+
+--- Confirm, then register `paths` (worktrees of the project `main`) as one
+--- `register` action. all: the D dialog (count and every path). Needs no
+--- Herdr; refused while another action or an inbox answer runs (FR-014).
+local function register_rows(main, paths, on_done, all)
+  if S.acting and vim.uv.now() - S.acting < 120000 then
+    say('Another action is still running; wait for its message.')
+    return done_with(on_done)
+  end
+  if inbox.sending() then
+    say('An inbox answer is being sent; wait for it.')
+    return done_with(on_done)
+  end
+  local pname = safe(name_of(main))
+  local lines, items
+  if all then
+    lines = { string.format('Register %d worktree%s of %s?', #paths, #paths == 1 and '' or 's', pname) }
+    for _, p in ipairs(paths) do
+      lines[#lines + 1] = '  ' .. safe(workspaces.home_short(p))
+    end
+    items = { 'Register all', 'Cancel' }
+  else
+    lines = { 'Register ' .. safe(workspaces.home_short(paths[1])) .. '?' }
+    items = { 'Register', 'Cancel' }
+  end
+  confirm_select(lines, lines[1], items, function(choice)
+    if choice ~= items[1] then
+      local out = workspaces.refuse('register', main, nil, 'cancelled at the confirmation', 'cancelled')
+      say('Registration cancelled; nothing was changed.')
+      return done_with(on_done, out)
+    end
+    local session = S.session
+    acting(function(k)
+      workspaces.register_worktrees(main, paths, k)
+    end, function(out)
+      if S.session ~= session or not is_open() then
+        return done_with(on_done, out)
+      end
+      if out.result == 'refused' then
+        say('Registration refused: ' .. agents.sanitize(out.reason or '?'), vim.log.levels.WARN)
+        return done_with(on_done, out)
+      end
+      local text
+      if #out.failed == 0 then
+        text = #out.registered == 1 and not all and ('Registered ' .. safe(out.registered[1]) .. '.')
+          or string.format('Registered %d worktree%s of %s.', #out.registered, #out.registered == 1 and '' or 's', pname)
+      else
+        local fails = {}
+        for _, f in ipairs(out.failed) do
+          fails[#fails + 1] = 'FAILED ' .. agents.sanitize(f.error)
+        end
+        text = string.format('Registered %d of %d worktrees; %s.', #out.registered, #paths, table.concat(fails, '; '))
+      end
+      S.expanded['p:' .. main] = true
+      for _, p in ipairs(out.registered) do
+        add_member(p)
+      end
+      say(text, #out.failed > 0 and vim.log.levels.WARN or nil)
+      local pending = #out.registered + 1
+      local function step()
+        pending = pending - 1
+        if pending == 0 then
+          read_unregistered_all()
+          done_with(on_done, out)
+        end
+      end
+      for _, p in ipairs(out.registered) do
+        refresh_one(p, step)
+      end
+      step()
+    end)
+  end)
+end
+
+--- a: on a dimmed row, register that worktree; elsewhere prompt for a
+--- path as before (FR-004).
+function M.register_key(on_done)
+  local row = current_row()
+  if row and row.kind == 'unregistered' then
+    return register_rows(row.main, { row.path }, on_done, false)
+  end
+  M.prompt_register()
+  done_with(on_done)
+end
+
+--- D: register every unregistered worktree of the project under the
+--- cursor (a project row or one of its dimmed rows), after one
+--- confirmation (FR-004, FR-005).
+function M.register_all(on_done)
+  local row = current_row()
+  local main
+  if row and row.kind == 'unregistered' then
+    main = row.main
+  elseif row and row.kind == 'project' then
+    local repo = S.repos[row.path or row.repo_path]
+    main = type(repo) == 'table' and not repo.error and repo.main_checkout or row.path
+  end
+  if not main then
+    say('Put the cursor on a project or an unregistered worktree to register its worktrees.')
+    return done_with(on_done)
+  end
+  local paths = {}
+  for _, u in ipairs(S.unregistered[main] or {}) do
+    if not S.members[u.path] then
+      paths[#paths + 1] = u.path
+    end
+  end
+  if #paths == 0 then
+    say('No unregistered worktrees under ' .. safe(name_of(main)) .. '.')
+    return done_with(on_done)
+  end
+  register_rows(main, paths, on_done, true)
+end
+
 --- n: start a new feature in the project under the cursor (FR-001).
 function M.new_feature(on_done)
   local row = current_row()
@@ -2336,6 +2562,9 @@ end
 
 --- w: open the feature under the cursor in its workspace (FR-006).
 function M.open_workspace(on_done)
+  if on_unregistered(on_done) then
+    return
+  end
   local row = feature_row()
   if not row then
     say('Put the cursor on a feature to open it in a workspace')
@@ -2347,37 +2576,83 @@ function M.open_workspace(on_done)
   open_feature(row.path, row.fid, on_done)
 end
 
+--- Feature 017 (research R4): A on a feature without a workspace: one
+--- start_agent action opens the workspace and starts the agent in its
+--- first pane.
+local function run_open_agent(path, fid, cfg, opts, on_done)
+  say('Opening ' .. fid .. ' and starting agent ' .. cfg.kind .. '…')
+  acting(function(k)
+    workspaces.start_agent(path, fid, k, opts)
+  end, function(out)
+    local focus = out.status and out.status.registered and out.status.worktree
+    if focus then
+      expand_checkout(focus, S.repos[path] and S.repos[path].main_checkout)
+    end
+    local text
+    if out.result == 'ok' then
+      local ctx = out.ctx or {}
+      if ctx.reused == false then
+        text = 'Opened ' .. fid .. ' and started agent ' .. cfg.kind .. ' in a new tab (first pane not empty: '
+          .. (ctx.first_pane_reason or '?') .. ').'
+      else
+        text = 'Opened ' .. fid .. ' and started agent ' .. cfg.kind .. ' in its first pane.'
+      end
+    end
+    after_action(out, nil, text, on_done)
+  end)
+end
+
 --- Open `fid` of the project at `path` in its workspace, confirming what
 --- would be created (FR-006). Used by w, and by n for an unfinished feature.
-function open_feature(path, fid, on_done)
+--- o.agent (Feature 017): A on a feature without a workspace; the same
+--- dialog also names the agent, and one action opens and starts it.
+function open_feature(path, fid, on_done, o)
+  o = o or {}
+  local cfg = o.agent
   workspaces.inspect(path, fid, vim.list_slice(S.order), function(info)
     if info.error then
       say('Cannot open ' .. fid .. ': ' .. agents.sanitize(info.error))
       return done_with(on_done)
     end
     local st, repo = info.status, info.repo
-    if (st.summary == 'complete' and not st.label_mismatch) or st.main then
+    if cfg and st.main then
+      -- Refused and logged by the action, as w refuses it (nothing opens).
+      return run_open_agent(path, fid, cfg, {}, on_done)
+    end
+    if not cfg and ((st.summary == 'complete' and not st.label_mismatch) or st.main) then
       return run_open(path, fid, {}, on_done)
     end
     local base = repo.base_default
     local function ask()
-      local lines = { string.format('Open %s in a workspace?', fid) }
+      local title = cfg and string.format('Open %s and start agent %s?', fid, cfg.kind)
+        or string.format('Open %s in a workspace?', fid)
+      local lines = { title }
       for _, p in ipairs(workspaces.open_plan(repo, st, { base = base })) do
         lines[#lines + 1] = '  ' .. p.text
+      end
+      if cfg then
+        lines[#lines + 1] = '  Agent     ' .. cfg.kind .. ' in the first pane (nothing typed)'
       end
       local items
       if st.label_mismatch then
         lines[#lines + 1] = string.format('  Feature tag "%s" set by hand (does not match %s)', agents.sanitize(st.label_mismatch), fid)
         items = { 'Keep tag', 'Replace tag' }
       else
-        items = { 'Open' }
+        items = { cfg and 'Open and start agent' or 'Open' }
       end
       if not st.branch then
         items[#items + 1] = 'Change base…'
       end
       items[#items + 1] = 'Cancel'
-      confirm_select(lines, string.format('Open %s?', fid), items, function(choice)
+      local prompt = cfg and title or string.format('Open %s?', fid)
+      confirm_select(lines, prompt, items, function(choice)
         if choice == nil or choice == 'Cancel' then
+          if cfg then
+            local out = workspaces.refuse('start_agent', repo.main_checkout, fid, 'cancelled at the confirmation',
+              'cancelled')
+            say('Start agent cancelled; nothing was opened.')
+            return done_with(on_done, out)
+          end
           local out = workspaces.refuse('open', repo.main_checkout, fid, 'cancelled at the confirmation', 'cancelled')
           say('Open in workspace cancelled; nothing was changed.')
           return done_with(on_done, out)
@@ -2392,6 +2667,9 @@ function open_feature(path, fid, on_done)
             ask()
           end)
         end
+        if cfg then
+          return run_open_agent(path, fid, cfg, { base = base, replace_label = choice == 'Replace tag' }, on_done)
+        end
         run_open(path, fid, { base = base, replace_label = choice == 'Replace tag' }, on_done)
       end)
     end
@@ -2401,6 +2679,9 @@ end
 
 --- A: start the configured agent in the feature's workspace (FR-007).
 function M.start_agent(on_done)
+  if on_unregistered(on_done) then
+    return
+  end
   local row = feature_row()
   if not row then
     say('Put the cursor on a feature to start an agent')
@@ -2422,9 +2703,10 @@ function M.start_agent(on_done)
   -- Read Git and Herdr fresh: the dashboard's copy may predate a workspace
   -- that was just created. workspaces.start_agent checks again.
   workspaces.inspect(row.path, fid, vim.list_slice(S.order), function(info)
+    -- Feature 017 (FR-008): no workspace yet: open it and start the agent
+    -- in its first pane, after one confirmation.
     if info.status and not info.status.workspace then
-      say(fid .. ' has no workspace yet: press w to open one, then A to start an agent in it.', vim.log.levels.WARN)
-      return done_with(on_done)
+      return open_feature(row.path, fid, on_done, { agent = cfg })
     end
     vim.ui.select({ 'Start agent', 'Cancel' }, {
       prompt = string.format('Start agent %s in the workspace of %s?', cfg.kind, fid),
@@ -2438,7 +2720,17 @@ function M.start_agent(on_done)
       acting(function(k)
         workspaces.start_agent(row.path, fid, k)
       end, function(out)
-        after_action(out, nil, out.result == 'ok' and ('Started agent ' .. cfg.kind .. ' for ' .. fid .. '.') or nil, on_done)
+        local text
+        if out.result == 'ok' then
+          local ctx = out.ctx or {}
+          if out.action == 'start_agent' and ctx.reused then
+            text = 'Started agent ' .. cfg.kind .. ' in the first pane of ' .. fid .. '.'
+          else
+            text = 'Started agent ' .. cfg.kind .. ' for ' .. fid .. ' in a new tab'
+              .. (ctx.first_pane_reason and (' (first pane not empty: ' .. ctx.first_pane_reason .. ')') or '') .. '.'
+          end
+        end
+        after_action(out, nil, text, on_done)
       end)
     end)
   end)
@@ -2446,6 +2738,9 @@ end
 
 --- X: close the feature's workspace and remove its worktree (FR-008).
 function M.close_workspace(on_done)
+  if on_unregistered(on_done) then
+    return
+  end
   local row = feature_row()
   if not row then
     say('Put the cursor on a feature to close its workspace')
@@ -2587,7 +2882,8 @@ local function create_buffer()
   map('w', function() M.open_workspace() end, 'Open the feature in its workspace')
   map('A', function() M.start_agent() end, 'Start the configured agent for the feature')
   map('X', function() M.close_workspace() end, 'Close the feature workspace')
-  map('a', M.prompt_register, 'Register checkout')
+  map('a', function() M.register_key() end, 'Register checkout (on a dimmed worktree: register it)')
+  map('D', function() M.register_all() end, 'Register all unregistered worktrees of the project')
   map('d', M.prompt_discover, 'Discover projects')
   -- Feature 016 (FR-006): r re-reads the registry, every checkout and Herdr,
   -- with no cool-down.
@@ -2704,6 +3000,7 @@ function M.open(on_done)
     S.focus_id, S.focus_alt, S.cwd_expand = 'p:' .. here, nil, true
   end
   S.layout = layout.load()
+  S.unregistered, S.unreg_scheduled = {}, false
   S.herdr, S.agents, S.seen, S.stale = nil, nil, {}, true
   -- Feature 007 (R5): one connection at a time.
   require('specforge.watch').stop()
@@ -2729,6 +3026,8 @@ function M._reset()
   S.open_cwd, S.cwd_expand = nil, nil
   stop_app_poll()
   S.pending, S.acting = nil, false
+  S.unregistered, S.unreg_scheduled = {}, false
+  S.unreg_token = S.unreg_token + 1
   S.refreshes = 0
   S.layout = {}
   if S.registry_watch then

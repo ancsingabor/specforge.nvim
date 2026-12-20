@@ -5,7 +5,8 @@
 -- Feature 005 (Q-live-005), and pane.read and pane.send_input with a
 -- line-reading fake agent (Q-live-006), and a finished turn that asks
 -- something, read and replied to (Q-live-007), and text sent with no keys
--- that waits unsubmitted (Q-live-008), and a Herdr-app agent read from an
+-- that waits unsubmitted (Q-live-008), the first pane decision of A on a
+-- plain-git worktree's workspace (Q-live-017, Feature 017), and a Herdr-app agent read from an
 -- isolated herdr-core (Q-live-012, Feature 012), and the Herdr TUI plugin
 -- linked into the isolated HOME (Q-live-014, Feature 014), finding the
 -- project from the focused pane's folder and the message popup (Q-live-015,
@@ -677,6 +678,110 @@ for _, l in ipairs(vim.split(read8(), '\n', { plain = true })) do
   end
 end
 io.stdout:write('herdr_live: Q-live-008 ok\n')
+
+-- Q-live-017 (Feature 017, research R5): worktree.open returns the root
+-- pane of a plain-git worktree; once its shell is ready the first pane
+-- decision reuses it; unsubmitted text and a running command each make it
+-- add a tab instead; and what agent.start does with text typed at the
+-- prompt is printed for research.md.
+do
+  local workspaces = require('specforge.workspaces')
+  local repo17 = LIVE_TMP .. '/repo17'
+  vim.fn.mkdir(repo17, 'p')
+  repo17 = uv.fs_realpath(repo17)
+  sh({ 'git', '-C', repo17, 'init', '-q', '-b', 'main' })
+  sh({ 'git', '-C', repo17, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false',
+    'commit', '-q', '--allow-empty', '-m', 'init' })
+  local wt17 = LIVE_TMP .. '/repo17.worktrees/017-live'
+  sh({ 'git', '-C', repo17, 'worktree', 'add', '-q', '-b', '017-live', wt17 })
+  wt17 = uv.fs_realpath(wt17)
+  local oerr17, opened17 = act('worktree.open', { cwd = repo17, path = wt17, label = '017-live', focus = false })
+  if oerr17 then
+    die('Q-live-017: worktree.open: ' .. oerr17.code .. ': ' .. tostring(oerr17.message))
+  end
+  local ws17 = type(opened17.workspace) == 'table' and opened17.workspace.workspace_id
+  local p17 = type(opened17.root_pane) == 'table' and opened17.root_pane.pane_id
+  if type(ws17) ~= 'string' or type(p17) ~= 'string' then
+    die('Q-live-017: worktree_opened without workspace.workspace_id or root_pane.pane_id')
+  end
+  if type(opened17.already_open) ~= 'boolean' then
+    die('Q-live-017: worktree_opened without already_open')
+  end
+  local function read17()
+    local done, e, t
+    herdr.read_pane(p17, 'visible', nil, function(err, tx)
+      done, e, t = true, err, tx
+    end)
+    wait(function()
+      return done
+    end, 5000, 'Q-live-017: pane.read')
+    if e then
+      die('Q-live-017: pane.read: ' .. tostring(e))
+    end
+    return t or ''
+  end
+  local function decide()
+    local d
+    workspaces._first_pane(ws17, function(x)
+      d = x
+    end)
+    wait(function()
+      return d ~= nil
+    end, 8000, 'Q-live-017: first pane decision')
+    return d
+  end
+  local function at_prompt(what)
+    wait(function()
+      return workspaces._prompt_ready(read17())
+    end, 15000, 'Q-live-017: a shell prompt (' .. what .. '); screen: ' .. vim.inspect(read17()))
+    vim.wait(1000) -- a real shell needs a moment before it takes input
+  end
+  -- (a) the new workspace's first pane is an idle, empty shell.
+  at_prompt('new workspace')
+  local d = decide()
+  if not d.reuse or d.pane_id ~= p17 then
+    die('Q-live-017 (a): expected reuse of ' .. p17 .. ', got ' .. vim.inspect(d) .. '\nscreen: ' .. vim.inspect(read17()))
+  end
+  -- (b) unsubmitted text at the prompt: check 4 fails.
+  local ierr = act('pane.send_input', { pane_id = p17, text = 'echo hi' })
+  if ierr then
+    die('Q-live-017: pane.send_input (no keys): ' .. ierr.code)
+  end
+  wait(function()
+    return read17():find('echo hi', 1, true) ~= nil
+  end, 5000, 'Q-live-017: the typed text on the prompt line')
+  d = decide()
+  if d.reuse or d.reason ~= 'text is typed at the prompt or the prompt is not recognised' then
+    die('Q-live-017 (b): expected the typed-text reason, got ' .. vim.inspect(d))
+  end
+  -- (d) agent.start with text typed at the prompt (an agent kind that is not
+  -- installed here, so nothing real starts): record what Herdr does.
+  local aerr17 = act('agent.start', { name = 'kiro-017', kind = 'kiro', args = {}, pane_id = p17, timeout_ms = 5000 })
+  vim.wait(1500)
+  local lines17 = vim.tbl_filter(function(l)
+    return vim.trim(l) ~= ''
+  end, vim.split(read17(), '\n', { plain = true }))
+  io.stdout:write(string.format('herdr_live: Q-live-017 agent.start with typed text: %s; screen ends: %s\n',
+    aerr17 and (tostring(aerr17.code) .. ': ' .. herdr._one_line(tostring(aerr17.message))) or 'ok (started)',
+    vim.inspect(vim.list_slice(lines17, math.max(1, #lines17 - 2)))))
+  -- Back to an empty prompt: submit whatever is on the line (harmless).
+  local kerr = act('pane.send_input', { pane_id = p17, text = '', keys = { 'Enter' } })
+  if kerr then
+    die('Q-live-017: pane.send_input (Enter): ' .. kerr.code)
+  end
+  at_prompt('after Enter')
+  -- (c) a running command: check 3 fails.
+  local serr17 = act('pane.send_input', { pane_id = p17, text = 'sleep 30', keys = { 'Enter' } })
+  if serr17 then
+    die('Q-live-017: pane.send_input (sleep): ' .. serr17.code)
+  end
+  vim.wait(1500)
+  d = decide()
+  if d.reuse or d.reason ~= 'a command is running' then
+    die('Q-live-017 (c): expected "a command is running", got ' .. vim.inspect(d))
+  end
+end
+io.stdout:write('herdr_live: Q-live-017 ok\n')
 
 ---------------------------------------------------------------------------
 -- Q-live-012: a Herdr-app agent read from herdr-core (Feature 012). Runs

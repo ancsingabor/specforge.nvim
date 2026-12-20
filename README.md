@@ -66,7 +66,8 @@ Keys in the dashboard:
 | --- | --- |
 | `j` / `k` | move |
 | `Enter` | expand a row, or open a file |
-| `a` | add a project folder |
+| `a` | add a project folder; on a dimmed worktree, register it |
+| `D` | register all of a project's dimmed worktrees |
 | `d` | discover projects |
 | `r` | refresh: re-read the registry, every project and Herdr |
 | `x` | remove a project |
@@ -88,6 +89,15 @@ shows up, or goes away, in every other one within a few seconds, and the judge f
 a dashboard again (switching back to its tab or buffer) and `r` re-read the registry, the
 projects and Herdr. Data that may be old shows its age (`observed 17 h ago`) in the
 `SpecForgeStale` highlight group, which links to `DiagnosticWarn` by default.
+
+Worktrees of a registered project that are not registered yet, and have their own feature
+(their branch or Spec Kit's current feature), show dimmed under the project. `a` on one
+registers it and `D` registers all of them, each after a confirmation. `A` on a feature
+without a workspace opens the workspace and starts the agent in its first pane, after one
+confirmation. On a feature with a workspace, `A` starts the agent in the first pane when that
+pane is an idle shell with nothing typed, and otherwise in a new tab. The idle check accepts a
+prompt that ends with one of `$ % # > ❯ ➜ λ`; set `vim.g.specforge.prompt_chars` (a list of
+strings) for another prompt.
 
 Keys in the read-only spec and plan view: `K` explains the word under the cursor or the
 highlighted text (`v` or `V`), `gK` explains again, `gs` opens the file brief and `gS`

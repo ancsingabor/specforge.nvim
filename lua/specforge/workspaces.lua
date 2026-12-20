@@ -30,6 +30,8 @@ M.AGENT_TIMEOUT_MS = 10000
 -- waits and tries again, for at most AGENT_READY_MS.
 M.AGENT_READY_MS = 15000
 M.AGENT_RETRY_MS = 300
+-- Feature 017: names tried for one agent (<kind>-<number>, then -2 … -9).
+M.AGENT_NAME_TRIES = 9
 M.PARTS = { 'branch', 'worktree', 'workspace', 'label', 'registered' }
 
 -- What the developer reads for a part (008 dogfooding): SpecForge's hidden
@@ -404,6 +406,68 @@ function M.read_repo(checkout, cb, checkouts)
 end
 
 ---------------------------------------------------------------------------
+-- Unregistered worktrees (Feature 017, research R1, R2)
+---------------------------------------------------------------------------
+
+--- The own features of a worktree entry `w` of repo.worktrees: its branch
+--- when that is a feature folder name, and the id of its Spec Kit current
+--- feature (`specs/<id>`) when that is one. Sorted, distinct. Pure.
+function M.own_features(w)
+  local seen, out = {}, {}
+  local function add(id)
+    if type(id) == 'string' and not seen[id] and observer.is_feature_dir_name(id) then
+      seen[id] = true
+      out[#out + 1] = id
+    end
+  end
+  if type(w) == 'table' then
+    add(w.branch)
+    add(type(w.current) == 'string' and w.current:match('^specs/([^/]+)$') or nil)
+  end
+  table.sort(out)
+  return out
+end
+
+--- The linked worktrees of `repo` (a read_repo result) that are not
+--- registered (`members`: canonical path -> true), exist, are a Spec Kit
+--- layout and have at least one own feature (async). Reads only `.specify`
+--- (observer's boundary-checked listing) and `.specify/feature.json`
+--- (64 KiB, inside the worktree) of each candidate; runs no Git (FR-002,
+--- FR-003). cb(list of { path, branch, current, own, main }), sorted by path.
+function M.read_unregistered(repo, members, cb)
+  spawn(function()
+    local out = {}
+    if type(repo) ~= 'table' or repo.error then
+      return out
+    end
+    for i = 2, #(repo.worktrees or {}) do
+      local w = repo.worktrees[i]
+      local st = not members[w.path] and not w.bare and not w.prunable and uv.fs_stat(w.path)
+      if st and st.type == 'directory' then
+        local res = await(function(k)
+          observer.check_project(w.path, function(r)
+            vim.schedule(function()
+              k(r)
+            end)
+          end)
+        end)
+        if res.ok and res.path == w.path then
+          local e = { path = w.path, branch = w.branch, current = read_current(w.path), main = repo.main_checkout }
+          e.own = M.own_features(e)
+          if #e.own > 0 then
+            out[#out + 1] = e
+          end
+        end
+      end
+    end
+    table.sort(out, function(a, b)
+      return a.path < b.path
+    end)
+    return out
+  end, cb)
+end
+
+---------------------------------------------------------------------------
 -- Numbering and name checks (R5)
 ---------------------------------------------------------------------------
 
@@ -664,6 +728,7 @@ end
 local AUTH = {
   start = 'developer: confirmed dialog', open = 'developer: confirmed dialog',
   start_agent = 'developer: confirmed dialog', close = 'developer: typed name',
+  register = 'developer: confirmed dialog', -- Feature 017
 }
 
 --- Append one record. Errors are sanitized; no agent output is ever passed.
@@ -709,7 +774,7 @@ end
 local STEP_TEXT = {
   worktree = 'worktree', branch = 'branch', workspace = 'workspace', register = 'registered',
   label = 'feature tag', ['feature.json'] = 'Spec Kit current feature', agent = 'agent', focus = 'focus',
-  start_line = 'start line',
+  start_line = 'start line', first_pane = 'first pane',
   tab = 'tab', remove = 'worktree removed', unregister = 'unregistered', unlabel = 'feature tag removed',
 }
 
@@ -748,9 +813,13 @@ local function run_co(plan)
       return
     end
     for _, s in ipairs(plan.steps) do
-      local ok, err, skipped = s.run(ctx)
-      done[#done + 1] = { step = s.step, ok = ok and true or false, error = err, skipped = skipped,
-        new_branch = s.new_branch }
+      -- Feature 017: a step that had nothing to do may leave no record
+      -- (the tab step when the first pane is reused).
+      local ok, err, skipped, omit = s.run(ctx)
+      if not (ok and omit) then
+        done[#done + 1] = { step = s.step, ok = ok and true or false, error = err, skipped = skipped,
+          new_branch = s.new_branch }
+      end
       if not ok then
         failed = true
         break
@@ -788,7 +857,7 @@ local function run_co(plan)
   end
   M.log({ action = plan.action, project = plan.project, feature = plan.feature, steps = done, result = result,
     authorized_by = plan.authorized_by })
-  return { result = result, steps = done, status = status, name = plan.feature, ctx = ctx }
+  return { result = result, steps = done, status = status, name = plan.feature, ctx = ctx, action = plan.action }
 end
 
 
@@ -798,6 +867,55 @@ local function refuse(action, project, feature, reason, result)
   return { result = result or 'refused', reason = reason, steps = {}, name = feature }
 end
 M.refuse = refuse
+
+--- Feature 017 (research R3): register the confirmed worktrees of
+--- `project`, one `register` step per path, under the one-action token
+--- (local; works without Herdr). A failing path does not stop the others
+--- (FR-016). cb({ result, steps, registered = {path…},
+--- failed = {{path, error}…} }).
+function M.register_worktrees(project, paths, cb)
+  spawn(function()
+    local token, running = herdr.begin_action('register')
+    if not token then
+      local out = refuse('register', project, nil, 'another action is running (' .. tostring(running) .. '); try again')
+      out.registered, out.failed = {}, {}
+      return out
+    end
+    local steps, registered, failed = {}, {}, {}
+    local ok_pcall, perr = pcall(function()
+      for _, path in ipairs(paths) do
+        local res = await(function(k)
+          observer.check_project(path, function(r)
+            vim.schedule(function()
+              k(r)
+            end)
+          end)
+        end)
+        local ok, err = res.ok, res.error
+        if ok then
+          local rok, rerr = registry.add(res.path)
+          ok, err = rok and true or false, rerr
+        end
+        if ok then
+          registered[#registered + 1] = res.path
+          steps[#steps + 1] = { step = 'register', ok = true }
+        else
+          err = path .. ': ' .. tostring(err or 'not registered')
+          failed[#failed + 1] = { path = path, error = err }
+          steps[#steps + 1] = { step = 'register', ok = false, error = err }
+        end
+      end
+    end)
+    herdr.end_action(token)
+    if not ok_pcall then
+      steps[#steps + 1] = { step = 'internal', ok = false, error = tostring(perr) }
+      failed[#failed + 1] = { path = '?', error = tostring(perr) }
+    end
+    local result = #failed == 0 and 'ok' or (#registered > 0 and 'partial' or 'failed')
+    M.log({ action = 'register', project = project, steps = steps, result = result })
+    return { result = result, steps = steps, registered = registered, failed = failed, action = 'register' }
+  end, cb)
+end
 
 --- Summary text of an outcome for the dashboard's message line.
 function M.describe(out)
@@ -810,7 +928,9 @@ function M.describe(out)
   end
   local okp, notes, fail = {}, {}, nil
   for _, s in ipairs(out.steps) do
-    if s.ok and s.skipped then
+    if s.ok and s.skipped and s.step == 'first_pane' then
+      notes[#notes + 1] = agents.sanitize(s.skipped) -- Feature 017: "first pane not empty: <reason>"
+    elseif s.ok and s.skipped then
       notes[#notes + 1] = (STEP_TEXT[s.step] or s.step) .. ' skipped (' .. agents.sanitize(s.skipped) .. ')'
     elseif s.ok then
       okp[#okp + 1] = s.new_branch and 'branch, worktree' or (STEP_TEXT[s.step] or s.step)
@@ -827,9 +947,24 @@ function M.describe(out)
   if #notes > 0 then
     text = text .. '; ' .. table.concat(notes, '; ')
   end
+  -- Feature 017 (FR-016a): A opened the workspace, then the agent failed.
+  local agent_after_open = false
+  if fail and out.action == 'start_agent' then
+    local opened_ws, agent_failed = false, false
+    for _, s in ipairs(out.steps) do
+      if s.ok and (s.step == 'workspace' or s.step == 'worktree') then
+        opened_ws = true
+      elseif not s.ok and s.step == 'agent' then
+        agent_failed = true
+      end
+    end
+    agent_after_open = opened_ws and agent_failed
+  end
   if fail then
     text = text .. '; ' .. fail
-    if st and #st.missing > 0 then
+    if agent_after_open then
+      text = text .. '. Press A again to start the agent (in the first pane if it is idle, otherwise in a new tab)'
+    elseif st and #st.missing > 0 then
       text = text .. '. Missing now: ' .. M.part_text(st.missing) .. '. Press w on the feature to finish'
     end
   end
@@ -948,27 +1083,218 @@ local function step_feature_json(name)
   }
 end
 
-local function step_agent(name, cfg)
+---------------------------------------------------------------------------
+-- First pane decision (Feature 017, research R5; best-effort)
+---------------------------------------------------------------------------
+
+-- The endings of a shell prompt line with nothing typed after it.
+M.PROMPT_CHARS = { '$', '%', '#', '>', '❯', '➜', 'λ' }
+
+local function prompt_chars()
+  local g = type(vim.g.specforge) == 'table' and vim.g.specforge.prompt_chars or nil
+  if type(g) == 'table' and #g > 0 then
+    local out = {}
+    for _, c in ipairs(g) do
+      if type(c) == 'string' and c ~= '' then
+        out[#out + 1] = c
+      end
+    end
+    if #out > 0 then
+      return out
+    end
+  end
+  return M.PROMPT_CHARS
+end
+
+local function absent(v)
+  return v == nil or v == vim.NIL
+end
+
+--- True when the last non-empty line of a screen ends with a prompt
+--- character (check 4).
+function M._prompt_ready(text)
+  text = (text or ''):gsub('\27%[[0-?]*[ -/]*[@-~]', ''):gsub('\27.?', '')
+  local last
+  for l in (text .. '\n'):gmatch('([^\n]*)\n') do
+    l = l:gsub('\r', ''):gsub('%s+$', '')
+    if l ~= '' then
+      last = l
+    end
+  end
+  if not last then
+    return false
+  end
+  for _, c in ipairs(prompt_chars()) do
+    if last:sub(-#c) == c then
+      return true
+    end
+  end
+  return false
+end
+
+--- Inside a coroutine: may A start the agent in the first pane of
+--- `workspace_id`? Four read-only checks, stopping at the first that is not
+--- true; anything unknown means no (FR-011). Returns { pane_id, reuse,
+--- reason }.
+local function first_pane(snap, workspace_id)
+  local function no(reason, pane_id)
+    return { pane_id = pane_id, reuse = false, reason = reason }
+  end
+  if type(snap) ~= 'table' then
+    return no('the snapshot could not be read')
+  end
+  -- 1. single_pane: the only pane of the lowest-numbered tab.
+  local tab
+  for _, t in ipairs(type(snap.tabs) == 'table' and snap.tabs or {}) do
+    if t.workspace_id == workspace_id and type(t.number) == 'number' and (not tab or t.number < tab.number) then
+      tab = t
+    end
+  end
+  if not tab then
+    return no('the first tab could not be read')
+  end
+  local panes = {}
+  for _, p in ipairs(snap.panes or {}) do
+    if p.tab_id == tab.tab_id then
+      panes[#panes + 1] = p
+    end
+  end
+  if tab.pane_count ~= 1 or #panes ~= 1 then
+    return no('the first tab has more than one pane')
+  end
+  local p = panes[1]
+  local id = p.pane_id
+  if type(id) ~= 'string' then
+    return no('the first pane could not be read')
+  end
+  -- 2. no_agent.
+  if not absent(p.agent) or not absent(p.display_agent) then
+    return no('an agent runs there', id)
+  end
+  -- 3. no_command: the shell leads the foreground process group.
+  local perr, pres = await(function(k)
+    herdr.process_info(id, k)
+  end)
+  local info = not perr and type(pres) == 'table' and (pres.process_info or pres.process) or nil
+  if type(info) ~= 'table' or type(info.shell_pid) ~= 'number' or type(info.foreground_process_group_id) ~= 'number' then
+    return no('the running command could not be read', id)
+  end
+  if info.foreground_process_group_id ~= info.shell_pid then
+    return no('a command is running', id)
+  end
+  -- 4. nothing_typed: the screen's last line ends with a prompt.
+  local rerr, text = await(function(k)
+    herdr.read_pane(id, 'visible', nil, k)
+  end)
+  if rerr or type(text) ~= 'string' then
+    return no('the screen could not be read', id)
+  end
+  if not M._prompt_ready(text) then
+    return no('text is typed at the prompt or the prompt is not recognised', id)
+  end
+  return { pane_id = id, reuse = true }
+end
+
+--- Tests (Q-live-017): run the decision on a fresh snapshot. cb(decision).
+function M._first_pane(workspace_id, cb)
+  spawn(function()
+    local snap = await(function(k)
+      herdr.fresh_snapshot(k)
+    end)
+    return first_pane(snap, workspace_id)
+  end, cb)
+end
+
+--- Inside an action: decide the first pane of ctx.workspace_id; when it
+--- cannot be reused, open a tab. Sets ctx.root_pane, ctx.reused and
+--- ctx.first_pane_reason. Returns ok, err.
+local function pane_for_agent(ctx, cwd)
+  local snap = await(function(k)
+    herdr.fresh_snapshot(k)
+  end)
+  local d = first_pane(snap, ctx.workspace_id)
+  if d.reuse then
+    ctx.root_pane, ctx.reused = d.pane_id, true
+    return true
+  end
+  ctx.reused, ctx.first_pane_reason = false, d.reason
+  local err, res = act(ctx.token, 'tab.create', { workspace_id = ctx.workspace_id, cwd = cwd, focus = true })
+  if err then
+    return false, error_text(err)
+  end
+  ctx.root_pane = type(res.root_pane) == 'table' and res.root_pane.pane_id or nil
+  return true
+end
+
+--- o.after_open (Feature 017): the agent step of A on a feature without a
+--- workspace. It uses the root pane worktree.open/create returned; when
+--- Herdr said the workspace already existed, the first pane decision runs.
+local function step_agent(name, cfg, o)
+  o = o or {}
   return {
     step = 'agent',
     run = function(ctx)
+      if o.after_open then
+        if ctx.already_open then
+          local ok, err = pane_for_agent(ctx, ctx.folder)
+          if not ok then
+            return false, err
+          end
+        elseif type(ctx.root_pane) ~= 'string' then
+          return false, 'incompatible Herdr interface: worktree_opened without root_pane'
+        end
+      end
       local pane = ctx.root_pane
       if type(pane) ~= 'string' then
         return false, 'no pane to start the agent in'
       end
+      -- Herdr agent names are unique (017 dogfooding: a second A on a
+      -- feature was refused with agent_name_taken). The first free name of
+      -- <kind>-<number>, <kind>-<number>-2, … in a fresh snapshot is used.
+      local base = cfg.kind .. '-' .. (number_of(name) or name)
+      local used = {}
+      local snap = await(function(k)
+        herdr.fresh_snapshot(k)
+      end)
+      for _, a in ipairs(type(snap) == 'table' and snap.agents or {}) do
+        if type(a.name) == 'string' then
+          used[a.name] = true
+        end
+      end
+      local n = 1
+      local function candidate()
+        while n <= M.AGENT_NAME_TRIES do
+          local nm = n == 1 and base or (base .. '-' .. n)
+          n = n + 1
+          if not used[nm] then
+            return nm
+          end
+        end
+      end
       local params = {
-        name = cfg.kind .. '-' .. (number_of(name) or name), kind = cfg.kind, args = cfg.args,
+        name = candidate() or base, kind = cfg.kind, args = cfg.args,
         pane_id = pane, timeout_ms = M.AGENT_TIMEOUT_MS,
       }
       local err = act(ctx.token, 'agent.start', params)
-      -- Only a definite refusal is retried: agent_pane_busy means nothing
-      -- was started. A timeout is never retried (constitution III).
+      -- Only a definite refusal is retried: agent_pane_busy and
+      -- agent_name_taken mean nothing was started. A timeout is never
+      -- retried (constitution III).
       -- The budget is measured in real time, requests included (Review 1 N2).
       local t0 = vim.uv.now()
-      while err and err.code == 'agent_pane_busy' and vim.uv.now() - t0 < M.AGENT_READY_MS do
-        await(function(k)
-          vim.defer_fn(k, M.AGENT_RETRY_MS)
-        end)
+      while err and (err.code == 'agent_pane_busy' and vim.uv.now() - t0 < M.AGENT_READY_MS
+          or err.code == 'agent_name_taken') do
+        if err.code == 'agent_name_taken' then
+          used[params.name] = true
+          local nm = candidate()
+          if not nm then
+            break
+          end
+          params.name = nm
+        else
+          await(function(k)
+            vim.defer_fn(k, M.AGENT_RETRY_MS)
+          end)
+        end
         err = act(ctx.token, 'agent.start', params)
       end
       if err and err.code == 'agent_pane_busy' then
@@ -1249,102 +1575,118 @@ function M.open_plan(repo, st, opts)
   return out
 end
 
+--- Inside a coroutine: open a feature in its workspace, creating only
+--- what is missing. opts = { base, replace_label, agent }. Feature 017
+--- (research R4): with opts.agent (a configuration), the agent starts in
+--- the new workspace's first pane before the focus step, and the action is
+--- logged as start_agent. Nothing is typed (FR-012).
+local function open_co(checkout, name, opts)
+  local action = opts.agent and 'start_agent' or 'open'
+  local checkouts = registry_paths()
+  local repo = read_repo_co(checkout, set_of(checkouts))
+  if repo.error then
+    return refuse(action, checkout, name, repo.error)
+  end
+  local project = repo.main_checkout
+  if not M.valid_name(name) then
+    return refuse(action, project, name, 'not a valid feature name')
+  end
+  local snap, serr = await(function(k)
+    herdr.fresh_snapshot(k)
+  end)
+  if not snap then
+    return refuse(action, project, name, 'Herdr snapshot: ' .. tostring(serr))
+  end
+  local st = M.status(repo, name, snap, checkouts)
+  if st.main and not st.workspace then
+    return refuse(action, project, name,
+      'the feature is checked out in the main checkout; SpecForge opens workspaces only for linked worktrees')
+  end
+  local steps = {}
+  local seed = { workspace_id = st.workspace and st.workspace.workspace_id, folder = st.worktree }
+  local only_focus = st.main or (st.summary == 'complete' and not (st.label_mismatch and opts.replace_label))
+  if not only_focus then
+    if not st.worktree then
+      local folder = M.default_folder(repo, name)
+      local fok, fwhy = M.folder_ok(folder, checkouts)
+      if not fok then
+        return refuse(action, project, name, fwhy)
+      end
+      local base
+      if not st.branch then
+        base = opts.base or repo.base_default
+        if not repo.branch_set[base or ''] then
+          return refuse(action, project, name, 'base branch ' .. agents.sanitize(base or '?') .. ' does not exist')
+        end
+        local used = M.name_in_use(repo, name, {})
+        if used then
+          return refuse(action, project, name, used)
+        end
+      end
+      steps[#steps + 1] = step_create(repo, name, folder, base)
+      seed.create_folder = folder
+    elseif not st.workspace then
+      steps[#steps + 1] = {
+        step = 'workspace',
+        run = function(ctx)
+          local err, res = act(ctx.token, 'worktree.open',
+            { cwd = repo.main_checkout, path = st.worktree, label = name, focus = false })
+          if err then
+            return false, error_text(err)
+          end
+          local ws = type(res.workspace) == 'table' and res.workspace.workspace_id
+          if type(ws) ~= 'string' then
+            return false, 'incompatible Herdr interface: worktree_opened without workspace.workspace_id'
+          end
+          ctx.workspace_id = ws
+          -- Feature 017: the pane A starts the agent in.
+          ctx.root_pane = type(res.root_pane) == 'table' and res.root_pane.pane_id or nil
+          ctx.already_open = res.already_open == true
+          return true
+        end,
+      }
+    end
+    if not st.registered and not st.main then
+      steps[#steps + 1] = step_register(function(ctx)
+        return ctx.folder
+      end)
+    end
+    if not st.label and not st.label_mismatch then
+      steps[#steps + 1] = step_label(name)
+    elseif st.label_mismatch then
+      if opts.replace_label then
+        steps[#steps + 1] = step_label(name)
+      else
+        steps[#steps + 1] = { step = 'label', run = function()
+          return true, nil, 'kept hand-set feature tag'
+        end }
+      end
+    end
+  end
+  if opts.agent then
+    steps[#steps + 1] = step_agent(name, opts.agent, { after_open = true })
+  end
+  steps[#steps + 1] = step_focus()
+  for _, s in ipairs(steps) do
+    local run = s.run
+    s.run = function(ctx)
+      ctx.workspace_id = ctx.workspace_id or seed.workspace_id
+      ctx.folder = ctx.folder or seed.folder
+      return run(ctx)
+    end
+  end
+  return run_co({
+    action = action, project = project, feature = name, checkout = project, steps = steps,
+    authorized_by = only_focus and 'developer: focus only' or nil, folder = seed.create_folder,
+  })
+end
+
 --- Open a feature in its workspace, creating only what is missing.
 --- opts = { base, replace_label }. cb(outcome).
 function M.open(checkout, name, opts, cb)
   opts = opts or {}
   spawn(function()
-    local checkouts = registry_paths()
-    local repo = read_repo_co(checkout, set_of(checkouts))
-    if repo.error then
-      return refuse('open', checkout, name, repo.error)
-    end
-    local project = repo.main_checkout
-    if not M.valid_name(name) then
-      return refuse('open', project, name, 'not a valid feature name')
-    end
-    local snap, serr = await(function(k)
-      herdr.fresh_snapshot(k)
-    end)
-    if not snap then
-      return refuse('open', project, name, 'Herdr snapshot: ' .. tostring(serr))
-    end
-    local st = M.status(repo, name, snap, checkouts)
-    if st.main and not st.workspace then
-      return refuse('open', project, name,
-        'the feature is checked out in the main checkout; SpecForge opens workspaces only for linked worktrees')
-    end
-    local steps = {}
-    local seed = { workspace_id = st.workspace and st.workspace.workspace_id, folder = st.worktree }
-    local only_focus = st.main or (st.summary == 'complete' and not (st.label_mismatch and opts.replace_label))
-    if not only_focus then
-      if not st.worktree then
-        local folder = M.default_folder(repo, name)
-        local fok, fwhy = M.folder_ok(folder, checkouts)
-        if not fok then
-          return refuse('open', project, name, fwhy)
-        end
-        local base
-        if not st.branch then
-          base = opts.base or repo.base_default
-          if not repo.branch_set[base or ''] then
-            return refuse('open', project, name, 'base branch ' .. agents.sanitize(base or '?') .. ' does not exist')
-          end
-          local used = M.name_in_use(repo, name, {})
-          if used then
-            return refuse('open', project, name, used)
-          end
-        end
-        steps[#steps + 1] = step_create(repo, name, folder, base)
-        seed.create_folder = folder
-      elseif not st.workspace then
-        steps[#steps + 1] = {
-          step = 'workspace',
-          run = function(ctx)
-            local err, res = act(ctx.token, 'worktree.open',
-              { cwd = repo.main_checkout, path = st.worktree, label = name, focus = false })
-            if err then
-              return false, error_text(err)
-            end
-            local ws = type(res.workspace) == 'table' and res.workspace.workspace_id
-            if type(ws) ~= 'string' then
-              return false, 'incompatible Herdr interface: worktree_opened without workspace.workspace_id'
-            end
-            ctx.workspace_id = ws
-            return true
-          end,
-        }
-      end
-      if not st.registered and not st.main then
-        steps[#steps + 1] = step_register(function(ctx)
-          return ctx.folder
-        end)
-      end
-      if not st.label and not st.label_mismatch then
-        steps[#steps + 1] = step_label(name)
-      elseif st.label_mismatch then
-        if opts.replace_label then
-          steps[#steps + 1] = step_label(name)
-        else
-          steps[#steps + 1] = { step = 'label', run = function()
-            return true, nil, 'kept hand-set feature tag'
-          end }
-        end
-      end
-    end
-    steps[#steps + 1] = step_focus()
-    for _, s in ipairs(steps) do
-      local run = s.run
-      s.run = function(ctx)
-        ctx.workspace_id = ctx.workspace_id or seed.workspace_id
-        ctx.folder = ctx.folder or seed.folder
-        return run(ctx)
-      end
-    end
-    return run_co({
-      action = 'open', project = project, feature = name, checkout = project, steps = steps,
-      authorized_by = only_focus and 'developer: focus only' or nil, folder = seed.create_folder,
-    })
+    return open_co(checkout, name, opts)
   end, finish_with(cb))
 end
 
@@ -1352,7 +1694,14 @@ end
 -- Start agent (T018)
 ---------------------------------------------------------------------------
 
-function M.start_agent(checkout, name, cb)
+--- A: start the configured agent for a feature. opts (Feature 017) =
+--- { base, replace_label }: the choices of the open dialog, used when the
+--- feature has no workspace yet. Then the workspace is opened and the
+--- agent starts in its first pane, as one action (research R4). With a
+--- workspace, the agent starts in its first pane when that is an idle,
+--- empty shell, else in a new tab (research R5). cb(outcome).
+function M.start_agent(checkout, name, cb, opts)
+  opts = opts or {}
   spawn(function()
     local checkouts = registry_paths()
     local repo = read_repo_co(checkout, set_of(checkouts))
@@ -1372,12 +1721,31 @@ function M.start_agent(checkout, name, cb)
     end
     local st = M.status(repo, name, snap, checkouts)
     if not st.workspace then
-      return refuse('start_agent', project, name, 'the feature has no workspace; press w first')
+      return open_co(checkout, name, { agent = cfg, base = opts.base, replace_label = opts.replace_label })
     end
     local steps = {
       {
+        step = 'first_pane',
+        run = function(ctx)
+          ctx.workspace_id = st.workspace.workspace_id
+          local fresh = await(function(k)
+            herdr.fresh_snapshot(k)
+          end)
+          local d = first_pane(fresh, ctx.workspace_id)
+          if d.reuse then
+            ctx.root_pane, ctx.reused = d.pane_id, true
+            return true
+          end
+          ctx.reused, ctx.first_pane_reason = false, d.reason
+          return true, nil, 'first pane not empty: ' .. d.reason
+        end,
+      },
+      {
         step = 'tab',
         run = function(ctx)
+          if ctx.reused then
+            return true, nil, nil, true -- nothing to do, no record
+          end
           local err, res = act(ctx.token, 'tab.create',
             { workspace_id = st.workspace.workspace_id, cwd = st.worktree, focus = true })
           if err then

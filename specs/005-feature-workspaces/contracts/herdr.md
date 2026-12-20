@@ -16,6 +16,8 @@ The allow-list is split. **Read** methods (004) may be called at any time. **Act
 | `agent.start` | `{name="<kind>-<number>", kind, args, pane_id, timeout_ms=10000}` | `type=="agent_started"`, `agent.pane_id` | Start agent |
 | `worktree.remove` | `{workspace_id}`; `force` is never sent | `type=="worktree_removed"` | Close (linked worktree) |
 
+Feature 017 also uses `root_pane.pane_id` and `already_open` of `worktree.open` (see `specs/017-start-work-on-any-feature/contracts/herdr.md`).
+
 `trust_repository` is not sent; 0.9.5 accepts the calls without it.
 
 ## Errors and SpecForge's response
