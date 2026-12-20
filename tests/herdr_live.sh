@@ -9,6 +9,10 @@
 # plugins.json and config.toml are touched, and restarts the isolated server
 # once; the cleanup's `herdr server stop` stops the restarted one too.
 # Q-live-015 (Feature 015) runs inside Q-live-014, on the restarted server.
+# Q-live-016 (Feature 016) checks herdr.refresh() on the headless server; Q4
+# (Feature 016) runs inside Q-live-014 and checks that showing a SpecForge
+# tab again gives its Neovim FocusGained (an init.lua in the isolated
+# XDG_CONFIG_HOME records it).
 set -eu
 cd "$(dirname "$0")/.."
 

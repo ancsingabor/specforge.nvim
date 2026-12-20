@@ -68,7 +68,7 @@ Keys in the dashboard:
 | `Enter` | expand a row, or open a file |
 | `a` | add a project folder |
 | `d` | discover projects |
-| `r` | refresh |
+| `r` | refresh: re-read the registry, every project and Herdr |
 | `x` | remove a project |
 | `n` | new feature |
 | `w` | open the feature in its workspace |
@@ -82,6 +82,12 @@ Keys in the dashboard:
 | `v` | vocabulary |
 | `?` | colour legend |
 | `q` | close |
+
+Open SpecForge tabs stay in sync: a project or worktree registered or removed in one of them
+shows up, or goes away, in every other one within a few seconds, and the judge follows. Showing
+a dashboard again (switching back to its tab or buffer) and `r` re-read the registry, the
+projects and Herdr. Data that may be old shows its age (`observed 17 h ago`) in the
+`SpecForgeStale` highlight group, which links to `DiagnosticWarn` by default.
 
 Keys in the read-only spec and plan view: `K` explains the word under the cursor or the
 highlighted text (`v` or `V`), `gK` explains again, `gs` opens the file brief and `gS`

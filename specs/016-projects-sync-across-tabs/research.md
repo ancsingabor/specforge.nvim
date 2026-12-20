@@ -54,6 +54,8 @@ All three call one function, `shown_again()`, which applies a **10 s cool-down**
 
 **To verify at implementation** (quickstart Q4): in an isolated Herdr TUI session, switching Herdr tabs away from and back to a SpecForge tab fires `FocusGained` in its Neovim. If it does not, the plan falls back to the registry watcher plus a 60 s periodic refresh while the dashboard is open (the watcher's existing interval), and the stale marker covers the gap. This fallback is recorded here so tasks can include it only if Q4 fails.
 
+**Verified at implementation (2026-12-20, Q4).** Herdr 0.9.5 forwards focus-in and focus-out to a pane's Neovim when a TUI client is attached: focusing the SpecForge tab gives `FocusGained`, another tab `FocusLost`, and back `FocusGained`. A headless server with no client forwards nothing, so Q4 attaches a client on a pty (`jobstart` with `pty = true`) and sends it the terminal's focus-in. In real use a client is always attached, so the fallback (a 60 s periodic refresh) is not needed and was not built.
+
 **Alternatives.** A periodic refresh only: does not meet "shown again" quickly, and reads projects all night for nothing. `CursorHold`: fires only after input.
 
 ## R4. Why agent counts can stay wrong, and the fix (FR-009, P13)

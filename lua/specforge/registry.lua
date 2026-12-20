@@ -1,5 +1,9 @@
 -- Checkout membership, one versioned record per canonical path, stored in
--- Neovim's user state directory (never inside a checkout).
+-- Neovim's user state directory (never inside a checkout). Feature 016 adds
+-- watch(): one fs_event handle per Neovim on the registry folder, so every
+-- open dashboard (and the background watcher) re-reads it when any Neovim
+-- registers or removes a checkout (specs/016-projects-sync-across-tabs/
+-- contracts/refresh.md, "registry.watch").
 local uv = vim.uv
 
 local M = {}
@@ -154,6 +158,140 @@ function M.remove(path)
     return true
   end
   return nil, 'Cannot remove registry record: ' .. tostring(err)
+end
+
+---------------------------------------------------------------------------
+-- Watch (Feature 016, research R2; data-model.md, "Registry watch")
+---------------------------------------------------------------------------
+
+M.DEBOUNCE_MS = 1000
+
+local Wt = { handle = nil, target = nil, subs = {}, next_id = 0, timer = nil, failed_logged = false }
+M._watch_state = Wt
+
+--- The folder to watch: the registry folder, else the nearest existing
+--- ancestor while it is missing. Never creates a folder (FR-011).
+local function watch_target()
+  for _, dir in ipairs({ M.dir(), vim.fs.dirname(M.dir()), vim.fn.stdpath('state') }) do
+    local st = uv.fs_stat(dir)
+    if st and st.type == 'directory' then
+      return dir
+    end
+  end
+  return nil
+end
+
+local function close_watch()
+  if Wt.handle and not Wt.handle:is_closing() then
+    Wt.handle:stop()
+    Wt.handle:close()
+  end
+  Wt.handle, Wt.target = nil, nil
+  if Wt.timer and not Wt.timer:is_closing() then
+    Wt.timer:stop()
+    Wt.timer:close()
+  end
+  Wt.timer = nil
+end
+
+local function fire()
+  for _, cb in pairs(vim.tbl_extend('force', {}, Wt.subs)) do
+    pcall(cb)
+  end
+end
+
+local start -- forward
+
+local function fail(reason)
+  close_watch()
+  if not Wt.failed_logged then
+    Wt.failed_logged = true
+    vim.schedule(function()
+      vim.notify('SpecForge could not watch the project registry (' .. tostring(reason)
+        .. '); r and showing the dashboard still refresh it', vim.log.levels.WARN, { title = 'SpecForge' })
+    end)
+  end
+end
+
+local function on_event(err)
+  vim.schedule(function()
+    if not Wt.handle then
+      return
+    end
+    if err then
+      return fail(err)
+    end
+    -- The registry folder appeared while an ancestor was watched: move.
+    if Wt.target ~= M.dir() then
+      local st = uv.fs_stat(M.dir())
+      if st and st.type == 'directory' then
+        close_watch()
+        if not start() then
+          return
+        end
+      end
+    end
+    if not Wt.timer then
+      Wt.timer = uv.new_timer()
+    end
+    Wt.timer:stop()
+    Wt.timer:start(M.DEBOUNCE_MS, 0, function()
+      vim.schedule(fire)
+    end)
+  end)
+end
+
+start = function()
+  local target = watch_target()
+  if not target then
+    fail('no state folder to watch')
+    return nil, 'no state folder to watch'
+  end
+  local handle, herr = uv.new_fs_event()
+  if not handle then
+    fail(herr or 'fs_event unavailable')
+    return nil, herr or 'fs_event unavailable'
+  end
+  Wt.handle, Wt.target = handle, target
+  local ok, serr = handle:start(target, {}, on_event)
+  if not ok then
+    fail(serr or 'cannot start the watch')
+    return nil, serr or 'cannot start the watch'
+  end
+  return true
+end
+
+--- Call cb() (on the main loop, no arguments) once per debounced burst of
+--- changes in the registry folder. Returns the subscription id, plus an
+--- error when the watch could not start (the subscription stays, so a
+--- later rewatch() can serve it).
+function M.watch(cb)
+  Wt.next_id = Wt.next_id + 1
+  local id = Wt.next_id
+  Wt.subs[id] = cb
+  local err
+  if not Wt.handle then
+    local _
+    _, err = start()
+  end
+  return id, err
+end
+
+function M.unwatch(id)
+  if id == nil then
+    return
+  end
+  Wt.subs[id] = nil
+  if next(Wt.subs) == nil then
+    close_watch()
+  end
+end
+
+--- Try again after a failure, while anyone is subscribed.
+function M.rewatch()
+  if next(Wt.subs) ~= nil and not Wt.handle then
+    start()
+  end
 end
 
 return M

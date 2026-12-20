@@ -11,7 +11,9 @@
 -- specs/006-inbox/contracts/herdr.md. Feature 007 adds no method: it reads
 -- the optional agents[].completion_seq (the waiting episode, research R2)
 -- and replies through pane.send_input; see
--- specs/007-waiting-agents/contracts/herdr.md.
+-- specs/007-waiting-agents/contracts/herdr.md. Feature 016 adds no method:
+-- refresh() re-subscribes and re-reads with the existing events.subscribe
+-- and session.snapshot (specs/016-projects-sync-across-tabs/contracts/refresh.md).
 local uv = vim.uv
 
 local M = {}
@@ -570,7 +572,7 @@ local function lost(c, reason)
   c.epoch = c.epoch + 1
   close_subs(c)
   stop_timer(c, 'read_timer')
-  c.reading, c.again = false, false
+  c.reading, c.again, c.again_check = false, false, nil
   if c.snapshot then
     c.status, c.reason = 'uncertain', reason .. '; re-reading'
   else
@@ -624,6 +626,7 @@ local function open_sub(c, ids, after)
   local h
   h = M.subscribe(subscriptions(ids), function()
     if alive(c) and c.sub == h then
+      c.last_event = uv.now() -- Feature 016: the missed-event check
       schedule_read(c)
     end
   end, function(reason, kind)
@@ -649,12 +652,28 @@ local function open_sub(c, ids, after)
   c.pending = h
 end
 
-read = function(c)
+--- Feature 016: agent states by pane, to compare a refresh's read with the
+--- snapshot held when it was asked for.
+local function agent_states(s)
+  local out = {}
+  for _, a in ipairs(s and s.agents or {}) do
+    local seq = a.completion_seq
+    out[a.pane_id] = tostring(a.agent_status) .. '/' .. (seq ~= nil and seq ~= vim.NIL and tostring(seq) or '')
+  end
+  return out
+end
+
+--- `check` is passed only by refresh() (Feature 016): { snapshot,
+--- last_event, epoch } when it was asked for. A read it starts that finds
+--- other agent states with no stream line in between means events were
+--- missed.
+read = function(c, check)
   if not alive(c) then
     return
   end
   if c.reading then
     c.again = true
+    c.again_check = check or c.again_check
     return
   end
   c.reading, c.again = true, false
@@ -674,17 +693,25 @@ read = function(c)
     if bad then
       return incompatible(c, 'incompatible Herdr interface: ' .. bad .. ' missing or invalid')
     end
+    if check and check.epoch == c.epoch and c.last_event == check.last_event
+      and not vim.deep_equal(agent_states(check.snapshot), agent_states(res.snapshot)) then
+      vim.notify('Herdr events were missed; re-subscribed', vim.log.levels.WARN, { title = 'SpecForge' })
+    end
     c.snapshot = res.snapshot
     c.status, c.reason, c.retry = 'live', nil, 0
     c.confirmed_at = os.time()
     notify(c, true)
     local ids = pane_ids(res.snapshot)
+    local next_check
+    if c.again then
+      next_check, c.again_check = c.again_check, nil
+    end
     if not vim.deep_equal(ids, c.ids) then
       open_sub(c, ids, function()
-        read(c)
+        read(c, next_check)
       end)
     elseif c.again then
-      read(c)
+      read(c, next_check)
     end
   end)
 end
@@ -759,6 +786,7 @@ function M.stop()
   -- never ends: release its token here (006 Review 2 R-L1).
   live_action = nil
   if c then
+    c.again_check = nil
     close_subs(c)
     stop_timer(c, 'read_timer')
     stop_timer(c, 'retry_timer')
@@ -770,6 +798,23 @@ function M.resync()
   if C and C.status == 'live' then
     schedule_read(C)
   end
+end
+
+--- Feature 016 (research R4): re-subscribe and read one fresh snapshot,
+--- only while live. In every other state the back-off timer is already the
+--- one connection attempt (FR-010), so this does nothing. A read started
+--- here that finds agent states changed with no event in between warns
+--- "Herdr events were missed; re-subscribed".
+function M.refresh()
+  local c = C
+  if not c or c.status ~= 'live' then
+    return
+  end
+  local check = { snapshot = c.snapshot, last_event = c.last_event, epoch = c.epoch }
+  c.ids = nil
+  open_sub(c, pane_ids(c.snapshot), function()
+    read(c, check)
+  end)
 end
 
 --- Read one fresh, validated snapshot now (Feature 005 actions start from
@@ -824,6 +869,12 @@ end
 
 function M.status()
   return C and C.status or nil
+end
+
+--- The current subscription handle (tests only: Q-live-016 checks that
+--- refresh() replaced it).
+function M._sub()
+  return C and C.sub or nil
 end
 
 return M

@@ -68,6 +68,12 @@ local S = {
   pending = nil, -- lines of the confirmation now open, shown at the top
   acting = false, -- a confirmed action is running
   layout = {}, -- 010 R4: path -> { common_dir, main_checkout, branch } of the last read (layout.lua)
+  -- Feature 016 (data-model.md, "Refresh request"): refresh_all's state.
+  refresh_running = nil, -- nil | 'registry' | 'full'
+  refresh_again = nil, -- the strongest kind asked for while one runs
+  refresh_waiters = {}, -- on_done callbacks of the coalesced run
+  last_full = nil, -- uv.now() when the last full refresh (or the opening) finished
+  registry_watch = nil, -- the registry.watch subscription while open
 }
 M._state = S
 
@@ -78,6 +84,21 @@ M._state = S
 local function fmt_time(t)
   return t and os.date('%Y-%m-%d %H:%M:%S', t) or 'never'
 end
+
+--- Feature 016 (data-model.md, "Data age"): how old a time is, in words.
+--- Wall-clock seconds, so time asleep counts.
+local function age_text(t)
+  local d = os.time() - t
+  if d < 60 then
+    return 'just now'
+  elseif d < 3600 then
+    return math.floor(d / 60) .. ' min ago'
+  elseif d < 48 * 3600 then
+    return math.floor(d / 3600) .. ' h ago'
+  end
+  return math.floor(d / 86400) .. ' d ago'
+end
+M._age_text = age_text
 
 local function name_of(path)
   return vim.fs.basename(path)
@@ -191,13 +212,23 @@ local function state_text(art)
   return text
 end
 
+--- A checkout's status text. Feature 016 (FR-007): while its read failed
+--- or is pending, the observation time is its age, and the 0-based byte
+--- range of that age text is returned for the SpecForgeStale mark.
 local function project_status(p)
   if p.refreshing and not p.obs and not p.error then
     return 'refreshing…'
   end
   local parts = {}
+  local stale_from, stale_to
   if p.obs then
-    parts[#parts + 1] = 'observed ' .. fmt_time(p.obs.time)
+    if p.refreshing or p.error then
+      local word = 'observed ' .. age_text(p.obs.time)
+      stale_from, stale_to = 0, #word
+      parts[#parts + 1] = word
+    else
+      parts[#parts + 1] = 'observed ' .. fmt_time(p.obs.time)
+    end
   end
   if p.error then
     parts[#parts + 1] = (p.obs and 'OUTDATED — ' or 'UNAVAILABLE — ') .. p.error
@@ -205,7 +236,7 @@ local function project_status(p)
   if p.refreshing then
     parts[#parts + 1] = 'refreshing…'
   end
-  return table.concat(parts, ' · ')
+  return table.concat(parts, ' · '), stale_from, stale_to
 end
 
 local rollup -- forward (defined below; the header counts agents, 010 R5)
@@ -236,9 +267,22 @@ local function herdr_line_marks()
     if a and a.outside > 0 then
       line = line .. string.format(' · %d outside registered projects', a.outside)
     end
+    -- Feature 016 (FR-007): a re-read is pending, so the counts may be old.
+    if S.stale and h.confirmed_at then
+      local word = 'last read ' .. age_text(h.confirmed_at)
+      line = line .. ' · '
+      marks[#marks + 1] = { #line, #line + #word, ui.STALE }
+      line = line .. word
+    end
     return line, marks
   elseif h.status == 'uncertain' then
-    return string.format('Herdr %s · UNCERTAIN — %s', v, agents.sanitize(h.reason)), {}
+    local line = string.format('Herdr %s · UNCERTAIN — %s', v, agents.sanitize(h.reason))
+    if h.confirmed_at then
+      local word = 'last read ' .. age_text(h.confirmed_at)
+      line = line .. ' · '
+      return line .. word, { { #line, #line + #word, ui.STALE } }
+    end
+    return line, {}
   end
   return string.format('Herdr: %s — %s', h.status, agents.sanitize(h.reason)), {}
 end
@@ -860,12 +904,15 @@ local function build()
       local pid = 'p:' .. path
       local open = S.expanded[pid]
       local repo = S.repos[path]
-      local status = project_status(project(path))
+      local status, sfrom, sto = project_status(project(path))
       if type(repo) == 'table' and repo.error then
         status = status .. ' · ' .. safe(repo.error)
       end
-      local text, tmarks = with_rollup(string.format('%s %s  %s  %s', open and '▾' or '▸', name_of(path), path, status),
-        { path })
+      local head = string.format('%s %s  %s  ', open and '▾' or '▸', name_of(path), path)
+      local text, tmarks = with_rollup(head .. status, { path })
+      if sfrom then
+        tmarks[#tmarks + 1] = { #head + sfrom, #head + sto, ui.STALE }
+      end
       add(text, { kind = 'project', id = pid, path = path }, tmarks)
       if open then
         checkout_body(path, 0, nil)
@@ -878,16 +925,22 @@ local function build()
       local open = S.expanded[pid]
       local mw = e.repo.worktrees[1]
       local branch = safe(mw.branch or 'detached')
-      local status = e.main_registered and project_status(project(main)) or 'main checkout not registered (a to register)'
+      local status, sfrom, sto = 'main checkout not registered (a to register)', nil, nil
+      if e.main_registered then
+        status, sfrom, sto = project_status(project(main))
+      end
       local mrepo = e.main_registered and S.repos[main]
       if type(mrepo) == 'table' and mrepo.error then
         status = status .. ' · ' .. safe(mrepo.error)
       end
-      local text, tmarks = with_rollup(string.format('%s %s  %s  %s  %s', open and '▾' or '▸',
-        safe(name_of(main)), safe(main), branch, status), vim.list_extend(vim.list_slice(e.members),
-          vim.tbl_map(function(m)
-            return m.path
-          end, e.missing)))
+      local head = string.format('%s %s  %s  %s  ', open and '▾' or '▸', safe(name_of(main)), safe(main), branch)
+      local text, tmarks = with_rollup(head .. status, vim.list_extend(vim.list_slice(e.members),
+        vim.tbl_map(function(m)
+          return m.path
+        end, e.missing)))
+      if sfrom then
+        tmarks[#tmarks + 1] = { #head + sfrom, #head + sto, ui.STALE }
+      end
       -- The synthetic row of an unregistered main checkout has no path:
       -- n uses repo_path, x refuses it (R2.4, R6).
       add(text, e.main_registered and { kind = 'project', id = pid, path = main }
@@ -903,10 +956,17 @@ local function build()
           local p = project(path)
           local text = string.format('    %s %s  %s  %s  %s', wopen and '▾' or '▸', safe(name_of(path)),
             safe(w.branch or 'detached'), safe(path), checkout_workspace(path))
+          local sfrom, sto, head
           if p.error or (p.refreshing and not p.obs) then
-            text = text .. ' · ' .. project_status(p)
+            local status
+            status, sfrom, sto = project_status(p)
+            head = text .. ' · '
+            text = head .. status
           end
           local wtext, wmarks = with_rollup(text, { path })
+          if sfrom then
+            wmarks[#wmarks + 1] = { #head + sfrom, #head + sto, ui.STALE }
+          end
           add(wtext, { kind = 'worktree', id = wid, path = path }, wmarks)
           if wopen then
             checkout_body(path, 1, worktree_features)
@@ -1356,8 +1416,13 @@ function M.refresh(on_done)
   render()
 end
 
-local function reload_membership()
-  local entries, errors = registry.list()
+--- Re-read the registry (or use a list just read) and replace the view.
+--- Feature 016: what a removed checkout leaves behind goes with it.
+local function reload_membership(entries, errors)
+  if not entries then
+    entries, errors = registry.list()
+  end
+  local before = S.members
   set_members(entries)
   S.registry_errors = errors
   for path in pairs(S.projects) do
@@ -1365,7 +1430,139 @@ local function reload_membership()
       S.projects[path] = nil
     end
   end
+  for path in pairs(before) do
+    if not S.members[path] then
+      S.repos[path], S.expanded['p:' .. path], S.layout[path] = nil, nil, nil
+    end
+  end
 end
+
+---------------------------------------------------------------------------
+-- One refresh path (Feature 016, research R5; contracts/refresh.md)
+---------------------------------------------------------------------------
+
+local STRENGTH = { registry = 1, full = 2 }
+
+--- 'full' (r, shown again): the registry, every checkout and Herdr.
+--- 'registry' (the registry watch): the registry, then only the checkouts
+--- added since the view was read; removed ones are dropped. A request while
+--- one runs is coalesced into one more run of the stronger kind (FR-012).
+local function refresh_all(kind, on_done)
+  if not is_open() then
+    if on_done then
+      on_done()
+    end
+    return
+  end
+  if S.refresh_running then
+    if not S.refresh_again or STRENGTH[kind] > STRENGTH[S.refresh_again] then
+      S.refresh_again = kind
+    end
+    if on_done then
+      table.insert(S.refresh_waiters, on_done)
+    end
+    return
+  end
+  S.refresh_running = kind
+  local session = S.session
+  local function finish()
+    if S.session ~= session then
+      if on_done then
+        on_done()
+      end
+      return
+    end
+    S.refresh_running = nil
+    if kind == 'full' then
+      S.last_full = vim.uv.now()
+    end
+    if on_done then
+      on_done()
+    end
+    local again = S.refresh_again
+    if again then
+      local waiters = S.refresh_waiters
+      S.refresh_again, S.refresh_waiters = nil, {}
+      refresh_all(again, function()
+        for _, w in ipairs(waiters) do
+          w()
+        end
+      end)
+    end
+  end
+  if kind == 'full' then
+    reload_membership()
+    M.refresh(finish)
+    herdr.refresh()
+    return
+  end
+  local entries, errors = registry.list()
+  local added, now = {}, {}
+  for _, e in ipairs(entries) do
+    now[e.path] = true
+    if not S.members[e.path] then
+      added[#added + 1] = e.path
+    end
+  end
+  local removed = false
+  for path in pairs(S.members) do
+    if not now[path] then
+      removed = true
+    end
+  end
+  if #added == 0 and not removed then
+    if not vim.deep_equal(errors, S.registry_errors) then
+      S.registry_errors = errors
+      render()
+    end
+    return finish()
+  end
+  reload_membership(entries, errors)
+  local pending = #added + 1
+  local function step()
+    pending = pending - 1
+    if pending == 0 then
+      if S.session == session and is_open() then
+        render()
+        rebuild_agents()
+      end
+      finish()
+    end
+  end
+  for _, path in ipairs(added) do
+    refresh_one(path, step)
+  end
+  step()
+end
+M._refresh_all = refresh_all
+
+M.SHOWN_COOLDOWN_MS = 10000
+
+--- The dashboard was shown again (FocusGained while it is visible in the
+--- current tab page, BufEnter on it, TabEnter into a tab page showing it):
+--- a full refresh, at most once per SHOWN_COOLDOWN_MS (FR-001b, FR-005).
+local function shown_again()
+  if not is_open() then
+    return
+  end
+  local here = {}
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    here[w] = true
+  end
+  local visible = false
+  for _, w in ipairs(vim.fn.win_findbuf(S.buf)) do
+    visible = visible or here[w] == true
+  end
+  if not visible or S.refresh_running == 'full' then
+    return
+  end
+  if S.last_full and vim.uv.now() - S.last_full < M.SHOWN_COOLDOWN_MS then
+    return
+  end
+  registry.rewatch()
+  refresh_all('full')
+end
+M._shown_again = shown_again
 
 ---------------------------------------------------------------------------
 -- Source opening (T012)
@@ -2379,7 +2576,12 @@ local function create_buffer()
   map('X', function() M.close_workspace() end, 'Close the feature workspace')
   map('a', M.prompt_register, 'Register checkout')
   map('d', M.prompt_discover, 'Discover projects')
-  map('r', function() M.refresh() end, 'Refresh registered projects')
+  -- Feature 016 (FR-006): r re-reads the registry, every checkout and Herdr,
+  -- with no cool-down.
+  map('r', function()
+    registry.rewatch()
+    refresh_all('full')
+  end, 'Refresh the registry, projects and Herdr')
   map('x', M.remove_selected, 'Remove project from registry')
   map('v', function() require('specforge.vocabulary').open() end, 'Open vocabulary list')
   map('i', function() M.open_inbox() end, 'Open the inbox')
@@ -2388,10 +2590,25 @@ local function create_buffer()
   map('U', function() require('specforge.usage').open() end, 'Open SpecForge model usage')
   map('?', function() M.open_legend() end, 'Show what the colours mean')
   map('q', M.close, 'Close dashboard')
+  -- Feature 016 (research R3): shown again refreshes, after the window
+  -- change settles.
+  local shown = vim.api.nvim_create_augroup('SpecForgeDashboardShown', { clear = true })
+  local function later()
+    vim.schedule(shown_again)
+  end
+  vim.api.nvim_create_autocmd('FocusGained', { group = shown, callback = later })
+  vim.api.nvim_create_autocmd('TabEnter', { group = shown, callback = later })
+  vim.api.nvim_create_autocmd('BufEnter', { group = shown, buffer = buf, callback = later })
   vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = buf,
     once = true,
     callback = function()
+      pcall(vim.api.nvim_del_augroup_by_id, shown)
+      if S.registry_watch then
+        registry.unwatch(S.registry_watch)
+        S.registry_watch = nil
+      end
+      S.refresh_running, S.refresh_again, S.refresh_waiters = nil, nil, {}
       S.session = S.session + 1 -- invalidate in-flight work
       stop_app_poll()
       local usage = package.loaded['specforge.usage']
@@ -2456,6 +2673,17 @@ function M.open(on_done)
     end
   end
   reload_membership()
+  -- Feature 016: follow registry changes from any Neovim while open; the
+  -- opening counts as a full refresh for the shown-again cool-down.
+  S.refresh_running, S.refresh_again, S.refresh_waiters = nil, nil, {}
+  S.last_full = vim.uv.now()
+  if not S.registry_watch then
+    S.registry_watch = registry.watch(function()
+      if is_open() then
+        refresh_all('registry')
+      end
+    end)
+  end
   -- Feature 012 (R4): start on the checkout of Neovim's working folder.
   S.open_cwd = workspaces.canonical(vim.fn.getcwd())
   local here = cwd_checkout()
@@ -2490,6 +2718,11 @@ function M._reset()
   S.pending, S.acting = nil, false
   S.refreshes = 0
   S.layout = {}
+  if S.registry_watch then
+    registry.unwatch(S.registry_watch)
+    S.registry_watch = nil
+  end
+  S.refresh_running, S.refresh_again, S.refresh_waiters, S.last_full = nil, nil, {}, nil
 end
 
 M._current_row = current_row
