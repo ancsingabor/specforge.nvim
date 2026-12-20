@@ -8,7 +8,10 @@
 -- project. It reads what the dashboard reads (the registry, Feature 001
 -- observations and Git worktrees, every 60 s) and places agents with the
 -- same Feature 004 call sequence. When Herdr is unavailable it shows and
--- decides nothing; 004's reconnect timer keeps trying.
+-- decides nothing; 004's reconnect timer keeps trying. Feature 016: it
+-- also re-reads the registry when the folder changes (registry.watch), so
+-- a checkout registered or removed in another Neovim is judged, or no
+-- longer judged, here too.
 local uv = vim.uv
 local registry = require('specforge.registry')
 local observer = require('specforge.observer')
@@ -31,6 +34,7 @@ local W = {
   snapshot = nil, -- the last snapshot confirmed while live
   build = 0,
   timer = nil,
+  registry_watch = nil, -- Feature 016: the registry.watch subscription
 }
 M._state = W
 
@@ -120,6 +124,27 @@ local function read_all()
   step()
 end
 
+--- Feature 016: the registry folder changed. Rebuild the view, drop what
+--- removed checkouts left, and read again (which feeds the inbox).
+local function on_registry_change()
+  if not W.running then
+    return
+  end
+  local order, now = {}, {}
+  for _, e in ipairs((registry.list())) do
+    order[#order + 1] = e.path
+    now[e.path] = true
+  end
+  table.sort(order)
+  for _, path in ipairs(W.order) do
+    if not now[path] then
+      W.obs[path], W.repos[path] = nil, nil
+    end
+  end
+  W.order = order
+  read_all()
+end
+
 local function stop_timer()
   if W.timer then
     if not W.timer:is_closing() then
@@ -149,6 +174,7 @@ function M.start()
   end
   table.sort(W.order)
   read_all()
+  W.registry_watch = registry.watch(on_registry_change)
   herdr.start(function(state)
     if W.gen ~= gen or not W.running then
       return
@@ -186,6 +212,8 @@ function M.stop()
   W.running = false
   W.gen = W.gen + 1
   stop_timer()
+  registry.unwatch(W.registry_watch)
+  W.registry_watch = nil
   herdr.stop()
   inbox.handover()
 end

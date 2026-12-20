@@ -16,6 +16,8 @@
 --   SpecForgeDim            -> Comment's colour, not italic; artifact rows and the
 --                              "· Herdr: <label>" suffix
 --   SpecForgeAgentText      -> Comment          inbox: choices, recent output, context
+--   SpecForgeStale         -> DiagnosticWarn   Feature 016: the age of old data
+--                              ("observed 17 h ago", "last read 3 min ago")
 --   SpecForgeQuestion       -> Visual's background (else CursorLine's) + bold, whole line;
 --                              inbox question lines and the dashboard's question excerpt
 --
@@ -38,11 +40,14 @@ M.STYLES = {
   { 'SpecForgeAgentEnded', 'Comment' },
   { 'SpecForgeFeatureActive', 'Title' },
   { 'SpecForgeAgentText', 'Comment' },
+  -- Feature 016: old data's age marker; slice D picks the colour.
+  { 'SpecForgeStale', 'DiagnosticWarn' },
 }
 
 M.QUESTION = 'SpecForgeQuestion'
 M.AGENT_TEXT = 'SpecForgeAgentText'
 M.DIM = 'SpecForgeDim'
+M.STALE = 'SpecForgeStale'
 M.FEATURE_ACTIVE = 'SpecForgeFeatureActive'
 
 local STATE_GROUP = {
@@ -163,6 +168,7 @@ M.LEGEND = {
   { 'unknown  ended', 'SpecForgeAgentUnknown', 'the state cannot be read, or the agent is gone' },
   { '008-feature', 'SpecForgeFeatureActive', 'a feature with at least one agent that has not ended' },
   { 'spec.md  present', 'SpecForgeDim', 'background: constitution and artifact rows, "· Herdr: <name>"' },
+  { '17 h ago', 'SpecForgeStale', 'old data: the last read failed or a re-read is pending' },
   { 'Question', 'SpecForgeQuestion', "inbox: the agent's question" },
   { 'choice, output', 'SpecForgeAgentText', "inbox: the agent's own words (SpecForge's are plain)" },
   -- Not colours: how an agent row says it was placed (no style).

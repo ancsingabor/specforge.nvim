@@ -1,8 +1,9 @@
 #!/bin/sh
 # Run the Feature 001 (observer), Features 002–003 (reader), Feature 004
 # (agents), Feature 005 (workspaces), Feature 006 (inbox), Feature 007
-# (waiting agents and the continue policy) and Feature 013 (SpecForge's own
-# token counter) acceptance suites, and the
+# (waiting agents and the continue policy), Feature 013 (SpecForge's own
+# token counter) and Feature 016 (sync: projects stay in sync across tabs)
+# acceptance suites, and the
 # Feature 011 release-tool suite (tests/release.sh, C1–C5), with network
 # access denied (macOS sandbox-exec).
 # Child editor sessions and git inherit the denial. The one exception is
@@ -40,6 +41,7 @@ sandbox-exec -p "$profile" nvim --headless --clean -l tests/workspaces.lua || st
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/inbox.lua || status=$?
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/waiting.lua || status=$?
 sandbox-exec -p "$profile" nvim --headless --clean -l tests/usage.lua || status=$?
+sandbox-exec -p "$profile" nvim --headless --clean -l tests/sync.lua || status=$?
 sandbox-exec -p "$profile" sh tests/release.sh || status=$?
 if [ -s "$trip/calls" ]; then
   echo "offline: a suite ran the real hc (herdr-core):" >&2

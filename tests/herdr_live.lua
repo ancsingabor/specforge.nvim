@@ -9,7 +9,10 @@
 -- isolated herdr-core (Q-live-012, Feature 012), and the Herdr TUI plugin
 -- linked into the isolated HOME (Q-live-014, Feature 014), finding the
 -- project from the focused pane's folder and the message popup (Q-live-015,
--- Feature 015). Exits nonzero on failure.
+-- Feature 015), herdr.refresh() re-subscribing and re-reading (Q-live-016,
+-- Feature 016) and, in the Q-live-014 session, a SpecForge tab's Neovim
+-- getting FocusGained when its tab is shown again (Q4, Feature 016).
+-- Exits nonzero on failure.
 local uv = vim.uv
 local script = debug.getinfo(1, 'S').source:sub(2)
 local ROOT = uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(vim.fn.fnamemodify(script, ':p')))))
@@ -350,6 +353,65 @@ if sh({ 'git', '-C', repo5, 'rev-parse', '--verify', '-q', 'refs/heads/007-live'
   die('branch 007-live was deleted')
 end
 io.stdout:write('herdr_live: Q-live-005 ok\n')
+
+-- Q-live-016 (Feature 016, research R4): the held snapshot follows an agent
+-- event, and herdr.refresh() starts a new subscription and leaves the held
+-- snapshot equal to a fresh read.
+do
+  local states = {}
+  herdr.start(function(st)
+    states[#states + 1] = st
+  end)
+  local function held(id)
+    local st = states[#states]
+    if not st or st.status ~= 'live' or not st.snapshot then
+      return nil
+    end
+    for _, a in ipairs(st.snapshot.agents) do
+      if a.pane_id == id then
+        return a.agent_status
+      end
+    end
+  end
+  local function report(state)
+    raw('pane.report_agent', { pane_id = pane_id, source = 'specforge-live', agent = 'claude', state = state },
+      function(rerr, line)
+        if rerr or (line and line:find('"error"')) then
+          die('Q-live-016: pane.report_agent: ' .. tostring(rerr or line))
+        end
+      end)
+  end
+  wait(function()
+    return herdr.status() == 'live' and herdr._sub() ~= nil
+  end, 5000, 'Q-live-016: live with a subscription')
+  report('blocked')
+  wait(function()
+    return held(pane_id) == 'blocked'
+  end, 5000, 'Q-live-016: the event updates the held snapshot (blocked)')
+  report('working')
+  wait(function()
+    return held(pane_id) == 'working'
+  end, 5000, 'Q-live-016: the event updates the held snapshot (working)')
+  local old_sub, n = herdr._sub(), #states
+  herdr.refresh()
+  wait(function()
+    return #states > n and herdr._sub() ~= old_sub and herdr._sub() ~= nil
+  end, 5000, 'Q-live-016: refresh() re-subscribed and read again')
+  local function agent_states(snap)
+    local out = {}
+    for _, a in ipairs(snap.agents) do
+      out[a.pane_id] = a.agent_status
+    end
+    return out
+  end
+  local fresh = snapshot()
+  if not vim.deep_equal(agent_states(states[#states].snapshot), agent_states(fresh)) then
+    die('Q-live-016: the held snapshot differs from a fresh read: ' .. vim.inspect({
+      held = agent_states(states[#states].snapshot), fresh = agent_states(fresh) }))
+  end
+  herdr.stop()
+end
+io.stdout:write('herdr_live: Q-live-016 ok\n')
 
 -- Q-live-006 (Feature 006): read a blocked agent's question and answer it.
 local function raw_sync(method, params)
@@ -1205,6 +1267,69 @@ do
       die('case 5: the message popup is not waiting for a key: ' .. (busy.stdout or '') .. (busy.stderr or ''))
     end
     io.stdout:write('herdr_live: Q-live-015 ok\n')
+  end
+
+  -- Q4 (Feature 016, research R3): showing a SpecForge tab again gives its
+  -- Neovim FocusGained, with a TUI client attached as in real use. The
+  -- pane's Neovim is not --clean, so an init.lua in the isolated
+  -- XDG_CONFIG_HOME records VimEnter and FocusGained.
+  do
+    local nvim_init = assert(os.getenv('XDG_CONFIG_HOME')) .. '/nvim/init.lua'
+    if nvim_init:sub(1, #LIVE_TMP) ~= LIVE_TMP then
+      die('refusing to run Q4: Neovim config is not the isolated one: ' .. nvim_init)
+    end
+    local marker = LIVE_TMP .. '/focus-marker'
+    spit(nvim_init, string.format([[
+vim.api.nvim_create_autocmd('VimEnter', { callback = function() vim.fn.writefile({ 'ready' }, %q, 'a') end })
+vim.api.nvim_create_autocmd('FocusGained', { callback = function() vim.fn.writefile({ 'focus' }, %q, 'a') end })
+]], marker, marker))
+    local wq = main_ws(repoA)
+    if not wq then
+      die('Q4: no workspace for repoA')
+    end
+    for _, p in ipairs(sf_in(wq)) do
+      sh({ 'herdr', 'tab', 'close', p.tab_id })
+    end
+    wait(function()
+      return #sf_in(wq) == 0
+    end, 5000, 'Q4: the old SpecForge tab to close')
+    invoke(wq)
+    local sfp = one_tab(wq, 'Q4')
+    local function marks()
+      return table.concat(vim.fn.filereadable(marker) == 1 and vim.fn.readfile(marker) or {}, ' ')
+    end
+    wait(function()
+      return marks():find('ready', 1, true)
+    end, 10000, 'Q4: the SpecForge Neovim started with the isolated init.lua')
+    -- Herdr forwards pane focus only to a client's view: attach a TUI
+    -- client on a pty (as in real use) and tell it its terminal has focus.
+    local client = vim.fn.jobstart({ 'herdr' }, { pty = true, width = 120, height = 40,
+      on_stdout = function() end })
+    if client <= 0 then
+      die('Q4: could not start a Herdr client on a pty')
+    end
+    vim.wait(1500)
+    vim.fn.chansend(client, '\27[I')
+    local other = json({ 'herdr', 'tab', 'create', '--workspace', wq, '--cwd', repoA, '--label', 'q4-other' })
+    local other_tab = other.tab and other.tab.tab_id
+    if not other_tab then
+      die('Q4: tab create: ' .. vim.inspect(other))
+    end
+    sh({ 'herdr', 'tab', 'focus', other_tab })
+    vim.wait(500)
+    vim.fn.writefile({}, marker)
+    sh({ 'herdr', 'tab', 'focus', sfp.tab_id })
+    local focused = vim.wait(5000, function()
+      return marks():find('focus', 1, true) ~= nil
+    end, 100)
+    vim.fn.jobstop(client)
+    if not focused then
+      die('Q4: no FocusGained in the SpecForge Neovim when its tab was shown again; apply the fallback of'
+        .. ' specs/016-projects-sync-across-tabs/research.md R3 (a 60 s refresh while the dashboard is open)')
+    end
+    sh({ 'herdr', 'tab', 'close', other_tab })
+    os.remove(nvim_init)
+    io.stdout:write('herdr_live: Q4 focus ok\n')
   end
 
   -- 9. Unlink: plugins.json and config.toml as before (SC-003).
