@@ -455,10 +455,11 @@ local function read_feature(checkout, specs_real, name)
   local fdir = M.join(specs_real, name)
   local rel_dir = 'specs/' .. name
   local feature = { id = name, dir = rel_dir, artifacts = {}, missing = {} }
-  local entries, reason = list_dir(checkout, fdir)
+  local entries, reason, kind = list_dir(checkout, fdir)
   if not entries then
     feature.ok = false
     feature.error = 'Feature folder cannot be read: ' .. reason
+    feature.kind = kind -- Feature 018: 'absent' may be no folder yet (D2)
     return feature
   end
   feature.ok = true
@@ -635,10 +636,30 @@ function M.next_task(content)
   return nil
 end
 
+--- Feature 018 (research R1): the task lines of a tasks.md text, counted
+--- with the line pattern of next_task. Returns done, total.
+function M.task_counts(content)
+  local done, total = 0, 0
+  for line in (content or ''):gmatch('[^\n]*') do
+    local mark = line:match('^%s*[-*] %[([ xX])%]')
+    if mark then
+      total = total + 1
+      if mark ~= ' ' then
+        done = done + 1
+      end
+    end
+  end
+  return done, total
+end
+
 --- The facts of one feature, read from its files in `checkout` (the
 --- worktree or checkout the agent runs in). Only reads. cb(facts) with
---- {feature, workspace, phase, tasks_path, next_task}, {feature = nil} for
---- an unknown feature, or cb(nil, err) when the folder cannot be read.
+--- {feature, workspace, phase, tasks_path, next_task, tasks}, {feature =
+--- nil} for an unknown feature, or cb(nil, err) when the folder exists but
+--- cannot be read. Feature 018 (data model, Task facts): `tasks` = {state,
+--- done, total, reason?}, state no_folder (no entry at all for specs/ or
+--- specs/<id>/: a fact, not an error, D2), no_file, empty, progress, done
+--- or unreadable.
 function M.feature_facts(checkout, feature_id, cb)
   if type(feature_id) ~= 'string' or not checkout then
     return vim.schedule(function()
@@ -646,32 +667,69 @@ function M.feature_facts(checkout, feature_id, cb)
     end)
   end
   spawn(function()
-    local specs_real, why = resolve_within(checkout, M.join(checkout, 'specs'))
+    local function no_folder()
+      return { feature = feature_id, workspace = checkout, tasks = { state = 'no_folder' } }
+    end
+    local specs_lit = M.join(checkout, 'specs')
+    local specs_real, why, kind = resolve_within(checkout, specs_lit)
     if not specs_real then
+      -- A broken link is an entry (lstat finds it): still an error.
+      if kind == 'absent' and not afs(uv.fs_lstat, specs_lit) then
+        return no_folder()
+      end
       return { err = 'specs folder: ' .. why }
     end
     local f = read_feature(checkout, specs_real, feature_id)
     if not f.ok then
+      if f.kind == 'absent' and not afs(uv.fs_lstat, M.join(specs_real, feature_id)) then
+        return no_folder()
+      end
       return { err = f.error }
     end
     local facts = { feature = feature_id, workspace = checkout, phase = f.phase,
       tasks_path = 'specs/' .. feature_id .. '/tasks.md' }
-    local real = resolve_within(checkout, M.join(M.join(specs_real, feature_id), 'tasks.md'))
-    local st = real and stat(real)
-    if st and st.type == 'file' and st.size <= M.MAX_TASKS_BYTES then
-      local fd = afs(uv.fs_open, real, bit.bor(uv.constants.O_RDONLY, uv.constants.O_NONBLOCK or 0), 0)
-      if fd then
-        local data = afs(uv.fs_read, fd, st.size, 0)
-        afs(uv.fs_close, fd)
-        facts.raw_tasks = data -- parsed on the main loop (vim.fn)
-      end
+    local literal = M.join(M.join(specs_real, feature_id), 'tasks.md')
+    local real, treason, tkind = resolve_within(checkout, literal)
+    local function unreadable(reason)
+      facts.tasks = { state = 'unreadable', reason = reason }
+      return facts
     end
+    if not real then
+      if tkind == 'absent' and not afs(uv.fs_lstat, literal) then
+        facts.tasks = { state = 'no_file' }
+        return facts
+      end
+      return unreadable(treason)
+    end
+    local st, serr = stat(real)
+    if not st then
+      return unreadable(serr)
+    elseif st.type ~= 'file' then
+      return unreadable('not a file')
+    elseif st.size > M.MAX_TASKS_BYTES then
+      return unreadable('larger than 1 MiB')
+    end
+    local fd, oerr = afs(uv.fs_open, real, bit.bor(uv.constants.O_RDONLY, uv.constants.O_NONBLOCK or 0), 0)
+    if not fd then
+      return unreadable(short_err(oerr))
+    end
+    local data, rerr = afs(uv.fs_read, fd, st.size, 0)
+    afs(uv.fs_close, fd)
+    if not data then
+      return unreadable(short_err(rerr))
+    end
+    facts.raw_tasks = data -- parsed on the main loop (vim.fn)
     return facts
   end, function(r)
     vim.schedule(function()
       if r.err or r.ok == false then
         cb(nil, r.err or r.error)
       else
+        if r.raw_tasks then
+          local done, total = M.task_counts(r.raw_tasks)
+          r.tasks = { state = total == 0 and 'empty' or (done == total and 'done' or 'progress'), done = done,
+            total = total }
+        end
         r.next_task, r.raw_tasks = M.next_task(r.raw_tasks), nil
         cb(r)
       end

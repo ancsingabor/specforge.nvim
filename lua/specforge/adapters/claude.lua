@@ -13,6 +13,8 @@
 -- start_ready(screen), which says yes only to an empty input box with no
 -- menu, so a digit is never typed into a menu (the folder-trust menu
 -- answers a number key at once).
+-- Feature 018 (research R8) adds input_box(screen): 'empty', 'text' or
+-- 'unknown', given to the judge as a fact it trusts over its own reading.
 local M = { name = 'claude' }
 
 -- {name} is the feature name. The trailing space is kept, so the
@@ -317,11 +319,14 @@ function M.read_waiting(screen)
   return { waiting = true, question = table.concat(para, '\n') }
 end
 
---- Feature 008: true only when the input box is at the bottom with an empty
---- prompt line, and no numbered menu is shown in or below it. Pure.
-function M.start_ready(screen)
-  if type(screen) ~= 'table' or M.read(screen).understood then
-    return false
+--- Feature 018 (research R8, contracts/judge.md, Adapter): the input box
+--- at the bottom of the screen: 'empty' (no typed text; the dimmed 'Try
+--- "…"' suggestion is not text), 'text' (typed, not sent) or 'unknown' (no
+--- prompt line or box found, or a numbered menu in place of the input).
+--- The same search as start_ready. Pure.
+function M.input_box(screen)
+  if type(screen) ~= 'table' then
+    return 'unknown'
   end
   local bottom = #screen
   while bottom > 0 and vim.trim(screen[bottom]) == '' do
@@ -335,7 +340,7 @@ function M.start_ready(screen)
     end
   end
   if not prompt then
-    return false
+    return 'unknown'
   end
   local top
   for i = prompt - 1, math.max(1, prompt - 3), -1 do
@@ -345,11 +350,11 @@ function M.start_ready(screen)
     end
   end
   if not top then
-    return false
+    return 'unknown'
   end
   for i = top, bottom do
     if option(screen[i]) then
-      return false
+      return 'unknown'
     end
   end
   -- The prompt's content without the box, the marker and no-break spaces.
@@ -363,7 +368,17 @@ function M.start_ready(screen)
   s = vim.trim(s)
   -- A fresh session may show a dimmed suggestion ('Try "…"'), which is not
   -- input. strip_ansi removes the dimming, so match its shape.
-  return s == '' or s:match('^Try ".*"$') ~= nil
+  if s == '' or s:match('^Try ".*"$') ~= nil then
+    return 'empty'
+  end
+  return 'text'
+end
+
+--- Feature 008: true only when the input box is at the bottom with an empty
+--- prompt line, and no numbered menu is shown in or below it. Pure. Built
+--- on input_box since Feature 018, with the same results.
+function M.start_ready(screen)
+  return type(screen) == 'table' and not M.read(screen).understood and M.input_box(screen) == 'empty'
 end
 
 -- R4: confirm the two-step delivery in dogfooding (T046)

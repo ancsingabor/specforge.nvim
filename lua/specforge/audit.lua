@@ -230,7 +230,8 @@ end
 --- One agent's records in a project's file (agent = {terminal_id,
 --- session}): auto_since_dev, the automatic replies since the developer's
 --- last reply; auto_tasks, the tasks automatic replies were sent for; and
---- decided, the completion markers that already had a policy decision.
+--- decided, the completion markers that already had a policy decision
+--- (the last `decision` record of the turn, or true after a policy send).
 function M.history(project_path, agent)
   local h = { auto_since_dev = 0, auto_tasks = {}, decided = {}, dev_replied = {} }
   local ok, path = pcall(M.file_for, project_path)
@@ -271,8 +272,12 @@ function M.history(project_path, agent)
         and (r.type == 'decision' or ((r.type == 'authorized' or r.type == 'refused') and by_policy)) then
         -- The decision record itself, so the item can show it again after
         -- a restart (dogfooding finding D2); true for a policy send.
+        -- Feature 018 (R3): the last decision of a turn wins (a re-judge
+        -- after a rule change writes another); a policy send stays true.
         if r.type == 'decision' then
-          h.decided[r.agent.completion] = h.decided[r.agent.completion] or r
+          if h.decided[r.agent.completion] ~= true then
+            h.decided[r.agent.completion] = r
+          end
         else
           h.decided[r.agent.completion] = true
         end
@@ -330,6 +335,9 @@ M.REASON_TEXT = {
   rule_disabled = 'the rule is turned off',
   plan_feature_unknown = 'the feature is unknown',
   plan_no_task = 'tasks.md has no unchecked task',
+  -- Feature 018 (contracts/judge.md, Reason texts).
+  plan_no_tasks_file = 'there is no tasks.md yet',
+  plan_all_done = 'every task in tasks.md is done',
   mode_changed = 'the judge mode changed',
   rule_changed = 'the rule changed or was turned off',
 }

@@ -7,6 +7,12 @@
 -- repository, and every change writes a `rule` audit record first.
 -- Also the learning flow (save a rule after a reply) and the rules view
 -- (specforge://rules, R on the dashboard).
+-- Feature 018 (specs/018-judge-and-rules-correctness/contracts/rules.md):
+-- every change is signalled to listeners (own writes at once, other
+-- Neovims' writes through a watch on the rules folder), so waiting items
+-- are judged again; the starter rule S1 is marked built-in, offers
+-- "Disable instead" on delete and can be restored with S; saving warns
+-- about overlapping rules; the kind is never prefilled with the question.
 local uv = vim.uv
 local audit = require('specforge.audit')
 local agents = require('specforge.agents')
@@ -31,12 +37,21 @@ M.RISKY = { 'push', 'delete', 'remove', 'drop', 'reset', 'force', 'overwrite', '
 local DIR_MODE = 448 -- 0700
 local FILE_MODE = 384 -- 0600
 
-local R = { warned = {} } -- file -> true: its "not valid" notice was shown
+local R = {
+  warned = {}, -- file -> true: its "not valid" notice was shown
+  listeners = {}, -- Feature 018: fn(list_key, info), called after every change
+  sigs = {}, -- file -> {size, sec, nsec, hash} of the content last seen
+  keys = {}, -- file -> list key, remembered for a deleted file
+  watch = nil, -- {handle, timer} of the rules folder watch
+}
 M._state = R
+M.WATCH_MS = 200
 
---- Tests only: forget the once-per-session notices.
+--- Tests only: forget the once-per-session notices, the signatures and the
+--- watch (the inbox's listener stays; inbox.stop() removes it).
 function M._reset()
-  R.warned = {}
+  R.warned, R.sigs, R.keys, R.watch_missed = {}, {}, {}, nil
+  M.unwatch()
 end
 
 ---------------------------------------------------------------------------
@@ -272,10 +287,171 @@ local function record(list_key, action, before, after)
     list = list_key == 'shared' and 'shared' or canonical(list_key),
     project = list_key == 'shared' and vim.NIL or canonical(list_key),
     before = stored_rule(before), after = stored_rule(after) }
+  local ok, err
   if list_key == 'shared' then
-    return audit.append_shared(rec)
+    ok, err = audit.append_shared(rec)
+  else
+    ok, err = audit.append(canonical(list_key), rec)
   end
-  return audit.append(canonical(list_key), rec)
+  return ok, err, rec.id
+end
+
+---------------------------------------------------------------------------
+-- Change signal (Feature 018, research R3)
+---------------------------------------------------------------------------
+
+--- Register fn(list_key, info) for every rules change; info = {rule_record
+--- = the `rule` audit record id or nil, source = 'local' | 'watch'}.
+--- Returns a function that removes it.
+function M.on_change(fn)
+  local entry = { fn = fn }
+  R.listeners[#R.listeners + 1] = entry
+  return function()
+    for i, e in ipairs(R.listeners) do
+      if e == entry then
+        table.remove(R.listeners, i)
+        return
+      end
+    end
+  end
+end
+
+local function signal(list_key, info)
+  for _, e in ipairs(vim.list_slice(R.listeners)) do
+    pcall(e.fn, list_key, info)
+  end
+end
+
+--- The signature of a rules file, or nil when it does not exist.
+local function sig_of(file)
+  local st = uv.fs_stat(file)
+  local f = st and io.open(file, 'rb')
+  if not f then
+    return nil
+  end
+  local content = f:read('*a')
+  f:close()
+  return { size = st.size, sec = st.mtime.sec, nsec = st.mtime.nsec, hash = vim.fn.sha256(content) }
+end
+
+--- After a successful write of our own: the signature is current (so the
+--- watch does not report it again), then the listeners hear of it.
+local function written(list_key, rule_record)
+  local key = list_key == 'shared' and 'shared' or canonical(list_key)
+  local file = M.file(list_key)
+  R.sigs[file], R.keys[file] = sig_of(file), key
+  signal(key, { rule_record = rule_record, source = 'local' })
+end
+
+--- The list key a rules file names in its `project` field, or nil.
+local function key_of_file(file)
+  if vim.fs.basename(file) == 'shared.json' then
+    return 'shared'
+  end
+  local f = io.open(file, 'rb')
+  if not f then
+    return R.keys[file]
+  end
+  local text = f:read('*a')
+  f:close()
+  local ok, data = pcall(vim.json.decode, text)
+  if ok and type(data) == 'table' and type(data.project) == 'string' and data.project ~= '' then
+    return data.project == 'shared' and 'shared' or data.project
+  end
+  return R.keys[file]
+end
+
+--- Compare every rules file with its signature and signal the changed
+--- ones (written by another Neovim, or by hand).
+function M._scan()
+  local dir = vim.fn.stdpath('state') .. '/specforge/rules'
+  local seen = {}
+  if uv.fs_stat(dir) then
+    for name, typ in vim.fs.dir(dir) do
+      if typ == 'file' and name:match('%.json$') then
+        local file = dir .. '/' .. name
+        seen[file] = true
+        local sig = sig_of(file)
+        local old = R.sigs[file]
+        if sig and not (old and old.hash == sig.hash) then
+          R.sigs[file] = sig
+          local key = key_of_file(file)
+          if key then
+            R.keys[file] = key
+            signal(key, { rule_record = nil, source = 'watch' })
+          end
+        end
+      end
+    end
+  end
+  for file in pairs(vim.deepcopy(R.sigs)) do
+    if not seen[file] then
+      R.sigs[file] = nil
+      if R.keys[file] then
+        signal(R.keys[file], { rule_record = nil, source = 'watch' })
+      end
+    end
+  end
+end
+
+--- Watch the rules folder (started with the inbox watcher; as 016's
+--- registry watch, with a 200 ms debounce). Idempotent: the inbox calls it
+--- on every update. A missing folder is not created (watching writes
+--- nothing); the watch starts at a later call once the folder exists, and
+--- every rules file found then counts as a change.
+function M.watch()
+  if R.watch then
+    return
+  end
+  local dir = vim.fn.stdpath('state') .. '/specforge/rules'
+  if not uv.fs_stat(dir) then
+    R.watch_missed = true
+    return
+  end
+  if R.watch_missed then
+    R.watch_missed = nil
+    M._scan()
+  else
+    for name, typ in vim.fs.dir(dir) do
+      if typ == 'file' and name:match('%.json$') then
+        local file = dir .. '/' .. name
+        R.sigs[file] = R.sigs[file] or sig_of(file)
+        R.keys[file] = R.keys[file] or key_of_file(file)
+      end
+    end
+  end
+  local handle, timer = uv.new_fs_event(), uv.new_timer()
+  if not handle or not timer then
+    return
+  end
+  local w = { handle = handle, timer = timer }
+  R.watch = w
+  handle:start(dir, {}, function(err)
+    if err or R.watch ~= w or timer:is_closing() then
+      return
+    end
+    timer:stop()
+    timer:start(M.WATCH_MS, 0, function()
+      vim.schedule(function()
+        if R.watch == w then
+          M._scan()
+        end
+      end)
+    end)
+  end)
+end
+
+function M.unwatch()
+  local w = R.watch
+  R.watch = nil
+  if w then
+    for _, h in ipairs({ w.handle, w.timer }) do
+      if not h:is_closing() then
+        pcall(h.stop, h)
+        h:close()
+      end
+    end
+  end
 end
 
 local function now()
@@ -305,7 +481,7 @@ function M.save(list_key, t)
   end
   local rule = { id = (list_key == 'shared' and 'S' or 'P') .. data.next, kind = t.kind, reply = t.reply,
     plan = t.plan == true, enabled = true, made = { time = now(), by = 'developer' } }
-  local ok, aerr = record(list_key, 'save', nil, rule)
+  local ok, aerr, rid = record(list_key, 'save', nil, rule)
   if not ok then
     return nil, 'could not write the audit trail (' .. tostring(aerr) .. ')'
   end
@@ -315,6 +491,7 @@ function M.save(list_key, t)
   if not wrote then
     return nil, werr
   end
+  written(list_key, rid)
   return public(rule, list_key == 'shared' and 'shared' or canonical(list_key))
 end
 
@@ -356,7 +533,7 @@ function M.update(list_key, id, changes)
   end
   after.changed = now()
   local action = only_enabled and (after.enabled and 'enable' or 'disable') or 'edit'
-  local ok, aerr = record(list_key, action, before, after)
+  local ok, aerr, rid = record(list_key, action, before, after)
   if not ok then
     return nil, 'could not write the audit trail (' .. tostring(aerr) .. ')'
   end
@@ -365,6 +542,7 @@ function M.update(list_key, id, changes)
   if not wrote then
     return nil, werr
   end
+  written(list_key, rid)
   return public(after, list_key == 'shared' and 'shared' or canonical(list_key))
 end
 
@@ -383,12 +561,52 @@ function M.delete(list_key, id)
   if not idx then
     return nil, 'no rule ' .. tostring(id)
   end
-  local ok, aerr = record(list_key, 'delete', data.rules[idx], nil)
+  local ok, aerr, rid = record(list_key, 'delete', data.rules[idx], nil)
   if not ok then
     return nil, 'could not write the audit trail (' .. tostring(aerr) .. ')'
   end
   table.remove(data.rules, idx)
-  return write(list_key, data)
+  local wrote, werr = write(list_key, data)
+  if not wrote then
+    return nil, werr
+  end
+  written(list_key, rid)
+  return true
+end
+
+--- Feature 018 (R6): the built-in starter rule: S1 of the shared list,
+--- made by the starter (an edited S1 keeps `made`, so it stays built-in).
+function M.is_builtin(r)
+  return type(r) == 'table' and r.id == 'S1' and (r.list == nil or r.list == 'shared') and type(r.made) == 'table'
+    and r.made.by == 'starter'
+end
+
+--- Feature 018 (R6, FR-018): put S1 back at the top of the shared list
+--- when no S1 is there. Returns true, or nil and 'present', or nil and why.
+--- Never overwrites: an S1 in any state (disabled, edited) is kept.
+function M.restore_starter()
+  local data, err = load_for_change('shared')
+  if not data then
+    return nil, err
+  end
+  for _, r in ipairs(data.rules) do
+    if r.id == 'S1' then
+      return nil, 'present'
+    end
+  end
+  local rule = vim.deepcopy(M.STARTER)
+  rule.made = { time = now(), by = 'starter' }
+  local ok, aerr, rid = record('shared', 'restore', nil, rule)
+  if not ok then
+    return nil, 'could not write the audit trail (' .. tostring(aerr) .. ')'
+  end
+  table.insert(data.rules, 1, rule)
+  local wrote, werr = write('shared', data)
+  if not wrote then
+    return nil, werr
+  end
+  written('shared', rid)
+  return true
 end
 
 ---------------------------------------------------------------------------
@@ -432,6 +650,82 @@ local function say(text, level)
   vim.notify('SpecForge: ' .. text, level or vim.log.levels.INFO)
 end
 
+-- Feature 018 (R7): English filler words left out of the comparison.
+-- Negations (not, no, never) are kept on purpose.
+local FILLER = {}
+for _, w in ipairs({ 'a', 'an', 'the', 'to', 'of', 'and', 'or', 'is', 'it', 'this', 'that', 'whether', 'only', 'for',
+  'with', 'in', 'on' }) do
+  FILLER[w] = true
+end
+
+local function words(s)
+  local list, set = {}, {}
+  for w in tostring(s or ''):lower():gmatch('[%w\128-\255]+') do
+    if not FILLER[w] and not set[w] then
+      set[w] = true
+      list[#list + 1] = w
+    end
+  end
+  return list, set
+end
+
+--- Feature 018 (R7, FR-022): the enabled rules of `list_key` (and of the
+--- shared list, for a project list) that overlap a rule with this kind and
+--- reply: at least 2 shared words making 60 % of the shorter kind, or the
+--- same reply. `except_id` (in `list_key`) is left out. Pure, best-effort.
+function M.overlaps(kind, reply, list_key, except_id)
+  local a, aset = words(kind)
+  local want = vim.trim(tostring(reply or '')):lower()
+  local keys = { list_key }
+  if list_key ~= 'shared' then
+    keys[2] = 'shared'
+  end
+  local out = {}
+  for _, key in ipairs(keys) do
+    local data = M.read(key)
+    for _, r in ipairs(data.rules) do
+      if r.enabled and not (key == list_key and r.id == except_id) then
+        local b, bset = words(r.kind)
+        local n = 0
+        for w in pairs(aset) do
+          n = n + (bset[w] and 1 or 0)
+        end
+        local shorter = math.min(#a, #b)
+        if (n >= 2 and shorter > 0 and n / shorter >= 0.6) or (want ~= '' and want == vim.trim(r.reply):lower()) then
+          out[#out + 1] = public(r, key == 'shared' and 'shared' or canonical(key))
+        end
+      end
+    end
+  end
+  return out
+end
+
+local function list_name(key)
+  return key == 'shared' and 'shared' or vim.fs.basename(key)
+end
+
+--- Feature 018: show the new rule and every rule it overlaps in full, then
+--- ask. cb(true) to go on.
+local function confirm_overlap(kind, reply, list_key, except_id, cb)
+  local over = M.overlaps(kind, reply, list_key, except_id)
+  if #over == 0 then
+    return cb(true)
+  end
+  local chunks = { { 'New rule (' .. list_name(list_key) .. '): ' .. kind .. ' → "' .. reply .. '"\n' } }
+  local ids = {}
+  for _, r in ipairs(over) do
+    ids[#ids + 1] = r.id
+    chunks[#chunks + 1] = { 'Overlaps ' .. r.id .. ' (' .. list_name(r.list) .. (M.is_builtin(r) and ', built-in' or '')
+      .. '): ' .. r.kind .. ' → "' .. r.reply .. '"\n' }
+  end
+  vim.api.nvim_echo(chunks, true, {})
+  vim.ui.select({ 'Save anyway', 'Cancel' }, { prompt = 'This rule overlaps ' .. table.concat(ids, ', ')
+    .. '. Save anyway?' }, function(c)
+    cb(c == 'Save anyway')
+  end)
+end
+M._confirm_overlap = confirm_overlap
+
 --- The save flow: kind, reply, "continues the plan", which list, and the
 --- risky-step confirmation when needed. on_done(rule | nil).
 function M.learn(main, t, on_done)
@@ -440,7 +734,12 @@ function M.learn(main, t, on_done)
   local function stop()
     on_done(nil)
   end
-  vim.ui.input({ prompt = 'Kind of question: ', default = first_line(t.kind or t.question, M.MAX_KIND) }, function(kind)
+  -- Feature 018 (FR-020): never the question's text; with no suggested
+  -- kind the field opens empty, with an example in its prompt.
+  local default = t.kind and first_line(t.kind, M.MAX_KIND) or ''
+  local kind_prompt = default == '' and 'Kind of question (e.g. asks whether to continue with the next task): '
+    or 'Kind of question: '
+  vim.ui.input({ prompt = kind_prompt, default = default }, function(kind)
     if kind == nil or vim.trim(kind) == '' then
       return stop()
     end
@@ -463,7 +762,10 @@ function M.learn(main, t, on_done)
           return stop()
         end
         local where = M.key_for(main) and { 'This project', 'All projects' } or { 'All projects' }
-        vim.ui.select(where, { prompt = 'Save to:' }, function(to)
+        -- Feature 018 (FR-013): say why only the shared list is offered.
+        local to_prompt = M.key_for(main) and 'Save to:'
+          or 'Save to (project unknown: only the shared list, used in every project):'
+        vim.ui.select(where, { prompt = to_prompt }, function(to)
           if to == nil then
             return stop()
           end
@@ -472,14 +774,19 @@ function M.learn(main, t, on_done)
               return stop()
             end
             local list_key = to == 'This project' and M.key_for(main) or 'shared'
-            local rule, err = M.save(list_key, { kind = kind, reply = reply, plan = plan == 'Yes' })
-            if not rule then
-              say('Rule not saved: ' .. tostring(err) .. '.', vim.log.levels.ERROR)
-              return stop()
-            end
-            say('Rule ' .. rule.id .. ' saved: ' .. kind .. ' → ' .. reply)
-            M._render()
-            on_done(rule)
+            confirm_overlap(kind, reply, list_key, nil, function(save)
+              if not save then
+                return stop()
+              end
+              local rule, err = M.save(list_key, { kind = kind, reply = reply, plan = plan == 'Yes' })
+              if not rule then
+                say('Rule not saved: ' .. tostring(err) .. '.', vim.log.levels.ERROR)
+                return stop()
+              end
+              say('Rule ' .. rule.id .. ' saved: ' .. kind .. ' → ' .. reply)
+              M._render()
+              on_done(rule)
+            end)
           end)
         end)
       end)
@@ -516,8 +823,9 @@ local function project_lists()
   return out
 end
 
-local function rule_line(r)
-  return string.format('  %s %s %s  %s → "%s"', r.id, r.enabled and '✓' or '✗', r.plan and 'plan' or '    ',
+local function rule_line(r, list_key)
+  local id = (list_key == 'shared' and M.is_builtin(r)) and (r.id .. ' (built-in)') or r.id
+  return string.format('  %s %s %s  %s → "%s"', id, r.enabled and '✓' or '✗', r.plan and 'plan' or '    ',
     r.kind, r.reply)
 end
 
@@ -527,7 +835,7 @@ local function render()
   end
   local lines = {
     'SpecForge rules — shared and per project (S = all projects, P = this project)',
-    '[j/k] move  [e] kind  [r] reply  [c] continues plan  [t] on/off  [D] delete  [q] close',
+    '[j/k] move  [e] kind  [r] reply  [c] continues plan  [t] on/off  [D] delete  [S] restore starter  [q] close',
     '',
   }
   local rows = {}
@@ -542,7 +850,7 @@ local function render()
       lines[#lines + 1] = '  (no rules)'
     end
     for _, r in ipairs(data.rules) do
-      lines[#lines + 1] = rule_line(r)
+      lines[#lines + 1] = rule_line(r, list_key)
       rows[#lines] = { list = list_key, id = r.id }
     end
   end
@@ -608,9 +916,14 @@ function M.edit_selected(field)
     local kind = field == 'kind' and text or r.kind
     local reply = field == 'reply' and text or r.reply
     confirm_risky(kind, reply, function(go)
-      if go then
-        apply(row, { [field] = text })
+      if not go then
+        return
       end
+      confirm_overlap(kind, reply, row.list, row.id, function(save)
+        if save then
+          apply(row, { [field] = text })
+        end
+      end)
     end)
   end)
 end
@@ -630,6 +943,23 @@ function M.delete_selected()
   if not row then
     return
   end
+  local r = find_in(row)
+  if row.list == 'shared' and r and M.is_builtin(r) then
+    -- Feature 018 (FR-016): the starter rule offers to be turned off.
+    return vim.ui.select({ 'Disable instead', 'Delete', 'Cancel' },
+      { prompt = 'S1 is the built-in starter rule. Disable it instead?' }, function(c)
+        if c == 'Disable instead' then
+          return apply(row, { enabled = false })
+        elseif c ~= 'Delete' then
+          return
+        end
+        local ok, err = M.delete(row.list, row.id)
+        if not ok then
+          say('Rule ' .. row.id .. ' not deleted: ' .. tostring(err) .. '.', vim.log.levels.WARN)
+        end
+        render()
+      end)
+  end
   vim.ui.select({ 'Delete', 'Cancel' }, { prompt = 'Delete ' .. row.id .. '?' }, function(c)
     if c ~= 'Delete' then
       return
@@ -640,6 +970,19 @@ function M.delete_selected()
     end
     render()
   end)
+end
+
+--- S: restore the starter rule (Feature 018, FR-018).
+function M.restore_selected()
+  local ok, err = M.restore_starter()
+  if ok then
+    say('S1 restored.')
+  elseif err == 'present' then
+    say('S1 is already present.')
+  else
+    say('Starter not restored: ' .. tostring(err) .. '.', vim.log.levels.WARN)
+  end
+  render()
 end
 
 function M.close_view()
@@ -676,6 +1019,7 @@ function M.open_view(anchor_win)
   map('c', function() M.toggle_selected('plan') end, 'Toggle "continues the plan"')
   map('t', function() M.toggle_selected('enabled') end, 'Turn the rule on or off')
   map('D', M.delete_selected, 'Delete the rule')
+  map('S', M.restore_selected, 'Restore the starter rule S1')
   map('q', M.close_view, 'Close the rules view')
   vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = buf,

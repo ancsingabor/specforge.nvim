@@ -14,6 +14,11 @@
 -- what it would do. Auto mode sends, after fresh checks and through the
 -- inbox's send path, the one text it can ever send: the reply of the rule,
 -- read again from its file. No judge, provider or agent text goes into it.
+-- Feature 018 (specs/018-judge-and-rules-correctness): the facts tell the
+-- task states apart (tasks_text), the judge gets the adapter's reading of
+-- the input box as a fact, a rules change judges covered waiting items
+-- again once (rules_changed), an item of no known project says the judge
+-- is off for it, and `m` can ask the `ai` judge for a kind (suggest_kind).
 local uv = vim.uv
 local audit = require('specforge.audit')
 local agents = require('specforge.agents')
@@ -313,8 +318,11 @@ function M.build_input(it, lines, adapter_parse, facts)
     hint = ap.waiting and audit.mask(ap.question) or nil,
     adapter_parse = { waiting = ap.waiting == true, question = audit.mask(ap.question or '') },
     rules = list,
+    -- Feature 018: the task state as one line, and the adapter's reading
+    -- of the input box (contracts/judge.md, Judge input).
     facts = { feature = facts.feature, phase = facts.phase,
-      next_task = facts.next_task and facts.next_task.text or nil },
+      next_task = facts.next_task and facts.next_task.text or nil, tasks = M.tasks_text(facts),
+      input_box = facts.input_box or 'unknown' },
     kind = agents.sanitize(it.kind),
     -- Feature 013: the usage record's project; never part of the prompt.
     -- Falls back to the agent's own folder when the main checkout is unknown (Review 1 L2).
@@ -367,6 +375,13 @@ function M.decide(settings, result, rule_list, facts, history)
     return ask('plan_feature_unknown')
   end
   if rule.plan and facts.next_task == nil then
+    -- Feature 018 (R1): say which of the task states it is.
+    local st = type(facts.tasks) == 'table' and facts.tasks.state or nil
+    if st == 'no_file' or st == 'no_folder' then
+      return ask('plan_no_tasks_file')
+    elseif st == 'done' then
+      return ask('plan_all_done')
+    end
     return ask('plan_no_task')
   end
   if facts.next_task and history.auto_tasks[task_key(facts.next_task)] then
@@ -420,6 +435,35 @@ function M.suffix(it)
   return ''
 end
 
+--- Feature 018 (data model, Task facts): the task state as one line, or
+--- nil for facts without `tasks` (a decision stored before 018).
+function M.tasks_text(f)
+  local t = type(f) == 'table' and type(f.tasks) == 'table' and f.tasks or nil
+  if not t then
+    return nil
+  end
+  if t.state == 'no_folder' then
+    return 'no feature folder yet'
+  elseif t.state == 'no_file' then
+    return 'no tasks.md yet'
+  elseif t.state == 'empty' then
+    return 'tasks.md has no tasks'
+  elseif t.state == 'progress' then
+    return tostring(t.done) .. '/' .. tostring(t.total) .. ' done'
+  elseif t.state == 'done' then
+    return 'all ' .. tostring(t.total) .. ' done (' .. tostring(t.total) .. '/' .. tostring(t.total) .. ')'
+  elseif t.state == 'unreadable' then
+    return 'tasks.md could not be read (' .. agents.sanitize(tostring(t.reason or 'unknown reason')) .. ')'
+  end
+  return nil
+end
+
+local function task_label(task)
+  local id, text = task.id, task.text
+  return (id and text:sub(1, #id) ~= id) and (id .. ' ' .. text) or text
+end
+
+--- The facts line of the details (contracts/judge.md, Facts line).
 local function facts_line(f)
   if not f then
     return 'facts: could not be read'
@@ -427,19 +471,47 @@ local function facts_line(f)
   if f.error then
     return 'facts: could not be read (' .. agents.sanitize(f.error) .. ')'
   end
+  local box = f.input_box and (' · input box ' .. agents.sanitize(tostring(f.input_box))) or ''
   if f.feature == nil then
-    return 'facts: the feature is unknown'
+    return 'facts: the feature is unknown' .. box
   end
-  local t = 'none (tasks.md has no unchecked task)'
-  if f.next_task then
-    local id, text = f.next_task.id, f.next_task.text
-    t = (id and text:sub(1, #id) ~= id) and (id .. ' ' .. text) or text
+  local tt = M.tasks_text(f)
+  if not tt then -- a decision recorded before Feature 018
+    local t = f.next_task and task_label(f.next_task) or 'none (tasks.md has no unchecked task)'
+    return 'facts: phase ' .. tostring(f.phase) .. ' · next task ' .. t
   end
-  return 'facts: phase ' .. tostring(f.phase) .. ' · next task ' .. t
+  local st = f.tasks.state
+  if st == 'no_folder' then
+    return 'facts: no feature folder yet' .. box
+  end
+  local out = 'facts: phase ' .. tostring(f.phase) .. ' · ' .. ((st == 'progress' or st == 'done') and 'tasks ' or '')
+    .. tt
+  if st == 'progress' and f.next_task then
+    out = out .. ' · next task ' .. task_label(f.next_task)
+  end
+  return out .. box
+end
+M._facts_line = facts_line
+
+--- Feature 018 (R5): whether the judge is on for at least one project.
+function M.judge_used()
+  local g = g_all().judge
+  local projects = type(g) == 'table' and type(g.projects) == 'table' and g.projects or {}
+  for k in pairs(projects) do
+    if type(k) == 'string' and M.settings(k).mode ~= 'off' then
+      return true
+    end
+  end
+  return false
 end
 
 --- The judge lines of a waiting item's details (none when the judge is off).
 function M.lines(it)
+  -- Feature 018 (FR-012): an item of no known project says why the judge
+  -- is off for it, when the developer uses the judge somewhere.
+  if it.type == 'waiting' and it.project == nil and M.judge_used() then
+    return { 'judge: off (project unknown)' }
+  end
   local d = it.decision
   if d == nil then
     return {}
@@ -482,7 +554,7 @@ local function stored_facts(f)
     return nil
   end
   return { feature = f.feature, workspace = f.workspace, phase = f.phase, tasks_path = f.tasks_path,
-    next_task = f.next_task, error = f.error }
+    next_task = f.next_task, error = f.error, tasks = f.tasks, input_box = f.input_box }
 end
 
 local function stored_rule(r)
@@ -506,7 +578,7 @@ end
 --- The judge table of a record and of the item (data model: Judge decision).
 local function judge_table(mode, outcome, code, result, rule, facts)
   return { mode = mode, judge = result.judge, outcome = outcome, reason_code = code, rule = stored_rule(rule),
-    reason = result.reason, kind = result.kind, facts = stored_facts(facts) }
+    reason = result.reason, kind = result.kind, facts = stored_facts(facts), rejudge = result.rejudge }
 end
 
 --- Append a `decision` record and show it on the item. Returns true, or
@@ -526,6 +598,9 @@ local function record_decision(it, s, outcome, code, result, rule, facts)
   it.decision = judge_table(s.mode, outcome, code, result, rule, facts)
   it.decision.id = rec.id
   inbox.changed()
+  vim.schedule(function()
+    inbox._rejudge_after(it) -- Feature 018: a rules change that came meanwhile
+  end)
   return true
 end
 
@@ -653,27 +728,136 @@ function M.restore(it, rec)
   inbox.changed()
 end
 
+--- Feature 018 (R8, FR-023, FR-026): the adapter's reading of the input
+--- box on `lines`: 'empty', 'text' or 'unknown'. A missing function, an
+--- error or any other value is 'unknown'; the core never reads the box.
+function M.input_box(adapter, lines)
+  local fn = type(adapter) == 'table' and adapter.input_box or nil
+  if type(fn) ~= 'function' then
+    return 'unknown'
+  end
+  local clean = {}
+  for i, l in ipairs(lines or {}) do
+    clean[i] = audit.clean(l)
+  end
+  local ok, v = pcall(fn, clean)
+  if ok and (v == 'empty' or v == 'text' or v == 'unknown') then
+    return v
+  end
+  return 'unknown'
+end
+
 --- Called by the inbox once per finished turn of a project with the judge
 --- on (R13). cb(result): nil when no judge can run; {status = 'restored',
 --- record} when the turn was decided before a restart (never judged
 --- again); otherwise the judge's result with the facts.
-function M.judge_turn(it, lines, adapter_parse, cb)
+--- Feature 018 (R3): opts.rejudge = {cause, list, rule_record} judges the
+--- turn again after a rules change; the decision record carries it.
+function M.judge_turn(it, lines, adapter_parse, cb, opts)
   local s = M.settings(it.project, it.main)
   local judge = s.judge and M.load_judge(s.judge)
   if not judge or (s.mode ~= 'show' and s.mode ~= 'auto') then
     return cb(nil)
   end
-  local before = history_of(it).decided[it.completion]
-  if before then
-    return cb({ status = 'restored', record = type(before) == 'table' and before or nil })
+  local rejudge = opts and opts.rejudge or nil
+  if not rejudge then
+    local before = history_of(it).decided[it.completion]
+    if before then
+      return cb({ status = 'restored', record = type(before) == 'table' and before or nil })
+    end
   end
   it.judge_mode = s.mode
   observer.feature_facts(it.workspace, it.feature_id, function(facts, ferr)
     facts = facts or { feature = it.feature_id, workspace = it.workspace, error = ferr }
+    facts.input_box = M.input_box(it.adapter, lines)
     local input = M.build_input(it, lines, adapter_parse, facts)
     M.run_judge(judge, input, s.timeout_ms, function(result)
       result.facts = facts
+      result.rejudge = rejudge
       cb(result)
+    end)
+  end)
+end
+
+--- Feature 018 (R3, clarification 4): the rules of `list_key` ('shared' or
+--- a main checkout) changed. Every covered waiting item is judged again
+--- once (inbox.rejudge skips held, watched, mid-send and off items); an
+--- item whose save flow is open remembers the change for a cancel.
+function M.rules_changed(list_key, info)
+  local cause = { cause = 'rule_change', list = list_key,
+    rule_record = info and info.rule_record or vim.NIL }
+  local n, tell = 0, false
+  for _, it in ipairs(inbox.items()) do
+    if it.type == 'waiting' and (list_key == 'shared' or rules.key_for(M.list_main(it)) == list_key) then
+      if it.learning then
+        it.rejudge_missed = cause
+      elseif inbox.rejudge(it, cause) then
+        n = n + 1
+        tell = tell or M.settings(it.project, it.main).notify == true
+      end
+    end
+  end
+  if n > 0 and tell then
+    notify({ notify = true }, 'Rules changed: judging ' .. n .. ' waiting item(s) again.')
+  end
+  return n
+end
+
+--- Feature 018 (R2): whether an AI judge is configured for the item: its
+--- project judges with `ai` (show or auto), or, for an item of no known
+--- project, some project does. Returns the settings to use, or nil.
+function M.ai_configured(it)
+  local function ai(s)
+    return (s.mode == 'show' or s.mode == 'auto') and s.judge == 'ai'
+  end
+  if it.project ~= nil then
+    local s = M.settings(it.project, it.main)
+    return ai(s) and s or nil
+  end
+  local g = g_all().judge
+  local projects = type(g) == 'table' and type(g.projects) == 'table' and g.projects or {}
+  local keys = {}
+  for k in pairs(projects) do
+    if type(k) == 'string' then
+      keys[#keys + 1] = k
+    end
+  end
+  table.sort(keys)
+  for _, k in ipairs(keys) do
+    local s = M.settings(k)
+    if ai(s) then
+      return s
+    end
+  end
+  return nil
+end
+
+--- Feature 018 (contracts/judge.md, Kind-only call): one `ai` judge call
+--- on the item's screen with an empty rules list, for its `kind` only.
+--- cb(kind | nil). Nothing is decided, recorded as a decision or sent.
+function M.suggest_kind(it, cb)
+  local s = M.ai_configured(it)
+  local judge = s and M.load_judge('ai')
+  if not judge then
+    return cb(nil)
+  end
+  require('specforge.herdr').read_pane(it.pane_id, 'visible', nil, function(err, text)
+    if err then
+      return cb(nil)
+    end
+    local lines = vim.split(text or '', '\n', { plain = true })
+    for i, l in ipairs(lines) do
+      lines[i] = l:gsub('\r$', '')
+    end
+    local wp = inbox.safe_read_waiting(it.adapter, lines)
+    observer.feature_facts(it.workspace, it.feature_id, function(facts, ferr)
+      facts = facts or { feature = it.feature_id, workspace = it.workspace, error = ferr }
+      facts.input_box = M.input_box(it.adapter, lines)
+      local input = M.build_input(it, lines, wp, facts)
+      input.rules = {}
+      M.run_judge(judge, input, s.timeout_ms or 15000, function(result)
+        cb(result.status == 'ok' and result.waiting and result.kind or nil)
+      end)
     end)
   end)
 end
