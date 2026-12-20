@@ -2,7 +2,7 @@
 
 **Feature** 017-start-work-on-any-feature · [Specification](spec.md) · [Tasks](tasks.md)
 
-**Status:** implemented and dogfooded (T001–T027); finding D1 fixed. Review 1: accept, its findings fixed. Review 2 is next.
+**Status:** accepted by the maintainer on 2026-12-20, after dogfooding (all four steps pass; D1 fixed), Review 1 (accept; L1–L3 and N1–N3 fixed in `5b05c1d`, N4 accepted) and Review 2 (confirm; R1 accepted as a limitation). Merged into `main`.
 
 ## Automated checks (2026-12-20, on top of 4b50417)
 
@@ -62,4 +62,4 @@ Recommendation: confirm. All suites passed for the reviewer: `tests/start_any.lu
 
 | ID | Class | Finding | Resolution |
 | --- | --- | --- | --- |
-| R1 | limitation | Caused by the L1 fix. A prompt made only of letters, digits, `_` or spaces followed by `>` (`proj >`, `gabor >`, a bare `>` as PS1) now counts as a continuation prompt, so `A` adds a tab instead of reusing the idle first pane. This errs on the safe side (FR-011): nothing is typed into a wrong pane. Prompts with `@ ~ / - .` before `>`, and the maintainer's `%` prompt, still pass. | Pending the maintainer's decision. |
+| R1 | limitation | Caused by the L1 fix. A prompt made only of letters, digits, `_` or spaces followed by `>` (`proj >`, `gabor >`, a bare `>` as PS1) now counts as a continuation prompt, so `A` adds a tab instead of reusing the idle first pane. This errs on the safe side (FR-011): nothing is typed into a wrong pane. Prompts with `@ ~ / - .` before `>`, and the maintainer's `%` prompt, still pass. | Accepted by the maintainer as a limitation (2026-12-20). |
