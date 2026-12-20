@@ -1035,6 +1035,46 @@ case('J16: the adapter reads the input box; the judge gets it as a fact it trust
   eq(records({ type = 'decision' })[1].judge.facts.input_box, 'empty', 'stored with the decision')
 end)
 
+case('J17 (dogfooding D1): a reply is never typed onto unsent text in the input box', function()
+  setup()
+  judge_on(PROJ, 'show')
+  local above = { '> Ask me a question about dog names.', '',
+    '⏺ If you were getting a dog tomorrow, what name would you pick?', '' }
+  finish_screen(P[8], table.concat(box_screen('>', above), '\n'))
+  decided(P[8])
+  -- The developer types into the pane and leaves it there.
+  F.set_screen(P[8], 'visible', table.concat(box_screen('> Dorka', above), '\n'))
+  answer('asks ' .. 'dogname', 'Dorka', 'No', 'This project', 'Send')
+  local out = wait_done(learn(P[8]))
+  eq(out, 'refused:input_not_empty', 'Send refused')
+  eq(#inputs(P[8]), 0, 'nothing typed')
+  local refused = records({ type = 'refused' })
+  eq({ #refused, refused[1].reason, refused[1].rule and refused[1].rule.id }, { 1, 'input_not_empty', 'P1' },
+    'recorded with the rule')
+  check(noted("Not sent: there is unsent text in claude's input box.") == 1, 'said why')
+  -- A t reply is checked the same way; once the box is empty it goes out.
+  answer('Send')
+  local sent
+  inbox.reply(waiting(P[8]), 'Rex', {}, function(o)
+    sent = o
+  end)
+  wait_until(function()
+    return sent ~= nil
+  end, 4000, 't reply')
+  eq(sent, 'refused:input_not_empty', 't reply refused too')
+  F.set_screen(P[8], 'visible', table.concat(box_screen('>', above), '\n'))
+  answer('Send', 'Not now')
+  sent = nil
+  inbox.reply(waiting(P[8]), 'Rex', {}, function(o)
+    sent = o
+  end)
+  wait_until(function()
+    return sent ~= nil
+  end, 4000, 't reply')
+  eq(sent, 'sent', 'sent with the box empty')
+  eq(inputs(P[8])[1].text, 'Rex', 'only the reply')
+end)
+
 for _, c in ipairs(CASES) do
   T.test(c[1], c[2])
 end

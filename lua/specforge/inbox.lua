@@ -971,6 +971,9 @@ local REFUSAL_TEXT = {
   question_changed = function()
     return 'Not sent: the question changed.'
   end,
+  input_not_empty = function(it) -- Feature 018 D1
+    return "Not sent: there is unsent text in " .. it.agent_name .. "'s input box."
+  end,
   herdr_unavailable = function()
     return 'Not sent: Herdr is not available.'
   end,
@@ -1281,7 +1284,8 @@ end
 --- Fresh checks just before a reply (R2, amended by R14): the same agent,
 --- still idle or done, the same finished turn, and the question the
 --- developer saw (`seen`) still on the screen. Text added below it (a
---- recap) does not refuse. cb(reason | nil, wparse).
+--- recap) does not refuse. Since 018 (D1), unsent text in the input box,
+--- as the adapter reads it, refuses. cb(reason | nil, wparse).
 local function waiting_checks(it, seen, cb)
   herdr.fresh_snapshot(function(snap)
     if not snap then
@@ -1331,6 +1335,13 @@ local function waiting_checks(it, seen, cb)
       if not M.on_screen(seen and seen.question, lines) then
         local wp = M.safe_read_waiting(it.adapter, lines)
         return cb('question_changed', wp)
+      end
+      -- Feature 018 dogfooding D1: never type onto text left in the agent's
+      -- input box (the reply would be glued to it). Read by the adapter;
+      -- 'unknown' never refuses.
+      local okp, policy = pcall(require, 'specforge.policy')
+      if okp and policy.input_box(it.adapter, lines) == 'text' then
+        return cb('input_not_empty')
       end
       cb(nil, seen)
     end)

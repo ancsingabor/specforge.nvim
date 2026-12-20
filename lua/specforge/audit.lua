@@ -338,6 +338,7 @@ M.REASON_TEXT = {
   -- Feature 018 (contracts/judge.md, Reason texts).
   plan_no_tasks_file = 'there is no tasks.md yet',
   plan_all_done = 'every task in tasks.md is done',
+  input_not_empty = "there is unsent text in the agent's input box",
   mode_changed = 'the judge mode changed',
   rule_changed = 'the rule changed or was turned off',
 }

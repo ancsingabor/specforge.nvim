@@ -2,12 +2,12 @@
 
 **Feature** 018-judge-and-rules-correctness · [Specification](spec.md) · [Tasks](tasks.md) · [Validation guide](quickstart.md)
 
-**Status:** implemented; automated checks pass. Waiting for the maintainer's dogfooding (below) and the reviews (at most two, constitution VI).
+**Status:** implemented (`27d3762`); dogfooding found D1, fixed. Waiting for the maintainer's recheck of D1, the `text` reading of step 1, and the reviews (at most two, constitution VI).
 
 ## Automated checks (2026-12-20, working tree on top of 3ea16d2)
 
-- `nvim --headless --clean -l tests/judge_rules.lua`: J1–J16 and J8b pass (17/17). J4 runs its Send flow 10 times and J5 its Not now flow 10 times, each on a fresh waiting turn (SC-002, SC-003).
-- `sh tests/offline.sh`: every offline suite passes, network denied (observer 30, reader 55, agents 26, workspaces 20, inbox 11, waiting 16, usage 23, sync 9, start_any 12, judge_rules 17; release.sh), exit 0.
+- `nvim --headless --clean -l tests/judge_rules.lua`: J1–J16, J8b and J17 (D1) pass (18/18). J4 runs its Send flow 10 times and J5 its Not now flow 10 times, each on a fresh waiting turn (SC-002, SC-003).
+- `sh tests/offline.sh`: every offline suite passes, network denied (observer 30, reader 55, agents 26, workspaces 20, inbox 11, waiting 16, usage 23, sync 9, start_any 12, judge_rules 18 after the D1 fix; release.sh), exit 0.
 - `sh tests/herdr_live.sh` against an isolated Herdr 0.9.5: every Q-live check passes (005, 006, 007, 008, 012, 014, 015, 016, 017, Q4), exit 0. No live check was added: 018 adds no Herdr method.
 - `SPECFORGE_ONLY=W6` five times in a row: 5 of 5 (the race noted below).
 
@@ -69,17 +69,17 @@
 
 ## Dogfooding (maintainer)
 
-To be done by the maintainer, as in [quickstart](quickstart.md), "Dogfooding".
+Done by the maintainer on 2026-12-20 in SpecForge's own repository, loading the 018 worktree, with the `ai` judge in `show` mode, on Claude Code v2.1.353 (Opus 5.5). The agent was asked "Ask me a question about dog names."
 
 | Step | Result |
 | --- | --- |
-| 1. On the installed Claude Code, capture the pane (`pane.read`) right after a reply: `input_box` reads `empty`; type without Enter: `text` | |
-| 2. The P18 case with the `ai` judge: an earlier reply visible, the box empty; the reason does not claim pending input (SC-008) | |
-| 3. Save at least one rule with `m` and `Send` on a real waiting agent (SC-010) | |
+| 1. On the installed Claude Code, the `input_box` reading: `empty` after a reply; `text` after typing without Enter | `empty`: pass (facts line `· input box empty`, an earlier message visible above the box). `text`: shown indirectly by D1 (the box held `Dorka` and the agent received `DorkaDorka`); to be rechecked with the D1 fix, which refuses on `text`. |
+| 2. The P18 case with the `ai` judge: an earlier reply visible, the box empty; the reason does not claim pending input (SC-008) | Pass. Reason: "The agent asked the user a question about dog names, as requested, and the input box is empty." Suggested kind: "Conversational question asking for the user's personal preference or opinion" (general, not the question). |
+| 3. Save at least one rule with `m` and `Send` on a real waiting agent (SC-010) | Pass. `m` prefilled the suggested kind; P1 saved (`→ "Dorka"`, continues the plan: Yes); `Send 'Dorka' to claude now?` with `Not now` first; `Send` → `confirmed`. The `authorized` record has `authorized_by = developer`, `via = inbox`, `rule = {id = P1, list = …/specforge}`. The re-judge after the save showed `→ judging…`. The agent's next turn was judged with P1 and asked `every task in tasks.md is done` (P1 continues the plan; all 40 tasks done), as intended. |
 
 ### Findings
 
-(none yet)
+- **D1 (since 007, exposed by 018's Send now; fixed).** Text typed into the agent's input box and left there (step 1's check) was still there when `Send` ran, so the reply was appended to it: the agent got `DorkaDorka`. No check before a send looked at the input box; a `t` reply or an automatic reply would have done the same. Fix: the final screen check of every reply (`waiting_checks`: developer, Send now and judge) refuses with `input_not_empty` when the adapter reads the input box as `text`: "Not sent: there is unsent text in <agent>'s input box.", a `refused` record, nothing typed. `unknown` never refuses (adapters that cannot tell keep today's behaviour). New J17 replays the case (Send now and `t` refused while `Dorka` is in the box; sent once it is empty).
 
 ## Reviews
 
