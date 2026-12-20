@@ -181,7 +181,8 @@ local function fake_herdr(opts)
       else
         local screens = fs.screens[params.pane_id] or {}
         local source = params.source or 'visible'
-        local text = screens[source] or screens.visible
+        -- Feature 018 (D1): format 'ansi' serves screens.ansi when scripted.
+        local text = (params.format == 'ansi' and screens.ansi) or screens[source] or screens.visible
         if text == nil then
           -- Feature 017: a pane without an agent shows an idle shell prompt.
           text = (source == 'visible' and (p.agent == nil or p.agent == vim.NIL)) and 'user@host proj % ' or ''

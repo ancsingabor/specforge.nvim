@@ -13,8 +13,9 @@
 -- start_ready(screen), which says yes only to an empty input box with no
 -- menu, so a digit is never typed into a menu (the folder-trust menu
 -- answers a number key at once).
--- Feature 018 (research R8) adds input_box(screen): 'empty', 'text' or
--- 'unknown', given to the judge as a fact it trusts over its own reading.
+-- Feature 018 (research R8) adds input_box(screen, ansi): 'empty', 'text'
+-- or 'unknown', given to the judge as a fact it trusts over its own reading,
+-- and checked before any reply is sent (dogfooding D1).
 local M = { name = 'claude' }
 
 -- {name} is the feature name. The trailing space is kept, so the
@@ -319,12 +320,79 @@ function M.read_waiting(screen)
   return { waiting = true, question = table.concat(para, '\n') }
 end
 
+-- Feature 018 dogfooding D1: Claude Code shows a dimmed suggested prompt
+-- (SGR 2, faint) in an empty input box; the plain text cannot tell it from
+-- typed text. Text of a line with its colour codes: all of it, or only
+-- what is not dimmed.
+local function sgr_text(raw, skip_dim)
+  local out, dim, i = {}, false, 1
+  while i <= #raw do
+    local _, e, params = raw:find('^\27%[([%d;:]*)m', i)
+    if e then
+      local p = params == '' and { '0' } or vim.split(params, '[;:]')
+      local k = 1
+      while k <= #p do
+        local n = tonumber(p[k]) or 0
+        if n == 0 or n == 22 then
+          dim = false
+        elseif n == 2 then
+          dim = true
+        elseif n == 38 or n == 48 or n == 58 then
+          local mode = tonumber(p[k + 1])
+          k = k + (mode == 2 and 4 or (mode == 5 and 2 or 0))
+        end
+        k = k + 1
+      end
+      i = e + 1
+    else
+      local _, e2 = raw:find('^\27%[[0-?]*[ -/]*[@-~]', i)
+      if e2 then
+        i = e2 + 1
+      elseif raw:sub(i, i) == '\27' then
+        i = i + 2
+      else
+        local ch = raw:match('^[%z\1-\127\192-\253][\128-\191]*', i) or raw:sub(i, i)
+        if not (skip_dim and dim) then
+          out[#out + 1] = ch
+        end
+        i = i + #ch
+      end
+    end
+  end
+  return table.concat(out)
+end
+
+--- The typed content of a prompt line: no box, no marker, no no-break
+--- spaces; '' for none or for the dimmed 'Try "…"' suggestion.
+local function prompt_content(line)
+  local s = vim.trim((strip_box(line):gsub('\194\160', ' ')))
+  if starts(s, '>') then
+    s = s:sub(2)
+  elseif starts(s, '❯') then
+    s = s:sub(#'❯' + 1)
+  end
+  s = vim.trim(s)
+  -- A fresh session may show a dimmed suggestion ('Try "…"'), which is not
+  -- input. strip_ansi removes the dimming, so match its shape.
+  if s:match('^Try ".*"$') then
+    return ''
+  end
+  return s
+end
+
+local function same_line(a, b)
+  return vim.trim((a:gsub('\194\160', ' '))) == vim.trim((b:gsub('\194\160', ' ')))
+end
+
 --- Feature 018 (research R8, contracts/judge.md, Adapter): the input box
---- at the bottom of the screen: 'empty' (no typed text; the dimmed 'Try
---- "…"' suggestion is not text), 'text' (typed, not sent) or 'unknown' (no
---- prompt line or box found, or a numbered menu in place of the input).
---- The same search as start_ready. Pure.
-function M.input_box(screen)
+--- at the bottom of the screen: 'empty' (no typed text), 'text' (typed,
+--- not sent) or 'unknown' (no prompt line or box found, a numbered menu in
+--- place of the input, or content that cannot be told from a suggestion).
+--- `ansi` (optional, dogfooding D1) is the same screen with its colour
+--- codes: content left after dropping dimmed text is typed text. Without
+--- it, content in the box is 'unknown': Claude Code's dimmed suggested
+--- prompt looks like typed text once the colours are stripped. Pure.
+function M.input_box(screen, ansi)
   if type(screen) ~= 'table' then
     return 'unknown'
   end
@@ -357,21 +425,19 @@ function M.input_box(screen)
       return 'unknown'
     end
   end
-  -- The prompt's content without the box, the marker and no-break spaces.
-  local s = strip_box(screen[prompt]):gsub('\194\160', ' ')
-  s = vim.trim(s)
-  if starts(s, '>') then
-    s = s:sub(2)
-  elseif starts(s, '❯') then
-    s = s:sub(#'❯' + 1)
-  end
-  s = vim.trim(s)
-  -- A fresh session may show a dimmed suggestion ('Try "…"'), which is not
-  -- input. strip_ansi removes the dimming, so match its shape.
-  if s == '' or s:match('^Try ".*"$') ~= nil then
+  if prompt_content(screen[prompt]) == '' then
     return 'empty'
   end
-  return 'text'
+  if type(ansi) ~= 'table' then
+    return 'unknown'
+  end
+  for i = #ansi, 1, -1 do
+    local raw = type(ansi[i]) == 'string' and ansi[i] or ''
+    if same_line(sgr_text(raw, false), screen[prompt]) then
+      return prompt_content(sgr_text(raw, true)) == '' and 'empty' or 'text'
+    end
+  end
+  return 'unknown'
 end
 
 --- Feature 008: true only when the input box is at the bottom with an empty

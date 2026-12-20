@@ -5,8 +5,10 @@ Amends [007's judge contract](../../007-waiting-agents/contracts/judge.md) and [
 ## Adapter: `input_box` (optional)
 
 ```lua
----@field input_box fun(screen: string[]): 'empty'|'text'|'unknown'  -- optional, pure
+---@field input_box fun(screen: string[], ansi?: string[]): 'empty'|'text'|'unknown'  -- optional, pure
 ```
+
+- *(Dogfooding D1.)* `ansi` is the same screen read with its colour codes (Herdr `pane.read` with `format = 'ansi'`), read by the core only for an adapter that has `input_box`. The `claude` preset drops dimmed text (SGR 2), because Claude Code shows a dimmed suggested prompt in an empty box. Without `ansi`, content in the box is `unknown`. The reading is also checked before every reply: `text` refuses with `input_not_empty`.
 
 - Called by the core with `pcall` on the screen the judge reads. Missing, raising, or returning anything else → `unknown`.
 - `empty`: the agent's input box is on the screen and holds no typed text (a dimmed placeholder is not text).

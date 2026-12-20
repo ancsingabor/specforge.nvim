@@ -996,6 +996,19 @@ local function box_screen(content, above)
   })
 end
 
+-- Claude Code's input box between two rules, as captured in dogfooding
+-- (D1): `prompt` plain, and `ansi` the same line with its colour codes.
+local RULE = string.rep('─', 40)
+local function rule_screen(prompt, above)
+  local out = vim.deepcopy(above or { '⏺ If you were getting a dog tomorrow, what name would you pick?', '' })
+  vim.list_extend(out, { RULE, prompt, RULE, '  018 [Opus 5.5 | ctx: 10%]', '  ⏵⏵ auto mode on (shift+tab to cycle)' })
+  return out
+end
+local TYPED_ANSI = '\27[0m\27[38;2;168;168;168m\27[48;2;50;50;50m❯ \27[0m\27[38;2;255;255;255m\27[48;2;50;50;50mDorka'
+  .. '\27[0m\27[48;2;50;50;50m        \27[0m'
+local SUGGEST_PLAIN = "❯\194\160Only when she's in trouble"
+local SUGGEST_ANSI = "❯\194\160\27[0m\27[2mOnly when she's in trouble\27[0m"
+
 case('J16: the adapter reads the input box; the judge gets it as a fact it trusts', function()
   local claude = require('specforge.adapters.claude')
   local screens = {
@@ -1009,8 +1022,18 @@ case('J16: the adapter reads the input box; the judge gets it as a fact it trust
   for i, sc in ipairs(screens) do
     got[i], ready[i] = claude.input_box(sc), claude.start_ready(sc)
   end
-  eq(got, { 'empty', 'text', 'empty', 'unknown', 'unknown' }, 'claude.input_box')
+  -- Typed text without the coloured screen cannot be told from a suggestion.
+  eq(got, { 'empty', 'unknown', 'empty', 'unknown', 'unknown' }, 'claude.input_box on plain screens')
   eq(ready, { true, false, true, false, false }, 'start_ready as before 018')
+  -- With the coloured screen (D1): typed text is text, a dimmed suggestion is empty.
+  local typed = rule_screen('❯ Dorka')
+  local typed_ansi = rule_screen(TYPED_ANSI)
+  eq(claude.input_box(typed, typed_ansi), 'text', 'typed, bright')
+  eq(claude.input_box(rule_screen(SUGGEST_PLAIN), rule_screen(SUGGEST_ANSI)), 'empty', 'a dimmed suggestion')
+  eq(claude.input_box(rule_screen(SUGGEST_PLAIN)), 'unknown', 'a suggestion without colours')
+  eq(claude.input_box(rule_screen('❯\194\160')), 'empty', 'an empty box')
+  local mixed = rule_screen("❯ Dorka\27[2m and more\27[0m")
+  eq(claude.input_box(rule_screen('❯ Dorka and more'), mixed), 'text', 'typed text before a suggestion')
   eq(claude.start_ready(vim.split(T.CLAUDE_READY_SCREEN, '\n', { plain = true })), true, "008's ready screen")
   eq(policy.input_box(require('specforge.adapters.generic'), screens[1]), 'unknown', 'generic: unknown')
   eq(policy.input_box({ input_box = function()
@@ -1040,10 +1063,19 @@ case('J17 (dogfooding D1): a reply is never typed onto unsent text in the input 
   judge_on(PROJ, 'show')
   local above = { '> Ask me a question about dog names.', '',
     '⏺ If you were getting a dog tomorrow, what name would you pick?', '' }
-  finish_screen(P[8], table.concat(box_screen('>', above), '\n'))
-  decided(P[8])
+  local function show(plain, ansi)
+    F.set_screen(P[8], 'visible', table.concat(rule_screen(plain, above), '\n'))
+    F.set_screen(P[8], 'ansi', ansi and table.concat(rule_screen(ansi, above), '\r\n') or nil)
+  end
+  F.screens[P[8]] = {}
+  show('❯\194\160', '❯\194\160')
+  F.finish(P[8], 'idle', nil)
+  wait_until(function()
+    return waiting(P[8]) ~= nil
+  end, 4000, 'waiting')
+  eq(decided(P[8]).facts.input_box, 'empty', 'judged with an empty box')
   -- The developer types into the pane and leaves it there.
-  F.set_screen(P[8], 'visible', table.concat(box_screen('> Dorka', above), '\n'))
+  show('❯ Dorka', TYPED_ANSI)
   answer('asks ' .. 'dogname', 'Dorka', 'No', 'This project', 'Send')
   local out = wait_done(learn(P[8]))
   eq(out, 'refused:input_not_empty', 'Send refused')
@@ -1052,26 +1084,21 @@ case('J17 (dogfooding D1): a reply is never typed onto unsent text in the input 
   eq({ #refused, refused[1].reason, refused[1].rule and refused[1].rule.id }, { 1, 'input_not_empty', 'P1' },
     'recorded with the rule')
   check(noted("Not sent: there is unsent text in claude's input box.") == 1, 'said why')
-  -- A t reply is checked the same way; once the box is empty it goes out.
-  answer('Send')
-  local sent
-  inbox.reply(waiting(P[8]), 'Rex', {}, function(o)
-    sent = o
-  end)
-  wait_until(function()
-    return sent ~= nil
-  end, 4000, 't reply')
-  eq(sent, 'refused:input_not_empty', 't reply refused too')
-  F.set_screen(P[8], 'visible', table.concat(box_screen('>', above), '\n'))
-  answer('Send', 'Not now')
-  sent = nil
-  inbox.reply(waiting(P[8]), 'Rex', {}, function(o)
-    sent = o
-  end)
-  wait_until(function()
-    return sent ~= nil
-  end, 4000, 't reply')
-  eq(sent, 'sent', 'sent with the box empty')
+  local function reply(text, ...)
+    answer('Send', ...)
+    local sent
+    inbox.reply(waiting(P[8]), text, {}, function(o)
+      sent = o
+    end)
+    wait_until(function()
+      return sent ~= nil
+    end, 4000, 't reply')
+    return sent
+  end
+  eq(reply('Rex'), 'refused:input_not_empty', 't reply refused too')
+  -- Deleted: Claude Code shows its dimmed suggestion; that is not text.
+  show(SUGGEST_PLAIN, SUGGEST_ANSI)
+  eq(reply('Rex', 'Not now'), 'sent', 'sent with only a suggestion in the box')
   eq(inputs(P[8])[1].text, 'Rex', 'only the reply')
 end)
 

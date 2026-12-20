@@ -731,7 +731,9 @@ end
 --- Feature 018 (R8, FR-023, FR-026): the adapter's reading of the input
 --- box on `lines`: 'empty', 'text' or 'unknown'. A missing function, an
 --- error or any other value is 'unknown'; the core never reads the box.
-function M.input_box(adapter, lines)
+--- `ansi_lines` (optional) is the same screen with its colour codes, so an
+--- adapter can tell dimmed suggestion text from typed text (dogfooding D1).
+function M.input_box(adapter, lines, ansi_lines)
   local fn = type(adapter) == 'table' and adapter.input_box or nil
   if type(fn) ~= 'function' then
     return 'unknown'
@@ -740,11 +742,30 @@ function M.input_box(adapter, lines)
   for i, l in ipairs(lines or {}) do
     clean[i] = audit.clean(l)
   end
-  local ok, v = pcall(fn, clean)
+  local ok, v = pcall(fn, clean, ansi_lines)
   if ok and (v == 'empty' or v == 'text' or v == 'unknown') then
     return v
   end
   return 'unknown'
+end
+
+--- Feature 018 (D1): read the screen once more with its colours, then the
+--- adapter's input box reading. No read for an adapter without input_box.
+--- cb('empty' | 'text' | 'unknown').
+function M.read_input_box(it, lines, cb)
+  if type(it.adapter) ~= 'table' or type(it.adapter.input_box) ~= 'function' then
+    return cb('unknown')
+  end
+  require('specforge.herdr').read_pane_ansi(it.pane_id, function(err, text)
+    local ansi
+    if not err then
+      ansi = vim.split(text or '', '\n', { plain = true })
+      for i, l in ipairs(ansi) do
+        ansi[i] = l:gsub('\r$', '')
+      end
+    end
+    cb(M.input_box(it.adapter, lines, ansi))
+  end)
 end
 
 --- Called by the inbox once per finished turn of a project with the judge
@@ -767,14 +788,16 @@ function M.judge_turn(it, lines, adapter_parse, cb, opts)
     end
   end
   it.judge_mode = s.mode
-  observer.feature_facts(it.workspace, it.feature_id, function(facts, ferr)
-    facts = facts or { feature = it.feature_id, workspace = it.workspace, error = ferr }
-    facts.input_box = M.input_box(it.adapter, lines)
-    local input = M.build_input(it, lines, adapter_parse, facts)
-    M.run_judge(judge, input, s.timeout_ms, function(result)
-      result.facts = facts
-      result.rejudge = rejudge
-      cb(result)
+  M.read_input_box(it, lines, function(box)
+    observer.feature_facts(it.workspace, it.feature_id, function(facts, ferr)
+      facts = facts or { feature = it.feature_id, workspace = it.workspace, error = ferr }
+      facts.input_box = box
+      local input = M.build_input(it, lines, adapter_parse, facts)
+      M.run_judge(judge, input, s.timeout_ms, function(result)
+        result.facts = facts
+        result.rejudge = rejudge
+        cb(result)
+      end)
     end)
   end)
 end
@@ -850,13 +873,15 @@ function M.suggest_kind(it, cb)
       lines[i] = l:gsub('\r$', '')
     end
     local wp = inbox.safe_read_waiting(it.adapter, lines)
-    observer.feature_facts(it.workspace, it.feature_id, function(facts, ferr)
-      facts = facts or { feature = it.feature_id, workspace = it.workspace, error = ferr }
-      facts.input_box = M.input_box(it.adapter, lines)
-      local input = M.build_input(it, lines, wp, facts)
-      input.rules = {}
-      M.run_judge(judge, input, s.timeout_ms or 15000, function(result)
-        cb(result.status == 'ok' and result.waiting and result.kind or nil)
+    M.read_input_box(it, lines, function(box)
+      observer.feature_facts(it.workspace, it.feature_id, function(facts, ferr)
+        facts = facts or { feature = it.feature_id, workspace = it.workspace, error = ferr }
+        facts.input_box = box
+        local input = M.build_input(it, lines, wp, facts)
+        input.rules = {}
+        M.run_judge(judge, input, s.timeout_ms or 15000, function(result)
+          cb(result.status == 'ok' and result.waiting and result.kind or nil)
+        end)
       end)
     end)
   end)

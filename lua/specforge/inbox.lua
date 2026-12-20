@@ -1340,10 +1340,15 @@ local function waiting_checks(it, seen, cb)
       -- input box (the reply would be glued to it). Read by the adapter;
       -- 'unknown' never refuses.
       local okp, policy = pcall(require, 'specforge.policy')
-      if okp and policy.input_box(it.adapter, lines) == 'text' then
-        return cb('input_not_empty')
+      if not okp then
+        return cb(nil, seen)
       end
-      cb(nil, seen)
+      policy.read_input_box(it, lines, function(box)
+        if box == 'text' then
+          return cb('input_not_empty')
+        end
+        cb(nil, seen)
+      end)
     end)
   end)
 end
