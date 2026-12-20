@@ -54,7 +54,8 @@ The goal is more than managing several coding agents: to orchestrate a governed,
 - 013: SpecForge's Internal Token Counter (done) — counts the tokens of SpecForge's own model calls (brief, explanations, judge) by kind and project, locally, with unknown usage never shown as zero.
 - 014: SpecForge as a Herdr TUI Plugin (done) — a Herdr TUI plugin (marketplace topic `herdr-plugin`) that opens SpecForge's Neovim dashboard in one tab per project; the app mod (012) stays.
 - 015: Find the Project from the Focused Pane (done) — the TUI plugin's key also finds the project from the folder of the pane you are in, when the workspace's folder is not in Git, and every stop is shown in a small popup that closes on any key.
-- 016: Evidence Hooks & Completion Gate — the requirement-linked evidence contract, the configurable gate and bounded rework, built against a first reference adapter (GitHub Actions and Playwright) kept in a separate repository.
+- 016: Projects Stay in Sync Across Tabs (done) — a project or worktree registered or removed in any SpecForge Neovim reaches every open tab and the judge within seconds; showing a tab again and `r` re-read the registry, every project and Herdr; data that may be old shows its age.
+- 017: Evidence Hooks & Completion Gate — the requirement-linked evidence contract, the configurable gate and bounded rework, built against a first reference adapter (GitHub Actions and Playwright) kept in a separate repository.
 
 These are delivery slices, not a commitment to a fixed implementation architecture. Dogfood each usable slice on SpecForge itself.
 

@@ -2,6 +2,8 @@
 
 **Feature** 016-projects-sync-across-tabs · [Specification](spec.md) · [Tasks](tasks.md)
 
+**Status:** accepted by the maintainer on 2026-12-20, after dogfooding (T021 steps 0–3; step 4 deferred until after the next slices), Review 1 (L1–L3 fixed in `173aba0`) and Review 2 (accept with notes; R-L1 doc fix in `fcb081e`). Merged into `main`. Open follow-ups: dogfooding step 4 (SC-007), and findings D1–D3 for later slices.
+
 ## Automated checks (2985f19)
 
 - `sh tests/offline.sh`: every offline suite passes, including `tests/sync.lua` S1–S8 (8/8).
