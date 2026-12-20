@@ -339,6 +339,9 @@ test('S6: old data shows its age in SpecForgeStale; Herdr line too', function()
   local l, lnum = row_line(A)
   check(l and l:find('observed %d%d%d%d%-%d%d%-%d%d'), 'fresh: absolute time')
   S.projects[A].obs.time = os.time() - 17 * 3600
+  local f1 = S.projects[A].obs.features[1]
+  f1.time = os.time() - 17 * 3600
+  S.expanded['p:' .. A] = true
   local orig = observer.read_project
   observer.read_project = function(path, cb)
     if path == A then
@@ -353,6 +356,15 @@ test('S6: old data shows its age in SpecForgeStale; Herdr line too', function()
   check(l:find('observed 17 h ago', 1, true), 'age shown: ' .. l)
   check(not l:find('%d%d%d%d%-%d%d%-%d%d'), 'no absolute date: ' .. l)
   check(styled(lnum, 'observed 17 h ago', 'SpecForgeStale'), 'age styled SpecForgeStale')
+  -- Review 1 L3: the feature rows under it show their age too.
+  local frow
+  for n, row in pairs(S.rows) do
+    if row.kind == 'feature' and row.path == A and row.fid == f1.id then
+      frow = n
+    end
+  end
+  check(frow and lines()[frow]:find('observed 17 h ago', 1, true), 'feature row age: ' .. tostring(frow and lines()[frow]))
+  check(styled(frow, 'observed 17 h ago', 'SpecForgeStale'), 'feature row age styled SpecForgeStale')
   full_refresh()
   l = row_line(A)
   check(l:find('observed %d%d%d%d%-%d%d%-%d%d'), 'read again: absolute time back: ' .. l)
@@ -503,6 +515,38 @@ test('S8: r catches a state change Herdr sent no event for, and says events were
     return noted('Herdr events were missed; re-subscribed', vim.log.levels.WARN) == 1
   end, 2000, 'missed events reported')
   check(herdr_row():find('idle', 1, true), 'the Herdr line counts it idle: ' .. herdr_row())
+  -- Review 1 L1: r right after an event is no missed event.
+  for _, gap in ipairs({ 0, 20, 60 }) do
+    NOTES = {}
+    F.flip(AGENT, F.agent_of(AGENT).agent_status == 'idle' and 'done' or 'idle')
+    vim.wait(gap)
+    press('r')
+    vim.wait(1500)
+    eq(noted('Herdr events were missed'), 0, 'no false warning, r ' .. gap .. ' ms after an event')
+  end
+end)
+
+test('S9: the watch moves down to the registry folder as folders appear', function()
+  -- A fresh install: no registry folder, and SpecForge's state folder
+  -- appears first (Review 1 L2).
+  vim.g.specforge = { watch = false }
+  vim.fn.mkdir(vim.fn.stdpath('state'), 'p') -- Neovim's own state folder exists
+  open_dashboard()
+  local W = registry._watch_state
+  check(W.handle ~= nil, 'watching an ancestor')
+  vim.fn.mkdir(vim.fn.stdpath('state') .. '/specforge/judge', 'p')
+  vim.wait(1500)
+  other_tab(string.format('assert(registry.add(%q))', A))
+  wait_until(function()
+    return S.members[A]
+  end, 5000, 'the first registration seen')
+  wait_until(function()
+    return W.target == registry.dir()
+  end, 3000, 'the watch is on the registry folder: ' .. tostring(W.target))
+  other_tab(string.format('assert(registry.add(%q))', B))
+  wait_until(function()
+    return S.members[B]
+  end, 5000, 'a later registration seen too')
 end)
 
 T.report()

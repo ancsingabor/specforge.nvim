@@ -810,7 +810,12 @@ function M.refresh()
   if not c or c.status ~= 'live' then
     return
   end
-  local check = { snapshot = c.snapshot, last_event = c.last_event, epoch = c.epoch }
+  -- Review 1 L1: a read already due or running reports a change an event
+  -- announced, so the check would call it missed; skip it then.
+  local check
+  if not (c.read_timer or c.reading) then
+    check = { snapshot = c.snapshot, last_event = c.last_event, epoch = c.epoch }
+  end
   c.ids = nil
   open_sub(c, pane_ids(c.snapshot), function()
     read(c, check)

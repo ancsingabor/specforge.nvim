@@ -172,11 +172,17 @@ M._watch_state = Wt
 --- The folder to watch: the registry folder, else the nearest existing
 --- ancestor while it is missing. Never creates a folder (FR-011).
 local function watch_target()
-  for _, dir in ipairs({ M.dir(), vim.fs.dirname(M.dir()), vim.fn.stdpath('state') }) do
+  local dir = M.dir()
+  while dir and dir ~= '' do
     local st = uv.fs_stat(dir)
     if st and st.type == 'directory' then
       return dir
     end
+    local up = vim.fs.dirname(dir)
+    if up == dir then
+      break
+    end
+    dir = up
   end
   return nil
 end
@@ -221,14 +227,13 @@ local function on_event(err)
     if err then
       return fail(err)
     end
-    -- The registry folder appeared while an ancestor was watched: move.
-    if Wt.target ~= M.dir() then
-      local st = uv.fs_stat(M.dir())
-      if st and st.type == 'directory' then
-        close_watch()
-        if not start() then
-          return
-        end
+    -- A nearer folder (or the registry folder itself) appeared while an
+    -- ancestor was watched: move, one level at a time if need be (Review 1
+    -- L2).
+    if Wt.target ~= M.dir() and watch_target() ~= Wt.target then
+      close_watch()
+      if not start() then
+        return
       end
     end
     if not Wt.timer then
@@ -287,9 +292,16 @@ function M.unwatch(id)
   end
 end
 
---- Try again after a failure, while anyone is subscribed.
+--- Try again after a failure, or move to a nearer folder, while anyone is
+--- subscribed.
 function M.rewatch()
-  if next(Wt.subs) ~= nil and not Wt.handle then
+  if next(Wt.subs) == nil then
+    return
+  end
+  if Wt.handle and Wt.target ~= watch_target() then
+    close_watch()
+  end
+  if not Wt.handle then
     start()
   end
 end

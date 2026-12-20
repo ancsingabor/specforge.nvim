@@ -26,3 +26,17 @@ Setup: the Neovim config loads SpecForge from the 016 worktree. There are two Sp
 - **D1 (behaviour since 014, not a 016 regression).** A turn whose question only the judge found shows only in the tab that holds that project's judge lock (014 D3). The other tabs have the judge off for that project, so they list no item and count the agent as idle. Seen with a turn that ended "Tell me what you see at each step…": the specforge tab showed `Inbox (1)` and `1 waiting, 2 idle`, and the bibref tab showed `3 idle`. Questions the adapter recognises itself show in every tab. Proposed: a separate small slice in which the judge tab shares its decisions with the other tabs (with P12, showing which tab holds the judge). The maintainer decides.
 - **D2 (behaviour from before 016, minor).** For a feature with no `specs/<id>/` folder yet ("not specified yet"), the judge's facts line says `could not be read (Feature folder cannot be read: broken link or vanished path)`. The missing folder is expected at that stage, but the wording suggests something is broken. Proposed: say "no feature folder yet". The maintainer decides.
 - **D3 (cosmetic).** After the worktree was removed, its waiting item stays in the inbox as an agent outside registered projects (`feature unknown`), as since 006, but keeps its earlier judge mark `→ would ask` from when it was placed. No new turn of it is judged (FR-004 holds). Proposed: drop the judge mark when an item loses its placement. The maintainer decides.
+
+## Reviews
+
+### Review 1 (independent agent, 2026-12-20, on `27e50b3`)
+
+Recommendation: accept after fixes (L1–L3). No blockers. All suites passed for the reviewer, offline and live, Q-live-016 and Q4 included. The maintainer had L1–L3 fixed. Each fix has a test that fails without it.
+
+| ID | Finding | Resolution |
+| --- | --- | --- |
+| L1 | A false "Herdr events were missed" warning when `r` or showing the tab comes within about 100 ms of an agent event, or while an event-driven read runs: the event's own read was still pending. | Fixed: `herdr.refresh()` makes no check while a read is due or running. S8 presses `r` 0, 20 and 60 ms after an event: no warning. |
+| L2 | While an ancestor folder was watched, the watch moved only when the registry folder itself had appeared. If `specforge/` appeared first (judge lock, usage, audit), the watch stayed on `nvim/` for good, and later registry changes reached other tabs only on `r` or when shown again. | Fixed: on every event and on `rewatch()`, the watch moves to the nearest existing folder. The nearest folder is searched up to `/`, so a missing `stdpath('state')` is covered too. New S9: the state folder and `specforge/` exist first, then a registration from another tab is seen, the watch moves onto the registry folder, and a later registration is seen too. |
+| L3 | Expanded feature rows kept their absolute `observed` time while their checkout's read failed or was pending (FR-007). | Fixed: they show `observed <age>` in `SpecForgeStale` then. Checked in S6. |
+| N1 | `herdr.refresh()` sets no pending mark, so the Herdr line shows no `last read …` during the refresh's own re-read while live. | Accepted: a local read takes milliseconds. The line has no absolute time, and it shows the age once the connection is uncertain. |
+| N2 | SC-007 is open while step 4 is postponed. | Accepted: the maintainer deferred step 4 until after the next slices (see Dogfooding). |

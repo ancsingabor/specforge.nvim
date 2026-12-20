@@ -815,12 +815,19 @@ local function build()
         local fid = 'f:' .. path .. '\0' .. f.id
         local fopen = S.expanded[fid]
         local head = string.format('%s    %s %s  ', pad, fopen and '▾' or '▸', f.id)
-        local status
+        local status, stale_word
         if f.reserved then
           status = f.phase
         elseif f.ok then
+          -- Feature 016 (FR-007, Review 1 L3): while the checkout's read
+          -- failed or is pending, the feature's time is shown as its age.
+          local when = fmt_time(f.time)
+          if (p.refreshing or p.error) and f.time then
+            stale_word = 'observed ' .. age_text(f.time)
+            when = age_text(f.time)
+          end
           status = string.format('%s — %s · observed %s', f.phase,
-            f.phase_known and 'evidence complete' or f.reason, fmt_time(f.time))
+            f.phase_known and 'evidence complete' or f.reason, when)
           if #f.missing > 0 then
             status = status .. ' · missing: ' .. table.concat(f.missing, ', ')
           end
@@ -841,6 +848,12 @@ local function build()
               fmarks[1] = { col, col + #f.id, ui.FEATURE_ACTIVE }
               break
             end
+          end
+        end
+        if stale_word then
+          local at = (head .. status):find(stale_word, #head + 1, true)
+          if at then
+            fmarks[#fmarks + 1] = { at - 1, at - 1 + #stale_word, ui.STALE }
           end
         end
         add(head .. status .. ' · agents: ' .. agent_summary(path, f.id),
