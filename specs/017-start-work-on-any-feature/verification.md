@@ -2,7 +2,7 @@
 
 **Feature** 017-start-work-on-any-feature · [Specification](spec.md) · [Tasks](tasks.md)
 
-**Status:** implemented and dogfooded (T001–T027); finding D1 fixed. Review 1 is still to come.
+**Status:** implemented and dogfooded (T001–T027); finding D1 fixed. Review 1: accept, its findings fixed. Review 2 is next.
 
 ## Automated checks (2026-12-20, on top of 4b50417)
 
@@ -39,3 +39,19 @@ Done by the maintainer on 2026-12-20 in SpecForge's own repository, loading the 
 - **D1 (bug since 005, exposed by 017's SC-004; fixed).** The second `A` on `018-dogfood-a` added tab 2, then `agent.start` was refused: `agent_name_taken: agent name claude-018 is already used`. SpecForge named every agent `<kind>-<number>`, and Herdr agent names are unique, so a second agent on a feature could never start; the blank tab stayed (result `partial`). The fake server did not enforce unique names, so W6 and T7 missed it. Fix: the agent step uses the first free name of `<kind>-<number>`, `<kind>-<number>-2`, … `-9` in a fresh snapshot, and on `agent_name_taken` (a race) tries the next one (nothing was started, so this is not a retry of a step that may have acted). The fake server now refuses a taken name; T7 checks the second agent is `claude-002-2`.
 
 - **Focus (decided).** When `A` reuses the first pane, or adds a tab, the developer stays in the dashboard; `f` on the agent row focuses it. The maintainer decided to keep this (2026-12-20).
+
+## Reviews
+
+### Review 1 (independent agent, 2026-12-20, on `242c527`)
+
+Recommendation: accept. No blockers. All suites passed for the reviewer: `sh tests/offline.sh`, `tests/start_any.lua` (11/11; with `SF_REPEAT=10`, 29/29) and `sh tests/herdr_live.sh` (Q-live-017 included). The maintainer had L1–L3 and N1–N3 fixed and accepted N4 (2026-12-20). All suites pass after the fixes (offline, `start_any` 12/12, live).
+
+| ID | Class | Finding | Resolution |
+| --- | --- | --- | --- |
+| L1 | limitation | Continuation prompts pass check 4. A pane in the middle of a multi-line command (`dquote>`, `heredoc>`, bash `>`) is an "idle, empty shell" to the decision. `agent.start` then types into the unfinished command: no agent starts, the pending command is changed, and SpecForge reports success. Seen live on an isolated Herdr. This gap is not among the ones the spec lists. | Fixed: check 4 rejects a last line that is only `>` or `word>` (zsh `dquote>`, `heredoc>`, bash `>`). New T9 case: a `dquote>` screen gets a tab. It fails without the fix. |
+| L2 | limitation | Race: when the workspace is closed while the "Start agent … in the workspace of …?" dialog is open, `start_agent` falls through to the open path. It then creates the worktree (and the branch), registers, tags and starts the agent, none of which that dialog named. The message also says "in a new tab". | Fixed: `A` on a feature with a workspace passes `need_workspace`; when the workspace is gone after the dialog, the action refuses (`the workspace was closed; press A again`) and creates nothing. New T11, which fails without the fix. |
+| L3 | limitation | A 10th agent on one feature cannot start: the names `-2` … `-9` are all taken (`AGENT_NAME_TRIES = 9`). The blank tab stays (result `partial`). | Fixed: names go on to `-99` (`AGENT_NAME_TRIES = 99`). |
+| N1 | note | When `A` opens a workspace and a step before the agent fails, the message does not say the agent was not started. | Fixed: the message adds `agent not started` when a `start_agent` action stopped before its agent step. |
+| N2 | note | `Registered <path>.` shows the full path, not `~/…`. A failed path appears twice (`FAILED /x: Path does not exist: /x`). | Fixed: `Registered ~/….`, and `FAILED <path>: <reason>` names the path once; the reason is no longer cut short. T4 checks the whole text; it fails without the fix. |
+| N3 | note | `register_worktrees` registers `check_project`'s realpath without checking that it equals the confirmed path (contrived: the folder is swapped for a symlink after the dialog). | Fixed: a path whose folder now resolves elsewhere fails its step (`the folder now resolves to …; not registered`). |
+| N4 | note | The dimmed rows are re-read after every checkout's Git read, so a refresh may rescan candidates several times. The cost is small, and the reads stay within FR-002. | Accepted by the maintainer: the reads are cheap and stay within FR-002. |

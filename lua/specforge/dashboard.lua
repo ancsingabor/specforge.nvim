@@ -2409,12 +2409,12 @@ local function register_rows(main, paths, on_done, all)
       end
       local text
       if #out.failed == 0 then
-        text = #out.registered == 1 and not all and ('Registered ' .. safe(out.registered[1]) .. '.')
+        text = #out.registered == 1 and not all and ('Registered ' .. safe(workspaces.home_short(out.registered[1])) .. '.')
           or string.format('Registered %d worktree%s of %s.', #out.registered, #out.registered == 1 and '' or 's', pname)
       else
         local fails = {}
         for _, f in ipairs(out.failed) do
-          fails[#fails + 1] = 'FAILED ' .. agents.sanitize(f.error)
+          fails[#fails + 1] = 'FAILED ' .. safe(f.error) -- whole: it names the path
         end
         text = string.format('Registered %d of %d worktrees; %s.', #out.registered, #paths, table.concat(fails, '; '))
       end
@@ -2718,7 +2718,7 @@ function M.start_agent(on_done)
       end
       say('Starting agent ' .. cfg.kind .. ' for ' .. fid .. '…')
       acting(function(k)
-        workspaces.start_agent(row.path, fid, k)
+        workspaces.start_agent(row.path, fid, k, { need_workspace = true })
       end, function(out)
         local text
         if out.result == 'ok' then

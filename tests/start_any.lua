@@ -437,8 +437,10 @@ test('T4: D registers what it can and names what failed', function()
   eq(r[#r].result, 'partial', 'record partial')
   eq(#r[#r].steps, 2, 'one step per path')
   check(r[#r].steps[1].ok == false and r[#r].steps[1].error:find(W['003'], 1, true), 'failed step names proj-003')
-  local msg = noted('Registered 1 of 2 worktrees; FAILED ' .. W['003'])
+  local msg = noted('Registered 1 of 2 worktrees; FAILED ' .. W['003'] .. ': the .specify directory is missing.')
   check(msg, 'message names it\n' .. vim.inspect(NOTES))
+  local _, times = msg:gsub(vim.pesc(W['003']), '')
+  eq(times, 1, 'the failed path is named once (Review 1 N2)')
 end)
 
 test('T5: D while another action runs is refused', function()
@@ -579,6 +581,12 @@ test('T9: A adds a tab whenever the first pane is not an idle, empty shell', fun
     end, function()
       F.screens[first] = nil
     end },
+    -- Review 1 L1: a half-typed multi-line command (zsh continuation prompt).
+    { 'text is typed at the prompt or the prompt is not recognised', function()
+      F.set_screen(first, 'visible', 'user@host proj % echo "unfinished\ndquote> ')
+    end, function()
+      F.screens[first] = nil
+    end },
     { 'the running command could not be read', function()
       F.fail_process_info = true
     end, function()
@@ -618,6 +626,26 @@ test('T9: A adds a tab whenever the first pane is not an idle, empty shell', fun
     local r = records()
     eq(r[#r].steps[1].skipped, 'first pane not empty: ' .. c[1], c[1] .. ': in the log')
   end
+end)
+
+test('T11: the workspace closes while the A dialog is open: nothing is created (Review 1 L2)', function()
+  local P, W = setup({ agent = CLAUDE, register = { '002' } })
+  local fid = frow(W['002'], '002-alpha')
+  answer('Open')
+  key('open_workspace', fid)
+  local ws = assert(ws_of(W['002']), 'workspace')
+  local m = mark()
+  answer(function()
+    -- Closed elsewhere while the dialog is open.
+    F.snapshot.workspaces = vim.tbl_filter(function(w)
+      return w.workspace_id ~= ws.workspace_id
+    end, F.snapshot.workspaces)
+    return 'Start agent'
+  end)
+  local out = key('start_agent', fid)
+  eq(out.result, 'refused', 'refused')
+  eq(out.reason, 'the workspace was closed; press A again', 'reason')
+  eq(actions_since(m), {}, 'nothing created or started')
 end)
 
 test('T10: no agent configured, or Herdr absent: A opens nothing', function()

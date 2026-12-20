@@ -30,8 +30,9 @@ M.AGENT_TIMEOUT_MS = 10000
 -- waits and tries again, for at most AGENT_READY_MS.
 M.AGENT_READY_MS = 15000
 M.AGENT_RETRY_MS = 300
--- Feature 017: names tried for one agent (<kind>-<number>, then -2 … -9).
-M.AGENT_NAME_TRIES = 9
+-- Feature 017: names tried for one agent (<kind>-<number>, then -2, -3, …).
+-- Review 1 L3: high enough that a feature never runs out in practice.
+M.AGENT_NAME_TRIES = 99
 M.PARTS = { 'branch', 'worktree', 'workspace', 'label', 'registered' }
 
 -- What the developer reads for a part (008 dogfooding): SpecForge's hidden
@@ -892,6 +893,10 @@ function M.register_worktrees(project, paths, cb)
           end)
         end)
         local ok, err = res.ok, res.error
+        -- Review 1 N3: register only the path the developer confirmed.
+        if ok and res.path ~= path then
+          ok, err = false, 'the folder now resolves to ' .. tostring(res.path) .. '; not registered'
+        end
         if ok then
           local rok, rerr = registry.add(res.path)
           ok, err = rok and true or false, rerr
@@ -900,7 +905,19 @@ function M.register_worktrees(project, paths, cb)
           registered[#registered + 1] = res.path
           steps[#steps + 1] = { step = 'register', ok = true }
         else
-          err = path .. ': ' .. tostring(err or 'not registered')
+          -- Review 1 N2: "<path>: <reason>", naming the path once.
+          err = tostring(err or 'not registered')
+          for _, p in ipairs({ path, res.path }) do
+            if type(p) == 'string' then
+              local i = err:find(p .. ': ', 1, true)
+              if i then
+                err = err:sub(i + #p + 2)
+              else
+                err = err:gsub(': ' .. vim.pesc(p) .. '$', '')
+              end
+            end
+          end
+          err = path .. ': ' .. err
           failed[#failed + 1] = { path = path, error = err }
           steps[#steps + 1] = { step = 'register', ok = false, error = err }
         end
@@ -960,8 +977,21 @@ function M.describe(out)
     end
     agent_after_open = opened_ws and agent_failed
   end
+  -- Review 1 N1: A stopped before its agent step.
+  local agent_not_run = false
+  if fail and out.action == 'start_agent' then
+    agent_not_run = true
+    for _, s in ipairs(out.steps) do
+      if s.step == 'agent' then
+        agent_not_run = false
+      end
+    end
+  end
   if fail then
     text = text .. '; ' .. fail
+    if agent_not_run then
+      text = text .. '; agent not started'
+    end
     if agent_after_open then
       text = text .. '. Press A again to start the agent (in the first pane if it is idle, otherwise in a new tab)'
     elseif st and #st.missing > 0 then
@@ -1122,6 +1152,11 @@ function M._prompt_ready(text)
     end
   end
   if not last then
+    return false
+  end
+  -- Review 1 L1: a continuation prompt (zsh `dquote>`, `heredoc>`, bash
+  -- `>`) means a command is half typed; it is not an empty prompt.
+  if last:match('^[%w_ ]*>$') then
     return false
   end
   for _, c in ipairs(prompt_chars()) do
@@ -1695,7 +1730,8 @@ end
 ---------------------------------------------------------------------------
 
 --- A: start the configured agent for a feature. opts (Feature 017) =
---- { base, replace_label }: the choices of the open dialog, used when the
+--- { base, replace_label, need_workspace }; need_workspace: refuse when
+--- the confirmed workspace is gone (Review 1 L2). base, replace_label: the choices of the open dialog, used when the
 --- feature has no workspace yet. Then the workspace is opened and the
 --- agent starts in its first pane, as one action (research R4). With a
 --- workspace, the agent starts in its first pane when that is an idle,
@@ -1721,6 +1757,11 @@ function M.start_agent(checkout, name, cb, opts)
     end
     local st = M.status(repo, name, snap, checkouts)
     if not st.workspace then
+      -- Review 1 L2: the dialog named an existing workspace; it is gone, so
+      -- nothing it did not name is created.
+      if opts.need_workspace then
+        return refuse('start_agent', project, name, 'the workspace was closed; press A again')
+      end
       return open_co(checkout, name, { agent = cfg, base = opts.base, replace_label = opts.replace_label })
     end
     local steps = {
