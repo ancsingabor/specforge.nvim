@@ -55,3 +55,11 @@ Recommendation: accept. No blockers. All suites passed for the reviewer: `sh tes
 | N2 | note | `Registered <path>.` shows the full path, not `~/…`. A failed path appears twice (`FAILED /x: Path does not exist: /x`). | Fixed: `Registered ~/….`, and `FAILED <path>: <reason>` names the path once; the reason is no longer cut short. T4 checks the whole text; it fails without the fix. |
 | N3 | note | `register_worktrees` registers `check_project`'s realpath without checking that it equals the confirmed path (contrived: the folder is swapped for a symlink after the dialog). | Fixed: a path whose folder now resolves elsewhere fails its step (`the folder now resolves to …; not registered`). |
 | N4 | note | The dimmed rows are re-read after every checkout's Git read, so a refresh may rescan candidates several times. The cost is small, and the reads stay within FR-002. | Accepted by the maintainer: the reads are cheap and stay within FR-002. |
+
+### Review 2 (independent agent, 2026-12-20, on `5b05c1d`)
+
+Recommendation: confirm. All suites passed for the reviewer: `tests/start_any.lua` 12/12, `sh tests/offline.sh` (exit 0) and `sh tests/herdr_live.sh` (exit 0, Q-live-017 ok). The regression tests for L1 (T9 `dquote>` case), L2 (T11) and N2 (T4) each fail with the 242c527 code. L3, N1 and N3 were confirmed by code reading and scratch probes. Usual prompts still pass check 4: `user@host %`, `$`, `bash-5.2$`, `❯`, `~/proj >`, `root#`, `λ`, `➜`.
+
+| ID | Class | Finding | Resolution |
+| --- | --- | --- | --- |
+| R1 | limitation | Caused by the L1 fix. A prompt made only of letters, digits, `_` or spaces followed by `>` (`proj >`, `gabor >`, a bare `>` as PS1) now counts as a continuation prompt, so `A` adds a tab instead of reusing the idle first pane. This errs on the safe side (FR-011): nothing is typed into a wrong pane. Prompts with `@ ~ / - .` before `>`, and the maintainer's `%` prompt, still pass. | Pending the maintainer's decision. |
