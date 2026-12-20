@@ -27,7 +27,7 @@ After every refresh, agents are placed again and the inbox is fed, so the judge 
 
 - `cb()` is called on the main loop, with no arguments, once per debounced burst of changes in the registry folder. The callback re-reads with `registry.list()`.
 - The first `watch` starts one fs_event handle; the last `unwatch` closes it and its timer.
-- If the registry folder is missing, the nearest existing ancestor is watched. When the folder appears, the watch moves to it and `cb` is called.
+- If the registry folder is missing, the nearest existing ancestor is watched. On every event and on `rewatch()`, the watch moves to the nearest existing folder (Review 1 L2), so it reaches the registry folder once that appears, and `cb` is called.
 - On failure to start or a later handle error: one WARN notification per Neovim (`SpecForge could not watch the project registry (…); r and showing the dashboard still refresh it`), the handle is closed, and `watch` returns `id, err`: the subscription stays registered with no handle. `registry.rewatch()` retries; the dashboard calls it from a shown-again refresh.
 - Never writes to the registry or creates folders.
 
@@ -35,7 +35,7 @@ After every refresh, agents are placed again and the inbox is fed, so the judge 
 
 - State `live`: open a fresh event subscription, which replaces the old stream after it starts (as on reconnect), then read one `session.snapshot`. `on_change` runs as for any read.
 - Any other state (`connecting`, `uncertain`, `unavailable`, `incompatible`), or no connection: no effect. The back-off timer handles reconnecting.
-- If the snapshot read **by this refresh** has agent states that differ from the held one, and no stream line arrived since `refresh()` was called, warn `Herdr events were missed; re-subscribed` once per occurrence. Event-driven reads never make this check.
+- If the snapshot read **by this refresh** has agent states that differ from the held one, and no stream line arrived since `refresh()` was called, warn `Herdr events were missed; re-subscribed` once per occurrence. Event-driven reads never make this check, and a refresh makes none while an event-driven read is due or running (Review 1 L1).
 - Uses only `session.snapshot` and `events.subscribe`, both in `M.ALLOWED`.
 
 ## Background watcher (`watch.lua`)

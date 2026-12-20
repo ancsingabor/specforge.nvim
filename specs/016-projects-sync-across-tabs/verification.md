@@ -40,3 +40,13 @@ Recommendation: accept after fixes (L1–L3). No blockers. All suites passed for
 | L3 | Expanded feature rows kept their absolute `observed` time while their checkout's read failed or was pending (FR-007). | Fixed: they show `observed <age>` in `SpecForgeStale` then. Checked in S6. |
 | N1 | `herdr.refresh()` sets no pending mark, so the Herdr line shows no `last read …` during the refresh's own re-read while live. | Accepted: a local read takes milliseconds. The line has no absolute time, and it shows the age once the connection is uncertain. |
 | N2 | SC-007 is open while step 4 is postponed. | Accepted: the maintainer deferred step 4 until after the next slices (see Dogfooding). |
+
+### Review 2 (independent agent, 2026-12-20, on `173aba0`)
+
+Recommendation: accept with notes. No blockers and no code defects. All suites passed for the reviewer, offline (`sync` S1–S9) and live (Q-live-016, Q4). Every Review 1 fix is confirmed with its test. Also confirmed: the watch's search always ends, the watch cannot move back and forth, nothing leaks on a move, and the debounce still fires after a move. The L3 offsets are byte-correct, and N1, N2 and the deferred step 4 are reasonable.
+
+| ID | Finding | Resolution |
+| --- | --- | --- |
+| R-L1 | The contract, research and data model still described the watch and the missed-event check from before the Review 1 fixes. | Fixed: contracts/refresh.md, research R2 and R4, and data-model "Registry watch" now say the watch moves to the nearest existing folder on every event and on `rewatch()`, and that a refresh makes no check while an event-driven read is due or running. |
+| R-N1 | On Linux (inotify), if the registry folder is deleted and recreated with no `r` or shown-again refresh in between, the watch stops seeing it. macOS (FSEvents) is not affected. | Accepted: it needs a manual deletion, and `r` and showing the tab still heal it. |
+| R-N2 | With the L1 skip, a missed event can go unreported when an event-driven read takes in the new state first (the data stays correct). In theory, a false warning is possible in a window of a few milliseconds during the stream switch. It was not reproduced. | Accepted: the warning is a dogfooding diagnostic only. |

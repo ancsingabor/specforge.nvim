@@ -18,7 +18,7 @@ A folder `stdpath('state')/specforge/projects/` of records `<sha256(path)>.json`
 | `timer` | The debounce timer (1000 ms, trailing) |
 | `failed_logged` | true once a failure was logged (FR-013: log once) |
 
-**States:** `idle` (no subscribers) → `watching(registry)` or `watching(ancestor)` → back to `idle` when the last subscriber leaves. `watching(ancestor)` moves to `watching(registry)` on the first event after the folder appears, and notifies subscribers. Any handle error → `failed` (handle closed, logged once). The next `watch()` call or `registry.rewatch()` (called by a shown-again refresh) tries again.
+**States:** `idle` (no subscribers) → `watching(registry)` or `watching(ancestor)` → back to `idle` when the last subscriber leaves. On every event and on `rewatch()`, the watch moves to the nearest existing folder whenever that changed (Review 1 L2), so `watching(ancestor)` reaches `watching(registry)` once the folder appears, and notifies subscribers. Any handle error → `failed` (handle closed, logged once). The next `watch()` call or `registry.rewatch()` (called by a shown-again refresh) tries again.
 
 **Rules:** every event restarts the timer. When the timer fires, each subscriber is called once, on the main loop, with no arguments. Subscribers re-read with `list()` themselves.
 
