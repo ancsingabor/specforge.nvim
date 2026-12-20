@@ -14,6 +14,8 @@
 -- specs/007-waiting-agents/contracts/herdr.md. Feature 016 adds no method:
 -- refresh() re-subscribes and re-reads with the existing events.subscribe
 -- and session.snapshot (specs/016-projects-sync-across-tabs/contracts/refresh.md).
+-- Feature 017 adds the read method pane.process_info (the first pane
+-- decision of A; specs/017-start-work-on-any-feature/contracts/herdr.md).
 local uv = vim.uv
 
 local M = {}
@@ -22,6 +24,7 @@ M.MIN_VERSION = '0.9.5'
 M.ALLOWED = {
   ping = true, ['session.snapshot'] = true, ['events.subscribe'] = true, ['pane.focus'] = true,
   ['pane.read'] = true, -- Feature 006
+  ['pane.process_info'] = true, -- Feature 017: first pane decision
 }
 -- Feature 005: methods that change Herdr. Only act() sends them.
 M.ACTIONS = {
@@ -865,6 +868,12 @@ function M.read_pane(pane_id, source, lines, cb)
       end
       cb(nil, res.read.text)
     end)
+end
+
+--- Feature 017: a pane's shell and foreground process group (read-only).
+--- cb(err, res).
+function M.process_info(pane_id, cb)
+  M.request('pane.process_info', { pane_id = pane_id }, cb)
 end
 
 --- Ask Herdr to focus a pane (the only request that changes anything).

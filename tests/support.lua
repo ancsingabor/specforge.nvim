@@ -181,7 +181,11 @@ local function fake_herdr(opts)
       else
         local screens = fs.screens[params.pane_id] or {}
         local source = params.source or 'visible'
-        local text = screens[source] or screens.visible or ''
+        local text = screens[source] or screens.visible
+        if text == nil then
+          -- Feature 017: a pane without an agent shows an idle shell prompt.
+          text = (source == 'visible' and (p.agent == nil or p.agent == vim.NIL)) and 'user@host proj % ' or ''
+        end
         if source ~= 'visible' and type(params.lines) == 'number' then
           local all = vim.split(text, '\n', { plain = true })
           text = table.concat(vim.list_slice(all, math.max(1, #all - params.lines + 1)), '\n')
@@ -189,6 +193,18 @@ local function fake_herdr(opts)
         send(client, { id = req.id, result = { type = 'pane_read', read = {
           pane_id = p.pane_id, workspace_id = p.workspace_id, tab_id = p.tab_id, source = source, format = 'text',
           text = text, revision = 0, truncated = false } } })
+      end
+    elseif m == 'pane.process_info' then
+      -- Feature 017: the shell leads the foreground group unless fs.fg says
+      -- otherwise; fs.fail_process_info makes it fail.
+      local params = req.params or {}
+      local p = fs.find_pane(params.pane_id)
+      if not p or fs.fail_process_info then
+        send(client, { id = req.id, error = { code = 'pane_not_found', message = 'pane not found' } })
+      else
+        send(client, { id = req.id, result = { type = 'pane_process_info', process_info = {
+          pane_id = p.pane_id, shell_pid = 100, foreground_process_group_id = fs.fg[p.pane_id] or 100,
+          foreground_processes = {} } } })
       end
     elseif fs.actions[m] then
       local code = fs.fail_next[m]
@@ -361,6 +377,8 @@ local function fake_herdr(opts)
   end
 
   fs.fail_next = {}
+  fs.fg = {} -- Feature 017: pane_id -> foreground process group id (shell_pid is 100)
+  fs.fail_process_info = false
   fs.lose_reply_next = {} -- method -> true: run the action, then answer an error
   fs.unsupported_kinds = opts.unsupported_kinds or {}
   fs.busy_starts = 0 -- agent.start answers agent_pane_busy this many times (shell still loading)
@@ -393,6 +411,24 @@ local function fake_herdr(opts)
     end
   end
 
+  -- Feature 017: snapshot tabs[] kept in step with the panes it creates.
+  local function add_tab(ws_id, tab_id)
+    local s0 = snap()
+    s0.tabs = s0.tabs or {}
+    local n = 1
+    for _, t in ipairs(s0.tabs) do
+      n = n + (t.workspace_id == ws_id and 1 or 0)
+    end
+    table.insert(s0.tabs, { tab_id = tab_id, workspace_id = ws_id, number = n, label = tostring(n), focused = false,
+      pane_count = 1, agent_status = 'unknown' })
+  end
+
+  local function drop_tabs(ws_id)
+    snap().tabs = vim.tbl_filter(function(t)
+      return t.workspace_id ~= ws_id
+    end, snap().tabs or {})
+  end
+
   local n_ws = 100
   local function new_workspace(label, cwd, worktree)
     n_ws = n_ws + 1
@@ -401,6 +437,7 @@ local function fake_herdr(opts)
     table.insert(snap().workspaces, ws)
     local p = pane(id .. ':p1', id, { cwd = cwd })
     table.insert(snap().panes, p)
+    add_tab(id, p.tab_id)
     return ws, p
   end
 
@@ -489,6 +526,7 @@ local function fake_herdr(opts)
       snap().panes = vim.tbl_filter(function(p)
         return p.workspace_id ~= ws.workspace_id
       end, snap().panes)
+      drop_tabs(ws.workspace_id)
       return { type = 'worktree_removed', workspace_id = ws.workspace_id, path = path, forced = false }
     end,
     ['workspace.report_metadata'] = function(params)
@@ -520,6 +558,7 @@ local function fake_herdr(opts)
       snap().panes = vim.tbl_filter(function(p)
         return p.workspace_id ~= ws.workspace_id
       end, snap().panes)
+      drop_tabs(ws.workspace_id)
       return { type = 'ok' }
     end,
     ['tab.create'] = function(params)
@@ -536,6 +575,7 @@ local function fake_herdr(opts)
       local p = pane(ws.workspace_id .. ':p' .. n, ws.workspace_id, { cwd = params.cwd })
       p.tab_id = ws.workspace_id .. ':t' .. n
       table.insert(snap().panes, p)
+      add_tab(ws.workspace_id, p.tab_id)
       return { type = 'tab_created', tab = { tab_id = p.tab_id }, root_pane = { pane_id = p.pane_id } }
     end,
     ['pane.send_input'] = function(params)
@@ -562,6 +602,12 @@ local function fake_herdr(opts)
       local p = find_pane(params.pane_id)
       if not p then
         return nil, { code = 'pane_not_found', message = 'pane not found' }
+      end
+      -- Herdr agent names are unique (017 dogfooding).
+      for _, a in ipairs(snap().agents) do
+        if a.name ~= nil and a.name == params.name then
+          return nil, { code = 'agent_name_taken', message = 'agent name ' .. tostring(params.name) .. ' is already used' }
+        end
       end
       if fs.busy_starts > 0 then
         fs.busy_starts = fs.busy_starts - 1

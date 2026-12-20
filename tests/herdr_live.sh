@@ -13,6 +13,8 @@
 # (Feature 016) runs inside Q-live-014 and checks that showing a SpecForge
 # tab again gives its Neovim FocusGained (an init.lua in the isolated
 # XDG_CONFIG_HOME records it).
+# Q-live-017 (Feature 017) checks the first pane decision of A on the
+# headless server and prints what agent.start does with typed text.
 set -eu
 cd "$(dirname "$0")/.."
 

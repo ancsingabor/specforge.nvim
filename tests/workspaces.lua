@@ -554,19 +554,15 @@ test('W6: agent at start, A later, unsupported kind, none configured', function(
   check(has("No agent configured: set vim.g.specforge = { agent = { kind = '<Herdr agent kind>' } }"),
     'how to configure (finding 1)\n' .. text())
   eq(actions_since(m), {}, 'nothing sent')
-  -- 008 dogfooding: A on a feature without a workspace says so at once, with
-  -- no dialog, and the message is also a notification.
+  -- Feature 017 replaces 008's refusal: A on a feature without a workspace
+  -- offers to open it and start the agent in one dialog (tests/start_any.lua
+  -- covers the rest). Cancelled here: logged, nothing sent.
   vim.g.specforge = { worktree_dir = T.TMP .. '/wt', agent = { kind = 'testagent' } }
-  local notes, real = {}, vim.notify
-  vim.notify = function(msg, level)
-    notes[#notes + 1] = { msg, level }
-  end
   m = mark()
-  key('start_agent', frow(R, '002-b'), false)
-  vim.notify = real
-  local want = '002-b has no workspace yet: press w to open one, then A to start an agent in it.'
-  check(has(want), 'said at once\n' .. text())
-  eq(notes, { { want, vim.log.levels.WARN } }, 'notified as a warning')
+  answer('Cancel')
+  out = key('start_agent', frow(R, '002-b'))
+  eq(last_prompt('select').title, 'Open 002-b and start agent testagent?', 'one dialog names the agent')
+  eq(out.result, 'cancelled', 'cancelled')
   eq(actions_since(m), {}, 'nothing sent')
   guard()
   collect()

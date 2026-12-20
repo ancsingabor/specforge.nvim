@@ -55,7 +55,8 @@ The goal is more than managing several coding agents: to orchestrate a governed,
 - 014: SpecForge as a Herdr TUI Plugin (done) — a Herdr TUI plugin (marketplace topic `herdr-plugin`) that opens SpecForge's Neovim dashboard in one tab per project; the app mod (012) stays.
 - 015: Find the Project from the Focused Pane (done) — the TUI plugin's key also finds the project from the folder of the pane you are in, when the workspace's folder is not in Git, and every stop is shown in a small popup that closes on any key.
 - 016: Projects Stay in Sync Across Tabs (done) — a project or worktree registered or removed in any SpecForge Neovim reaches every open tab and the judge within seconds; showing a tab again and `r` re-read the registry, every project and Herdr; data that may be old shows its age.
-- 017: Evidence Hooks & Completion Gate — the requirement-linked evidence contract, the configurable gate and bounded rework, built against a first reference adapter (GitHub Actions and Playwright) kept in a separate repository.
+- 017: Starting Work on Any Feature (done) — worktrees of a registered project that were made outside SpecForge show dimmed under it and are registered with one key (`a`) or all at once (`D`); `A` on a feature without a workspace opens it and starts the agent in its first pane in one step, and on a workspace whose first pane is an idle, empty shell starts the agent there instead of adding a tab.
+- 018: Evidence Hooks & Completion Gate — the requirement-linked evidence contract, the configurable gate and bounded rework, built against a first reference adapter (GitHub Actions and Playwright) kept in a separate repository.
 
 These are delivery slices, not a commitment to a fixed implementation architecture. Dogfood each usable slice on SpecForge itself.
 
