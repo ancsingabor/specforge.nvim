@@ -1238,6 +1238,126 @@ case('J20 (Review 1 L2): a rules change during a send of another item is judged 
   end, 4000, 'judged after the send')
 end)
 
+---------------------------------------------------------------------------
+-- Review 2 fixes (J21–J23)
+---------------------------------------------------------------------------
+
+case('J21 (Review 2 L1): cancelling m judges again a turn that was held', function()
+  setup()
+  judge_on(PROJ, 'auto', FAKE, { max_consecutive = 20 })
+  assert(rules.save(KEY, { kind = 'asks whether to go on', reply = 'Go on.', plan = false }))
+  FJ.script = { { match = 'MCT', result = function()
+    return { waiting = true, question = 'Shall I go on?', rule = 'P1', reason = 'fits P1' }
+  end, delay_ms = 400 } }
+  local it = finish(P[1], 'Shall I go on?', 'MCT')
+  answer(function()
+    vim.wait(3000, function()
+      return type(it.decision) == 'table'
+    end)
+    eq(it.decision.reason_code, 'rule_being_saved', 'held while m is open')
+    return ESC
+  end)
+  eq(wait_done(learn(P[1])), nil, 'cancelled')
+  wait_until(function()
+    return #inputs(P[1]) == 1
+  end, 4000, 'the rule reply after the cancel')
+  eq(inputs(P[1])[1].text, 'Go on.', 'the rule reply')
+end)
+
+case('J22 (Review 2 L2): a re-judge due during a send runs after a connection hand-over', function()
+  setup()
+  judge_on(PROJ, 'show', FAKE)
+  FJ.script = { { match = 'L2H', result = function()
+    return { waiting = true, question = 'Which colour?', reason = 'x' }
+  end } }
+  local other = finish(P[2], 'Which colour?', 'L2H')
+  eq(decided(P[2]).reason_code, 'no_rule', 'asked first')
+  local it8 = finish_screen(P[8], table.concat(rule_screen('❯\194\160'), '\n'))
+  decided(P[8])
+  local orig = herdr.read_pane_ansi
+  local held
+  herdr.read_pane_ansi = function(id, cb)
+    if id == P[8] then
+      held = true -- the request in flight never calls back
+    else
+      orig(id, cb)
+    end
+  end
+  answer('Send')
+  inbox.reply(it8, 'Rex', {}, function() end)
+  wait_until(function()
+    return held
+  end, 4000, 'send in progress')
+  local calls = calls_with('L2H')
+  assert(rules.save(KEY, { kind = 'asks which colour', reply = 'Red.', plan = false }))
+  vim.wait(300)
+  eq(other.rejudge_due ~= nil, true, 'due')
+  herdr.read_pane_ansi = orig
+  inbox.handover()
+  wait_until(function()
+    return calls_with('L2H') > calls
+  end, 4000, 'judged after the hand-over')
+  eq(#inputs(P[8]), 0, 'the cancelled send typed nothing')
+end)
+
+case('J23 (Review 2 N1): m during an automatic send stops it; Send is not offered once the judge replied', function()
+  setup()
+  judge_on(PROJ, 'auto', FAKE, { max_consecutive = 20 })
+  local g = vim.deepcopy(vim.g.specforge)
+  g.inbox.confirm_ms = 300
+  vim.g.specforge = g
+  assert(rules.save(KEY, { kind = 'asks whether to go on', reply = 'Go on.', plan = false }))
+  FJ.script = { { match = 'MBT', result = function()
+    return { waiting = true, question = 'Shall I go on?', rule = 'P1', reason = 'fits P1' }
+  end } }
+  local orig = herdr.fresh_snapshot
+  local cont
+  herdr.fresh_snapshot = function(cb)
+    if not cont then
+      cont = function()
+        herdr.fresh_snapshot = orig
+        orig(cb)
+      end
+    else
+      orig(cb)
+    end
+  end
+  local it = finish(P[1], 'Shall I go on?', 'MBT')
+  wait_until(function()
+    return cont ~= nil
+  end, 4000, 'automatic send in its fresh checks')
+  answer(function()
+    cont()
+    vim.wait(2000, function()
+      return not inbox._state.sending
+    end)
+    return 'asks zulu yankee'
+  end, 'Zulu.', 'No', 'This project', 'Send')
+  local out = wait_done(learn(P[1]))
+  eq(#records({ type = 'refused', reason = 'rule_being_saved' }), 1, "the judge's reply refused")
+  eq(out, 'sent', 'Send offered and sent')
+  eq(vim.tbl_map(function(x)
+    return x.text
+  end, inputs(P[1])), { 'Zulu.' }, 'only the developer reply')
+  -- Next turn: the judge replies, the agent does not take it, then m.
+  work(P[1])
+  FJ.script = { { match = 'MBU', result = function()
+    return { waiting = true, question = 'Shall I go on?', rule = 'P1', reason = 'fits P1' }
+  end } }
+  finish(P[1], 'Shall I go on?', 'MBU')
+  wait_until(function()
+    return #inputs(P[1]) == 2 and #records({ type = 'not_confirmed' }) >= 1
+  end, 4000, 'judge reply, not taken')
+  wait_until(function()
+    return inbox._state.watches[P[1]] == nil
+  end, 4000, 'watch ended')
+  answer('asks xray', 'Xray.', 'No', 'This project')
+  local out2 = wait_done(learn(P[1]))
+  eq(type(out2) == 'table' and out2.id, 'P3', 'saved, no Send question')
+  check(noted('was answered meanwhile, so nothing to send') == 1, 'said why')
+  eq(#inputs(P[1]), 2, 'nothing more sent')
+end)
+
 for _, c in ipairs(CASES) do
   T.test(c[1], c[2])
 end

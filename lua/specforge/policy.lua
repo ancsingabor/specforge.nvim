@@ -662,6 +662,12 @@ end
 local function held(it)
   return it.learning == true or (it.rejudge_hold ~= nil and it.rejudge_hold == it.completion)
 end
+M.held = held
+
+--- 018 Review 2 N1: the judge already sent (or began to send) in this turn.
+function M.judge_replied(it)
+  return history_of(it).judge_replied
+end
 
 --- Auto mode, outcome "reply": read the mode, the rule, the facts and the
 --- history again, then send the rule's reply through the inbox's send path.

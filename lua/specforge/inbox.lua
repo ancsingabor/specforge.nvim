@@ -992,6 +992,9 @@ local REFUSAL_TEXT = {
   input_not_empty = function(it) -- Feature 018 D1
     return "Not sent: there is unsent text in " .. it.agent_name .. "'s input box."
   end,
+  rule_being_saved = function(it) -- 018 Review 2 N1 (the judge's reply only)
+    return 'Not sent: a rule is being saved for ' .. it.agent_name .. "'s question."
+  end,
   herdr_unavailable = function()
     return 'Not sent: Herdr is not available.'
   end,
@@ -1411,17 +1414,17 @@ local function send_reply(it, text, auth, done)
   end
   -- What the developer (or the judge) saw.
   local wparse = it.wparse
-  I.sending = true
+  I.sending, it.sending = true, true
   local gen = I.gen
   local function release(outcome)
-    I.sending = false
+    I.sending, it.sending = false, nil
     changed()
     sends_ended()
     done(outcome)
   end
   waiting_checks(it, wparse, function(reason, fresh)
     if I.gen ~= gen then
-      I.sending = false
+      I.sending, it.sending = false, nil
       return done('closed')
     end
     local rec = M.waiting_base(it, wparse)
@@ -1439,6 +1442,11 @@ local function send_reply(it, text, auth, done)
     local steps, why = M.reply_steps(it.adapter, fresh, text)
     if not steps then
       return refuse(it, rec, why, release, quiet)
+    end
+    -- 018 Review 2 N1: `m` pressed while the judge's reply was being
+    -- checked: the judge does not type it.
+    if auth.by == 'judge' and require('specforge.policy').held(it) then
+      return refuse(it, rec, 'rule_being_saved', release, quiet)
     end
     local token = herdr.begin_action(auth.action)
     if not token then
@@ -1999,6 +2007,9 @@ function M.learn_selected(on_done)
         it.rejudge_hold = nil
         local missed = it.rejudge_missed
         it.rejudge_missed = nil
+        if not missed and type(it.decision) == 'table' and it.decision.reason_code == 'rule_being_saved' then
+          missed = { cause = 'hold_released' } -- 018 Review 2 L1: judged while held
+        end
         if missed then
           M.rejudge(it, missed)
         end
@@ -2006,7 +2017,8 @@ function M.learn_selected(on_done)
       end
       it.rejudge_missed = nil -- the hold stays for this turn in every case
       local w = I.watches[it.pane_id]
-      if not M.alive(it) or it.type ~= 'waiting' or (w and w.key == it.key) then
+      if not M.alive(it) or it.type ~= 'waiting' or (w and w.key == it.key) or it.sending
+        or policy.judge_replied(it) then
         -- Review 1 L1: say why "Send now" is not offered.
         notice(nil, 'Rule ' .. rule.id .. ' saved; ' .. it.agent_name .. ' was answered meanwhile, so nothing to send.')
         return finish(rule)
@@ -2150,8 +2162,9 @@ end
 function M.handover()
   I.sending = false
   for _, it in pairs(I.items) do
-    it.reading = false
+    it.reading, it.sending = false, nil
   end
+  sends_ended() -- 018 Review 2 L2: re-judges that became due during the send
   for _, rec in pairs(I.hidden) do
     if rec.reading then
       rec.reading = false

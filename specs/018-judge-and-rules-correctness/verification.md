@@ -2,7 +2,7 @@
 
 **Feature** 018-judge-and-rules-correctness · [Specification](spec.md) · [Tasks](tasks.md) · [Validation guide](quickstart.md)
 
-**Status:** implemented (`27d3762`); dogfooding passed after D1 was fixed (`f2bec58`, `93e77ba`) and rechecked by the maintainer on 2026-12-20. Review 1 (2026-12-21): accept with fixes; all five findings fixed. Waiting for Review 2, the last one (constitution VI).
+**Status:** implemented (`27d3762`); dogfooding passed after D1 was fixed (`f2bec58`, `93e77ba`) and rechecked by the maintainer on 2026-12-20. Review 1 (2026-12-21): accept with fixes; all five findings fixed (`31b39d3`). Review 2, the last one (constitution VI): accept with fixes; all three findings fixed. Ready to merge.
 
 ## Automated checks (2026-12-20, working tree on top of 3ea16d2)
 
@@ -11,6 +11,7 @@
 - `sh tests/herdr_live.sh` against an isolated Herdr 0.9.5: every Q-live check passes (005, 006, 007, 008, 012, 014, 015, 016, 017, Q4), exit 0. No live check was added: 018 adds no Herdr method.
 - `SPECFORGE_ONLY=W6` five times in a row: 5 of 5 (the race noted below).
 - After the Review 1 fixes (2026-12-21): `judge_rules` 22/22 (J18, J19, J19b and J20 added; N1 and N2 checks added to J16 and J15); `sh tests/offline.sh` exit 0 with every suite passing; `sh tests/herdr_live.sh` ok on Herdr 0.9.5.
+- After the Review 2 fixes (2026-12-21): `judge_rules` 25/25 (J21, J22, J23 added); `sh tests/offline.sh` exit 0 with every suite passing (observer 30, reader 55, agents 26, workspaces 20, inbox 11, waiting 16, usage 23, sync 9, start_any 12, judge_rules 25); `sh tests/herdr_live.sh` ok on Herdr 0.9.5.
 
 ### Changes to existing tests
 
@@ -97,3 +98,13 @@ Suites run by the reviewer on `6b58438`: `judge_rules` 18/18, `offline.sh` exit 
 | L2 | Limitation | A rules change was dropped for every item while any send was in progress. | Fixed: the item becomes due (`rejudge_due`) and is judged once the send ends. J20. |
 | N1 | Note | `ESC[38:2::r:g:b m` (colon form) was misread, its last field taken as a dim code, so typed text could read `empty`. | Fixed: a colon group is one parameter. Check in J16. |
 | N2 | Note | The overlap warning fired for most suggested kinds, which start with "asks". | Fixed: "asks", "ask" and "asking" are filler words. Check in J15. |
+
+### Review 2 (2026-12-21, independent agent, the last one): accept with fixes
+
+Suites run by the reviewer on `31b39d3`: `judge_rules` 22/22, `offline.sh` exit 0, `herdr_live.sh` ok (0.9.5). The Review 1 fixes close their findings: `judge_replied` blocks only turns with an `authorized` record by the judge (not a refusal, not a later turn, and still after a restart); the hold cannot leak into later turns; a due re-judge never runs twice. Safety sweep (constitution III/IV): nothing new beyond the documented two-Neovim limit. Each finding was proven with a probe.
+
+| ID | Class | Finding | Decision and fix |
+| --- | --- | --- | --- |
+| L1 | Limitation | `m` opened while the judge decided records "a rule is being saved"; cancelling `m` then left the turn stuck: no re-judge, so the rule's automatic reply never came. | Fixed: cancelling `m` judges the turn again when it was held this way (cause `hold_released`). J21. |
+| L2 | Limitation | A re-judge due during a send stayed stuck when Herdr's connection changed hands (`handover()` released the send without `release`). | Fixed: `handover()` runs the due re-judges (`sends_ended`). J22. |
+| N1 | Note | `m` pressed while an automatic reply ran its fresh checks: the judge's reply was still typed, and "Send now?" was offered for a turn already answered. | Fixed: just before typing, a judge reply refuses with `rule_being_saved` while the item is held ("Not sent: a rule is being saved for <agent>'s question."); `m` does not offer Send while the item is being sent or once the judge sent in the turn, and says it was answered meanwhile. J23 (also covers the hold in the send path, which Review 1's J19 did not). |
