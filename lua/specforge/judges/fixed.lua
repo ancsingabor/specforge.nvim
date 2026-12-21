@@ -3,7 +3,9 @@
 -- best-effort: the agent kind's adapter reads the question (the first
 -- version's reading), and the first version's continue keywords point at
 -- the starter rule S1 when it is enabled. Anything else names no rule, so
--- the developer is asked.
+-- the developer is asked. Feature 018 (FR-020): it gives no `kind`, since it
+-- cannot describe a sort of question in general; the question itself is
+-- never used as a kind.
 local M = { name = 'fixed' }
 
 -- Words that make a question a real decision: a destructive step or one
@@ -45,17 +47,6 @@ local function decision_marker(q)
   end
 end
 
-local function cut(s, n)
-  local chars = {}
-  for ch in s:gmatch('[%z\1-\127\192-\253][\128-\191]*') do
-    if #chars >= n then
-      break
-    end
-    chars[#chars + 1] = ch
-  end
-  return table.concat(chars)
-end
-
 function M.judge(input, cb)
   local parse = type(input.adapter_parse) == 'table' and input.adapter_parse or {}
   local question = type(parse.question) == 'string' and parse.question or ''
@@ -63,11 +54,10 @@ function M.judge(input, cb)
     cb({ waiting = false, reason = 'the adapter read no question' })
     return nil
   end
-  local kind = cut(vim.split(question, '\n', { plain = true })[1], 200)
   local q = question:lower()
   local marker, why = decision_marker(q)
   if marker then
-    cb({ waiting = true, question = question, reason = 'contains "' .. marker .. '": ' .. why, kind = kind })
+    cb({ waiting = true, question = question, reason = 'contains "' .. marker .. '": ' .. why })
     return nil
   end
   local has_starter = false
@@ -78,15 +68,14 @@ function M.judge(input, cb)
     if q:find(p, 1, true) then
       if has_starter then
         cb({ waiting = true, question = question, rule = M.STARTER,
-          reason = 'asks to continue ("' .. p .. '"); no choice or destructive word', kind = kind })
+          reason = 'asks to continue ("' .. p .. '"); no choice or destructive word' })
       else
-        cb({ waiting = true, question = question, reason = 'asks to continue, but ' .. M.STARTER .. ' is off',
-          kind = kind })
+        cb({ waiting = true, question = question, reason = 'asks to continue, but ' .. M.STARTER .. ' is off' })
       end
       return nil
     end
   end
-  cb({ waiting = true, question = question, reason = 'no continue pattern', kind = kind })
+  cb({ waiting = true, question = question, reason = 'no continue pattern' })
   return nil
 end
 

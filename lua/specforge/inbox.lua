@@ -16,6 +16,11 @@
 -- the same path (send_reply: fresh checks, `authorized` record first, then
 -- the send and the delivery watch). Items and watches outlive the views, so
 -- specforge.watch can feed update() while the dashboard is closed (R5).
+-- Feature 018 (specs/018-judge-and-rules-correctness): a rules change
+-- judges the covered waiting items again once (rejudge); `m` holds its item
+-- against that, and after a save offers "Send '<reply>' … now?" through the
+-- developer-reply path; an item that loses its placement loses its judge
+-- mark; the judge gets the adapter's input box reading as a fact.
 local uv = vim.uv
 local herdr = require('specforge.herdr')
 local agents = require('specforge.agents')
@@ -48,6 +53,7 @@ local I = {
   gen = 0, -- bumped by stop(); late callbacks compare it
   timer = nil, -- the 1-second re-read timer
   sending = false, -- an answer is being checked or sent
+  rules_off = nil, -- Feature 018: removes the rules change listener
 }
 M._state = I
 
@@ -429,6 +435,14 @@ end
 
 --- The placement fields of an item (004 placement, 005 checkout).
 local function place_item(it, v, pl)
+  -- Feature 018 (FR-014, D3): an item that loses its placement, or moves
+  -- to another project, loses the judge's mark made for the old one. A
+  -- judge call still running is dropped by decide_item (mode off).
+  local had = it.placed
+  if had and (had.project ~= pl.project or (had.main and pl.main and had.main ~= pl.main)) then
+    it.decision, it.judge_mode, it.rejudge_hold, it.rejudge_due = nil, nil, nil, nil
+  end
+  it.placed = { project = pl.project, main = pl.main }
   it.project, it.feature = pl.project, pl.feature or 'feature unknown'
   it.feature_id, it.workspace, it.main = pl.feature, pl.project, pl.main
   it.agent_name = v.name
@@ -472,6 +486,8 @@ end
 
 --- R13: judge one finished turn, once. The item is listed at once when the
 --- adapter read a question; otherwise the judge's answer decides.
+local rejudge_after -- forward
+
 local function judge_rec(policy, rec, lines, wp)
   if rec.judged then
     return
@@ -484,6 +500,9 @@ local function judge_rec(policy, rec, lines, wp)
     list_rec(rec)
   end
   policy.judge_turn(rec, lines, wp, function(result)
+    vim.schedule(function()
+      rejudge_after(rec) -- Feature 018: a rules change that came meanwhile
+    end)
     if I.gen ~= gen or (I.items[rec.key] ~= rec and I.hidden[rec.key] ~= rec) then
       audit.debug('judgement dropped: item gone or watcher restarted, ' .. tostring(rec.key))
       return
@@ -562,12 +581,131 @@ local function read_waiting_rec(rec)
   end)
 end
 
+--- Feature 018 (research R3): judge a listed waiting item again after a
+--- rules change. Skipped when the item is not listed, watched after a
+--- send, mid-send, held by `m` for this turn, already answered by the
+--- developer, or not judged here. A judge call still running makes the
+--- change due: one more re-judge follows it, never two in parallel. The
+--- pane is read once; the turn must still be the same (same completion,
+--- the question still on the screen). Returns true when a re-judge
+--- started or is due.
+function M.rejudge(it, cause)
+  if not it or I.items[it.key] ~= it or it.type ~= 'waiting' then
+    return false
+  end
+  local w = I.watches[it.pane_id]
+  if (w and w.key == it.key) or it.developer_replied then
+    return false
+  end
+  if it.rejudge_hold ~= nil and it.rejudge_hold == it.completion then
+    return false
+  end
+  local policy = judge_on(it)
+  if not policy then
+    return false
+  end
+  -- Review 1 L2: a send in progress (of any item) makes the change due;
+  -- it is judged once the send ends (sends_ended), never lost.
+  if I.sending or it.decision == 'pending' or it.rejudging then
+    it.rejudge_due = cause
+    return true
+  end
+  local prev, completion, gen = it.decision, it.completion, I.gen
+  it.decision, it.rejudging = 'pending', true
+  changed()
+  local function keep()
+    it.rejudging = false
+    if it.decision == 'pending' then
+      it.decision = prev
+    end
+    changed()
+    rejudge_after(it)
+  end
+  herdr.read_pane(it.pane_id, 'visible', nil, function(err, text)
+    if I.gen ~= gen then
+      return
+    end
+    local lines = not err and split_screen(text) or nil
+    if not lines or I.items[it.key] ~= it or it.completion ~= completion
+      or not M.on_screen(it.wparse and it.wparse.question, lines) then
+      return keep() -- the turn changed: the normal update path handles it
+    end
+    local wp = M.safe_read_waiting(it.adapter, lines)
+    wp.source = 'adapter'
+    policy.judge_turn(it, lines, wp, function(result)
+      it.rejudging = false
+      if I.gen ~= gen or I.items[it.key] ~= it then
+        return
+      end
+      if result == nil or result.status == 'restored' or (result.status == 'ok' and not result.waiting) then
+        -- No judge after all, or "not asking" for a turn that did not change.
+        it.decision = prev
+        changed()
+        return rejudge_after(it)
+      end
+      it.judge_name = result.judge or it.judge_name
+      if result.status == 'ok' then
+        if M.judge_question_ok(result.question) and M.on_screen(result.question, lines) then
+          set_wparse(it, { waiting = true, question = result.question, source = 'judge' })
+        else
+          result.question_found = false
+        end
+      end
+      policy.decide_item(it, result)
+      rejudge_after(it)
+    end, { rejudge = cause })
+  end)
+  return true
+end
+
+--- After a judge call of `it` ends: the one re-judge that became due. The
+--- policy also calls it once a decision is recorded (an automatic reply's
+--- fresh checks may end in "ask" after the judge call ended).
+rejudge_after = function(it)
+  local due = it.rejudge_due
+  if due and not I.sending and I.items[it.key] == it and it.decision ~= 'pending' and not it.rejudging then
+    it.rejudge_due = nil
+    M.rejudge(it, due)
+  end
+end
+M._rejudge_after = function(it)
+  rejudge_after(it)
+end
+
+--- Review 1 L2: once a send ends, the re-judges that became due meanwhile.
+local function sends_ended()
+  local gen = I.gen
+  vim.schedule(function()
+    if I.gen ~= gen or I.sending then
+      return
+    end
+    for _, it in pairs(vim.deepcopy(vim.tbl_keys(I.items))) do
+      local item = I.items[it]
+      if item and item.rejudge_due then
+        rejudge_after(item)
+      end
+    end
+  end)
+end
+
 --- Feed the agent views of a confirmed snapshot. placement: pane_id ->
 --- {project = checkout path or nil, feature = id or nil, main = the main
 --- checkout or nil}. opts.background: fed by specforge.watch while the
 --- dashboard is closed (no 1-second re-reads then).
 function M.update(views, placement, opts)
   I.active = not (opts and opts.background)
+  -- Feature 018 (R3): rules changes judge waiting items again, in the
+  -- Neovim that feeds the inbox (and holds the judge lock).
+  local rules = require('specforge.rules')
+  if not I.rules_off then
+    I.rules_off = rules.on_change(function(key, info)
+      local ok, policy = pcall(require, 'specforge.policy')
+      if ok then
+        policy.rules_changed(key, info)
+      end
+    end)
+  end
+  rules.watch()
   placement = placement or {}
   local now = uv.now()
   local present, by_pane, waiting_keys, last = {}, {}, {}, {}
@@ -851,6 +989,12 @@ local REFUSAL_TEXT = {
   question_changed = function()
     return 'Not sent: the question changed.'
   end,
+  input_not_empty = function(it) -- Feature 018 D1
+    return "Not sent: there is unsent text in " .. it.agent_name .. "'s input box."
+  end,
+  rule_being_saved = function(it) -- 018 Review 2 N1 (the judge's reply only)
+    return 'Not sent: a rule is being saved for ' .. it.agent_name .. "'s question."
+  end,
   herdr_unavailable = function()
     return 'Not sent: Herdr is not available.'
   end,
@@ -1052,6 +1196,7 @@ function M.answer(it, ans, on_done)
     local function release(outcome)
       I.sending = false
       changed()
+      sends_ended()
       done(outcome)
     end
     fresh_checks(it, seen_fp, function(reason, fresh, text)
@@ -1161,7 +1306,8 @@ end
 --- Fresh checks just before a reply (R2, amended by R14): the same agent,
 --- still idle or done, the same finished turn, and the question the
 --- developer saw (`seen`) still on the screen. Text added below it (a
---- recap) does not refuse. cb(reason | nil, wparse).
+--- recap) does not refuse. Since 018 (D1), unsent text in the input box,
+--- as the adapter reads it, refuses. cb(reason | nil, wparse).
 local function waiting_checks(it, seen, cb)
   herdr.fresh_snapshot(function(snap)
     if not snap then
@@ -1212,7 +1358,19 @@ local function waiting_checks(it, seen, cb)
         local wp = M.safe_read_waiting(it.adapter, lines)
         return cb('question_changed', wp)
       end
-      cb(nil, seen)
+      -- Feature 018 dogfooding D1: never type onto text left in the agent's
+      -- input box (the reply would be glued to it). Read by the adapter;
+      -- 'unknown' never refuses.
+      local okp, policy = pcall(require, 'specforge.policy')
+      if not okp then
+        return cb(nil, seen)
+      end
+      policy.read_input_box(it, lines, function(box)
+        if box == 'text' then
+          return cb('input_not_empty')
+        end
+        cb(nil, seen)
+      end)
     end)
   end)
 end
@@ -1256,16 +1414,17 @@ local function send_reply(it, text, auth, done)
   end
   -- What the developer (or the judge) saw.
   local wparse = it.wparse
-  I.sending = true
+  I.sending, it.sending = true, true
   local gen = I.gen
   local function release(outcome)
-    I.sending = false
+    I.sending, it.sending = false, nil
     changed()
+    sends_ended()
     done(outcome)
   end
   waiting_checks(it, wparse, function(reason, fresh)
     if I.gen ~= gen then
-      I.sending = false
+      I.sending, it.sending = false, nil
       return done('closed')
     end
     local rec = M.waiting_base(it, wparse)
@@ -1273,6 +1432,7 @@ local function send_reply(it, text, auth, done)
     rec.answer = { kind = 'text', value = audit.mask(audit.clean(text)) }
     rec.authorized_by, rec.via = auth.by, auth.via
     rec.proposal, rec.judge = auth.proposal, auth.judge
+    rec.rule = auth.rule -- Feature 018 (FR-007): "Send now" after saving this rule
     if reason then
       if reason == 'question_changed' and fresh and fresh.waiting and I.items[it.key] == it then
         it.wparse, it.fingerprint = fresh, M.waiting_fingerprint(fresh) -- show the new question
@@ -1282,6 +1442,11 @@ local function send_reply(it, text, auth, done)
     local steps, why = M.reply_steps(it.adapter, fresh, text)
     if not steps then
       return refuse(it, rec, why, release, quiet)
+    end
+    -- 018 Review 2 N1: `m` pressed while the judge's reply was being
+    -- checked: the judge does not type it.
+    if auth.by == 'judge' and require('specforge.policy').held(it) then
+      return refuse(it, rec, 'rule_being_saved', release, quiet)
     end
     local token = herdr.begin_action(auth.action)
     if not token then
@@ -1609,7 +1774,7 @@ function M._render_view()
       if ok and policy.proposal(it) then
         keys[#keys + 1] = 'y accept'
       end
-      if ok and it.decision ~= nil then
+      if ok and (it.decision ~= nil or (it.project == nil and policy.judge_used())) then
         keys[#keys + 1] = 'm save as rule'
       end
       keys[#keys + 1] = 's skip'
@@ -1811,18 +1976,80 @@ function M.accept_selected(on_done)
 end
 
 --- m on the selected waiting item: save a rule for questions like it
---- (Feature 007 amendment, contracts/rules.md#learning).
+--- (Feature 007 amendment, contracts/rules.md#learning). Feature 018: the
+--- item is held against re-judging for this turn; with no suggested kind
+--- the `ai` judge suggests one first; after a save, "Send '<reply>' to
+--- <agent> now?" sends through the developer-reply path (FR-005–FR-008).
+--- on_done(outcome) is for tests: nil (nothing saved), the rule (saved,
+--- no Send step), 'not_now', or the send's outcome.
 function M.learn_selected(on_done)
+  local function finish(outcome)
+    if on_done then
+      on_done(outcome)
+    end
+  end
   local it = M.selected()
   if not it or it.type ~= 'waiting' then
     if it then
       notice(it, 'Rules are for agents waiting for a reply; answer this one with a number or t.')
     end
-    return on_done and on_done(nil)
+    return finish(nil)
   end
   local d = type(it.decision) == 'table' and it.decision or {}
-  require('specforge.rules').learn(rules_main(it), { question = it.wparse and it.wparse.question or '',
-    kind = d.kind }, on_done)
+  local rules = require('specforge.rules')
+  local policy = require('specforge.policy')
+  it.rejudge_hold, it.learning = it.completion, true
+  local function start(kind)
+    rules.learn(rules_main(it), { question = it.wparse and it.wparse.question or '', kind = kind }, function(rule)
+      it.learning = nil
+      if rule == nil then
+        -- Cancelled: no hold; a rules change missed meanwhile is judged now.
+        it.rejudge_hold = nil
+        local missed = it.rejudge_missed
+        it.rejudge_missed = nil
+        if not missed and type(it.decision) == 'table' and it.decision.reason_code == 'rule_being_saved' then
+          missed = { cause = 'hold_released' } -- 018 Review 2 L1: judged while held
+        end
+        if missed then
+          M.rejudge(it, missed)
+        end
+        return finish(nil)
+      end
+      it.rejudge_missed = nil -- the hold stays for this turn in every case
+      local w = I.watches[it.pane_id]
+      if not M.alive(it) or it.type ~= 'waiting' or (w and w.key == it.key) or it.sending
+        or policy.judge_replied(it) then
+        -- Review 1 L1: say why "Send now" is not offered.
+        notice(nil, 'Rule ' .. rule.id .. ' saved; ' .. it.agent_name .. ' was answered meanwhile, so nothing to send.')
+        return finish(rule)
+      end
+      local prompt = cut_left("Send '" .. agents.sanitize(rule.reply) .. "' to " .. it.agent_name .. ' now?',
+        M.PROMPT_MAX)
+      vim.ui.select({ 'Not now', 'Send' }, { prompt = prompt }, function(choice)
+        if choice ~= 'Send' then
+          return finish('not_now')
+        end
+        if not M.herdr_state() then
+          notice(it, 'Not sent: ' .. offline_reason() .. '.')
+          return finish('herdr_unavailable')
+        end
+        send_reply(it, rule.reply, { by = 'developer', via = 'inbox', action = 'inbox.reply',
+          rule = { list = rule.list, id = rule.id } }, finish)
+      end)
+    end)
+  end
+  if d.kind or not policy.ai_configured(it) then
+    return start(d.kind)
+  end
+  vim.notify('SpecForge: Kind: suggesting…', vim.log.levels.INFO)
+  policy.suggest_kind(it, function(kind)
+    if not M.alive(it) or it.type ~= 'waiting' then
+      it.learning, it.rejudge_hold, it.rejudge_missed = nil, nil, nil
+      notice(nil, 'Item gone; no rule saved.')
+      return finish(nil)
+    end
+    start(kind)
+  end)
 end
 
 --- s: skip or unskip the selected item. Sends and records nothing.
@@ -1935,8 +2162,9 @@ end
 function M.handover()
   I.sending = false
   for _, it in pairs(I.items) do
-    it.reading = false
+    it.reading, it.sending = false, nil
   end
+  sends_ended() -- 018 Review 2 L2: re-judges that became due during the send
   for _, rec in pairs(I.hidden) do
     if rec.reading then
       rec.reading = false
@@ -1959,6 +2187,15 @@ function M.stop()
     end
   end
   I.items, I.watches, I.hidden, I.last_state = {}, {}, {}, {}
+  -- Feature 018: the rules watch and its listener go with the watcher.
+  if I.rules_off then
+    I.rules_off()
+    I.rules_off = nil
+  end
+  local rules_mod = package.loaded['specforge.rules']
+  if rules_mod then
+    rules_mod.unwatch()
+  end
   local policy = package.loaded['specforge.policy']
   if policy then
     policy.clear()

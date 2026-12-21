@@ -870,6 +870,23 @@ function M.read_pane(pane_id, source, lines, cb)
     end)
 end
 
+--- Feature 018 (D1): a pane's visible screen with its colours (format
+--- 'ansi'), for an adapter that tells dimmed suggestion text in the input
+--- box from typed text. cb(err, text).
+function M.read_pane_ansi(pane_id, cb)
+  M.request('pane.read', { pane_id = pane_id, source = 'visible', format = 'ansi', strip_ansi = false },
+    function(err, res)
+      if err then
+        return cb(err)
+      end
+      local bad = M.validate_pane_read(res)
+      if bad then
+        return cb(bad)
+      end
+      cb(nil, res.read.text)
+    end)
+end
+
 --- Feature 017: a pane's shell and foreground process group (read-only).
 --- cb(err, res).
 function M.process_info(pane_id, cb)

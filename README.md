@@ -107,6 +107,18 @@ Configuration lives in `vim.g.specforge` (for example the helper language, the a
 start, the inbox and the judge). See the examples in
 `specs/005-feature-workspaces/quickstart.md` and `specs/007-waiting-agents/quickstart.md`.
 
+The judge's facts tell the task state apart: no feature folder yet, no `tasks.md` yet, no
+tasks, `3/8 done`, all done, or a `tasks.md` that could not be read. After `m` in the inbox
+saves a rule, `Send '<reply>' to <agent> now?` lets you answer that agent with the rule's reply
+at once (as your own reply, recorded with the rule); `Not now` leaves this turn alone. Saving,
+editing, turning off or deleting a rule, in any SpecForge tab, judges the waiting items it
+covers again once. A waiting item outside every registered project shows
+`judge: off (project unknown)`. In the rules view (`R`), the starter rule shows as
+`S1 (built-in)`, `D` on it offers to disable it instead, and `S` restores it. Saving a rule
+that overlaps another shows both before `Save anyway`. The judge also gets the agent adapter's
+reading of its input box (the `claude` preset reads it; other adapters report it as unknown),
+so a reply already sent is not taken for unsent input.
+
 ## Using SpecForge with Herdr
 
 Herdr has two front ends, and SpecForge has one integration for each:

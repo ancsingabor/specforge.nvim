@@ -485,10 +485,16 @@ function M.judge_prompt(input)
   end
   local rules_text = #rules > 0 and table.concat(rules, '\n') or '(none)'
   local f = input.facts or {}
+  -- Feature 018 (contracts/judge.md, `ai` prompt): the task state and the
+  -- adapter's reading of the input box.
+  local box = ({ empty = "empty (read by the agent's adapter)", text = "has text (read by the agent's adapter)" })[
+    f.input_box] or 'unknown'
   local facts = table.concat({
     'feature: ' .. (f.feature or 'unknown'),
     'phase: ' .. (f.phase or 'unknown'),
+    'tasks: ' .. (f.tasks or 'unknown'),
     'next task: ' .. (f.next_task or 'none'),
+    'input box: ' .. box,
   }, '\n')
   local tag = marker(screen, rules_text, facts)
   return table.concat({
@@ -500,8 +506,12 @@ function M.judge_prompt(input)
       .. 'question. Never pick a rule for a destructive or out-of-plan step (push, delete, deploy, reset, force, '
       .. 'migrate, production, credentials) unless the rule\'s kind explicitly names that step; otherwise set "rule" '
       .. 'to null.',
-    'When no rule fits, suggest in "kind" a one-line description of this sort of question (at most 200 characters), '
-      .. 'otherwise null. Give a short reason of at most 200 characters in "reason".',
+    'When "waiting" is true, always give in "kind" a one-line general description of this sort of question (at most '
+      .. '200 characters), never the question itself; when "waiting" is false, set "kind" to null. Give a short reason '
+      .. 'of at most 200 characters in "reason".',
+    "The facts give the input box as read by the agent's adapter. When it says empty or has text, trust it over your "
+      .. 'own reading of the screen: text above the input box has already been sent. When it says unknown, read the '
+      .. 'screen yourself.',
     data_rule(tag),
     '',
     block(tag, 'screen', screen),

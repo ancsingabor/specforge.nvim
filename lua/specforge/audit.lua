@@ -230,9 +230,10 @@ end
 --- One agent's records in a project's file (agent = {terminal_id,
 --- session}): auto_since_dev, the automatic replies since the developer's
 --- last reply; auto_tasks, the tasks automatic replies were sent for; and
---- decided, the completion markers that already had a policy decision.
+--- decided, the completion markers that already had a policy decision
+--- (the last `decision` record of the turn, or true after a policy send).
 function M.history(project_path, agent)
-  local h = { auto_since_dev = 0, auto_tasks = {}, decided = {}, dev_replied = {} }
+  local h = { auto_since_dev = 0, auto_tasks = {}, decided = {}, dev_replied = {}, judge_sent = {} }
   local ok, path = pcall(M.file_for, project_path)
   local f = ok and io.open(path, 'rb') or nil
   if not f then
@@ -251,6 +252,9 @@ function M.history(project_path, agent)
       if r.type == 'authorized' then
         if by_policy then
           h.auto_since_dev = h.auto_since_dev + 1
+          if r.agent.completion ~= nil and r.agent.completion ~= vim.NIL then
+            h.judge_sent[r.agent.completion] = true -- 018 Review 1 B1
+          end
           local t = type(r.judge) == 'table' and r.judge or (type(r.policy) == 'table' and r.policy) or nil
           local facts = t and t.facts or nil
           local task = type(facts) == 'table' and facts.next_task or nil
@@ -271,8 +275,12 @@ function M.history(project_path, agent)
         and (r.type == 'decision' or ((r.type == 'authorized' or r.type == 'refused') and by_policy)) then
         -- The decision record itself, so the item can show it again after
         -- a restart (dogfooding finding D2); true for a policy send.
+        -- Feature 018 (R3): the last decision of a turn wins (a re-judge
+        -- after a rule change writes another); a policy send stays true.
         if r.type == 'decision' then
-          h.decided[r.agent.completion] = h.decided[r.agent.completion] or r
+          if h.decided[r.agent.completion] ~= true then
+            h.decided[r.agent.completion] = r
+          end
         else
           h.decided[r.agent.completion] = true
         end
@@ -330,6 +338,12 @@ M.REASON_TEXT = {
   rule_disabled = 'the rule is turned off',
   plan_feature_unknown = 'the feature is unknown',
   plan_no_task = 'tasks.md has no unchecked task',
+  -- Feature 018 (contracts/judge.md, Reason texts).
+  plan_no_tasks_file = 'there is no tasks.md yet',
+  plan_all_done = 'every task in tasks.md is done',
+  input_not_empty = "there is unsent text in the agent's input box",
+  judge_replied = 'the judge already replied in this turn',
+  rule_being_saved = 'a rule is being saved for this question',
   mode_changed = 'the judge mode changed',
   rule_changed = 'the rule changed or was turned off',
 }
