@@ -393,6 +393,9 @@ function M.decide(settings, result, rule_list, facts, history)
   if history.developer_replied then
     return ask('developer_replied') -- Review 1 S1: never a second reply in a turn
   end
+  if history.judge_replied then
+    return ask('judge_replied') -- 018 Review 1 B1: a re-judge never replies twice in a turn
+  end
   return { outcome = 'reply', rule = rule }
 end
 
@@ -649,7 +652,15 @@ local function history_of(it)
   -- The developer already replied in this turn (Review 1 S1).
   h.developer_replied = it.developer_replied == true
     or (it.completion ~= nil and h.dev_replied[it.completion] == true)
+  -- 018 Review 1 B1: the judge already sent (or began to send) in this turn.
+  h.judge_replied = it.completion ~= nil and h.judge_sent[it.completion] == true
   return h
+end
+
+--- 018 Review 1 L1: `m` is open on the item, or a rule was saved for this
+--- turn: the judge only asks.
+local function held(it)
+  return it.learning == true or (it.rejudge_hold ~= nil and it.rejudge_hold == it.completion)
 end
 
 --- Auto mode, outcome "reply": read the mode, the rule, the facts and the
@@ -674,6 +685,9 @@ local function auto_send(it, result, rule)
     local d = M.decide(s, result, all_rules(main), facts, history_of(it))
     if d.outcome ~= 'reply' then
       return auto_ask(it, s, d.reason_code, result, facts)
+    end
+    if held(it) then
+      return auto_ask(it, s, 'rule_being_saved', result, facts)
     end
     local tbl = judge_table('auto', 'reply', nil, result, cur, facts)
     inbox._send_reply(it, cur.reply, { by = 'judge', via = 'judge', judge = tbl, action = 'judge.reply' },
@@ -907,6 +921,8 @@ function M.decide_item(it, result)
     record_decision(it, s, d.outcome == 'reply' and 'proposed' or 'asked', d.reason_code, result, d.rule, facts)
   elseif d.outcome == 'ask' then
     auto_ask(it, s, d.reason_code, result, facts)
+  elseif held(it) then
+    auto_ask(it, s, 'rule_being_saved', result, facts)
   else
     auto_send(it, result, d.rule)
   end

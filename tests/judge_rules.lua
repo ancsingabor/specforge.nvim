@@ -975,6 +975,9 @@ case('J15: overlapping rules are shown in full before Save anyway or Cancel', fu
   eq(#ECHO, 0, 'no warning for an unrelated kind')
   -- The rules view's edits check against the other rules.
   eq(rules.overlaps('Should I run the tests?', 'Yes.', KEY, 'P1')[1].id, 'P2', 'an edit skips its own rule')
+  -- Review 1 N2: "asks" is a filler word.
+  assert(rules.save(KEY, { kind = 'asks which colour', reply = 'Red.', plan = false }))
+  eq(#rules.overlaps('asks which file', 'main.lua', KEY), 0, 'asks which colour / asks which file')
   check(UI.unexpected == nil, 'no unexpected dialog: ' .. tostring(UI.unexpected))
 end)
 
@@ -1034,6 +1037,9 @@ case('J16: the adapter reads the input box; the judge gets it as a fact it trust
   eq(claude.input_box(rule_screen('❯\194\160')), 'empty', 'an empty box')
   local mixed = rule_screen("❯ Dorka\27[2m and more\27[0m")
   eq(claude.input_box(rule_screen('❯ Dorka and more'), mixed), 'text', 'typed text before a suggestion')
+  -- Review 1 N1: colon-form truecolour is one parameter, not a dim code.
+  local colon = rule_screen('❯ \27[38:2::255:255:2mDorka\27[0m')
+  eq(claude.input_box(typed, colon), 'text', 'colon-form colour is not dimmed')
   eq(claude.start_ready(vim.split(T.CLAUDE_READY_SCREEN, '\n', { plain = true })), true, "008's ready screen")
   eq(policy.input_box(require('specforge.adapters.generic'), screens[1]), 'unknown', 'generic: unknown')
   eq(policy.input_box({ input_box = function()
@@ -1100,6 +1106,136 @@ case('J17 (dogfooding D1): a reply is never typed onto unsent text in the input 
   show(SUGGEST_PLAIN, SUGGEST_ANSI)
   eq(reply('Rex', 'Not now'), 'sent', 'sent with only a suggestion in the box')
   eq(inputs(P[8])[1].text, 'Rex', 'only the reply')
+end)
+
+---------------------------------------------------------------------------
+-- Review 1 fixes (J18–J20)
+---------------------------------------------------------------------------
+
+case('J18 (Review 1 B1): a re-judge never sends a second automatic reply in a turn', function()
+  setup()
+  judge_on(PROJ, 'auto', FAKE, { max_consecutive = 20 })
+  local g = vim.deepcopy(vim.g.specforge)
+  g.inbox.confirm_ms = 300
+  vim.g.specforge = g
+  assert(rules.save(KEY, { kind = 'asks whether to go on', reply = 'Go on.', plan = false }))
+  FJ.script = { { match = 'B1T', result = function()
+    return { waiting = true, question = 'Shall I go on?', rule = 'P1', reason = 'fits P1' }
+  end } }
+  local it = finish(P[1], 'Shall I go on?', 'B1T')
+  wait_until(function()
+    return #inputs(P[1]) == 1
+  end, 4000, 'the automatic reply')
+  -- The agent does not take it: the same turn stays waiting.
+  wait_until(function()
+    return #records({ type = 'not_confirmed' }) == 1
+  end, 4000, 'not confirmed')
+  wait_until(function()
+    return type(it.decision) == 'table' and waiting(P[1]) == it
+  end, 4000, 'still waiting')
+  local calls = #FJ.calls
+  assert(rules.save(KEY, { kind = 'asks something unrelated', reply = 'Unrelated.', plan = false }))
+  wait_until(function()
+    return #FJ.calls > calls and type(it.decision) == 'table' and not it.rejudging
+  end, 4000, 'the re-judge')
+  vim.wait(300)
+  eq(#inputs(P[1]), 1, 'no second reply')
+  eq({ it.decision.outcome, it.decision.reason_code }, { 'asked', 'judge_replied' }, 'asked instead')
+  eq(audit.reason_text('judge_replied'), 'the judge already replied in this turn', 'reason text')
+end)
+
+case('J19 (Review 1 L1): while m is open the judge only asks; a skipped Send is explained', function()
+  setup()
+  judge_on(PROJ, 'auto', FAKE, { max_consecutive = 20 })
+  assert(rules.save(KEY, { kind = 'asks whether to go on', reply = 'Go on.', plan = false }))
+  local fits = false
+  FJ.script = { { match = 'L1T', result = function()
+    return { waiting = true, question = 'Shall I go on?', rule = fits and 'P1' or nil, reason = 'x' }
+  end, delay_ms = 400 } }
+  finish(P[1], 'Shall I go on?', 'L1T')
+  eq(decided(P[1]).reason_code, 'no_rule', 'asked first')
+  fits = true
+  assert(rules.update(KEY, 'P1', { reply = 'Go on now.' })) -- a re-judge starts (400 ms)
+  vim.wait(50)
+  local it = waiting(P[1])
+  check(it.rejudging, 're-judge running')
+  -- m while it runs; the kind dialog stays open until the re-judge is done.
+  answer(function()
+    vim.wait(4000, function()
+      return not it.rejudging and type(it.decision) == 'table'
+    end)
+    return 'asks zulu yankee'
+  end, 'Zulu.', 'No', 'This project', 'Not now')
+  local out = wait_done(learn(P[1]))
+  eq(#inputs(P[1]), 0, 'nothing sent while the rule was being saved')
+  eq(it.decision.reason_code, 'rule_being_saved', 'the re-judge asked')
+  eq(out, 'not_now', 'Send still offered')
+end)
+
+case('J19b (Review 1 L1): an item answered while m is open: Send is not offered, and that is said', function()
+  setup()
+  judge_on(PROJ, 'show', FAKE)
+  local it2 = finish(P[2], 'Which colour?', 'L1U')
+  decided(P[2])
+  answer(function()
+    table.insert(UI.queue, 1, 'Send') -- the reply's own question
+    table.insert(UI.queue, 2, ESC) -- and the offer to save it as a rule
+    inbox.reply(it2, 'Blue', {}, function() end)
+    vim.wait(4000, function()
+      return #inputs(P[2]) == 1 and inbox._state.watches[P[2]] ~= nil
+    end)
+    return 'asks colour'
+  end, 'Red', 'No', 'This project')
+  local out2 = wait_done(learn(P[2]))
+  eq(out2 and out2.id, 'P1', 'saved, no Send question')
+  check(noted('was answered meanwhile, so nothing to send') == 1, 'said why')
+end)
+
+case('J20 (Review 1 L2): a rules change during a send of another item is judged after it', function()
+  setup()
+  judge_on(PROJ, 'show', FAKE)
+  FJ.script = { { match = 'L2T', result = function()
+    return { waiting = true, question = 'Which colour?', reason = 'x' }
+  end } }
+  local other = finish(P[2], 'Which colour?', 'L2T')
+  eq(decided(P[2]).reason_code, 'no_rule', 'asked first')
+  -- A developer reply to the claude agent; its input box read is held.
+  F.set_screen(P[8], 'visible', table.concat(rule_screen('❯\194\160'), '\n'))
+  local it8 = finish_screen(P[8], table.concat(rule_screen('❯\194\160'), '\n'))
+  decided(P[8])
+  local orig = herdr.read_pane_ansi
+  local release
+  herdr.read_pane_ansi = function(id, cb)
+    if id == P[8] then
+      release = function()
+        orig(id, cb)
+      end
+    else
+      orig(id, cb)
+    end
+  end
+  local sent
+  answer('Send', 'Not now')
+  inbox.reply(it8, 'Rex', {}, function(o)
+    sent = o
+  end)
+  wait_until(function()
+    return release ~= nil
+  end, 4000, 'send in progress')
+  check(inbox._state.sending, 'sending')
+  local calls = calls_with('L2T')
+  assert(rules.save(KEY, { kind = 'asks which colour', reply = 'Red.', plan = false }))
+  vim.wait(400)
+  eq(calls_with('L2T'), calls, 'not judged during the send')
+  eq(other.rejudge_due ~= nil, true, 'due')
+  herdr.read_pane_ansi = orig
+  release()
+  wait_until(function()
+    return sent ~= nil
+  end, 4000, 'send ended')
+  wait_until(function()
+    return calls_with('L2T') > calls
+  end, 4000, 'judged after the send')
 end)
 
 for _, c in ipairs(CASES) do

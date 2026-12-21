@@ -2,7 +2,7 @@
 
 **Feature** 018-judge-and-rules-correctness · [Specification](spec.md) · [Tasks](tasks.md) · [Validation guide](quickstart.md)
 
-**Status:** implemented (`27d3762`); dogfooding passed after D1 was fixed (`f2bec58`, `93e77ba`) and rechecked by the maintainer on 2026-12-20. Waiting for the reviews (at most two, constitution VI).
+**Status:** implemented (`27d3762`); dogfooding passed after D1 was fixed (`f2bec58`, `93e77ba`) and rechecked by the maintainer on 2026-12-20. Review 1 (2026-12-21): accept with fixes; all five findings fixed. Waiting for Review 2, the last one (constitution VI).
 
 ## Automated checks (2026-12-20, working tree on top of 3ea16d2)
 
@@ -10,6 +10,7 @@
 - `sh tests/offline.sh`: every offline suite passes, network denied (observer 30, reader 55, agents 26, workspaces 20, inbox 11, waiting 16, usage 23, sync 9, start_any 12, judge_rules 18 after the D1 fix; release.sh), exit 0.
 - `sh tests/herdr_live.sh` against an isolated Herdr 0.9.5: every Q-live check passes (005, 006, 007, 008, 012, 014, 015, 016, 017, Q4), exit 0. No live check was added: 018 adds no Herdr method.
 - `SPECFORGE_ONLY=W6` five times in a row: 5 of 5 (the race noted below).
+- After the Review 1 fixes (2026-12-21): `judge_rules` 22/22 (J18, J19, J19b and J20 added; N1 and N2 checks added to J16 and J15); `sh tests/offline.sh` exit 0 with every suite passing; `sh tests/herdr_live.sh` ok on Herdr 0.9.5.
 
 ### Changes to existing tests
 
@@ -65,6 +66,7 @@
 - **The suggested kind** comes from the `ai` judge and may be too narrow or too broad; the developer edits it before saving.
 - **The overlap warning** compares words: it may miss rules written very differently and may warn about rules that differ only by a "not". It shows both rules in full and never blocks a save.
 - **The adapter's input box reading** may say `unknown` or `empty` for an unusual screen. The 007 screen check before any send still applies. Only the `claude` preset reads the box; `generic` and `line` report `unknown`.
+- **The `m` hold is per Neovim** (Review 1 L1). While `m` is open, this Neovim's judge only asks for that item. Another Neovim on the same Herdr (for example the one holding the 014 judge lock) does not see the hold: it re-judges the same turn after the rule is saved and may reply automatically while this one asks "Send now?". The fresh checks before every send, `judge_replied` and `developer_replied` still allow at most one reply per turn from each side, and a reply never goes onto unsent text for `claude`. Use `m` in the Neovim that feeds the inbox.
 - Known edge: a re-judge needs the item's question on the re-read screen. An item whose question the judge could not find (`question not read`) is not judged again after a rules change; its next turn is.
 
 ## Dogfooding (maintainer)
@@ -84,4 +86,14 @@ Done by the maintainer on 2026-12-20 in SpecForge's own repository, loading the 
 
 ## Reviews
 
-(none yet)
+### Review 1 (2026-12-21, independent agent): accept with fixes
+
+Suites run by the reviewer on `6b58438`: `judge_rules` 18/18, `offline.sh` exit 0, `herdr_live.sh` ok (0.9.5). No assertion was weakened; W6's change is stricter than before.
+
+| ID | Class | Finding | Decision and fix |
+| --- | --- | --- | --- |
+| B1 | Blocker | A re-judge skipped the "decided this turn" check, so after an automatic reply that was not taken (`not_confirmed`) or failed (`send_failed`), saving any rule could send the same reply again in that turn. Proven with a probe. | Fixed. `audit.history` records the turns where the judge sent (`judge_sent`, from `authorized` records by the judge or the first version's policy); `decide` asks with `judge_replied` ("the judge already replied in this turn"). A refused send writes no `authorized` record, so it does not block. J18. |
+| L1 | Limitation | The `m` hold was checked only before a re-judge started; a re-judge already running could reply automatically while the save dialog was open, and the Send step was then skipped without a word. With two Neovims the hold is not shared. | Fixed in this Neovim: `decide_item` and `auto_send` ask with `rule_being_saved` while `m` is open or a rule was saved for the turn; a skipped Send says "Rule Px saved; <agent> was answered meanwhile, so nothing to send." J19, J19b. The two-Neovim case is documented under best-effort limits. |
+| L2 | Limitation | A rules change was dropped for every item while any send was in progress. | Fixed: the item becomes due (`rejudge_due`) and is judged once the send ends. J20. |
+| N1 | Note | `ESC[38:2::r:g:b m` (colon form) was misread, its last field taken as a dim code, so typed text could read `empty`. | Fixed: a colon group is one parameter. Check in J16. |
+| N2 | Note | The overlap warning fired for most suggested kinds, which start with "asks". | Fixed: "asks", "ask" and "asking" are filler words. Check in J15. |

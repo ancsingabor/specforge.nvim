@@ -594,7 +594,7 @@ function M.rejudge(it, cause)
     return false
   end
   local w = I.watches[it.pane_id]
-  if (w and w.key == it.key) or I.sending or it.developer_replied then
+  if (w and w.key == it.key) or it.developer_replied then
     return false
   end
   if it.rejudge_hold ~= nil and it.rejudge_hold == it.completion then
@@ -604,7 +604,9 @@ function M.rejudge(it, cause)
   if not policy then
     return false
   end
-  if it.decision == 'pending' or it.rejudging then
+  -- Review 1 L2: a send in progress (of any item) makes the change due;
+  -- it is judged once the send ends (sends_ended), never lost.
+  if I.sending or it.decision == 'pending' or it.rejudging then
     it.rejudge_due = cause
     return true
   end
@@ -661,13 +663,29 @@ end
 --- fresh checks may end in "ask" after the judge call ended).
 rejudge_after = function(it)
   local due = it.rejudge_due
-  if due and I.items[it.key] == it and it.decision ~= 'pending' and not it.rejudging then
+  if due and not I.sending and I.items[it.key] == it and it.decision ~= 'pending' and not it.rejudging then
     it.rejudge_due = nil
     M.rejudge(it, due)
   end
 end
 M._rejudge_after = function(it)
   rejudge_after(it)
+end
+
+--- Review 1 L2: once a send ends, the re-judges that became due meanwhile.
+local function sends_ended()
+  local gen = I.gen
+  vim.schedule(function()
+    if I.gen ~= gen or I.sending then
+      return
+    end
+    for _, it in pairs(vim.deepcopy(vim.tbl_keys(I.items))) do
+      local item = I.items[it]
+      if item and item.rejudge_due then
+        rejudge_after(item)
+      end
+    end
+  end)
 end
 
 --- Feed the agent views of a confirmed snapshot. placement: pane_id ->
@@ -1175,6 +1193,7 @@ function M.answer(it, ans, on_done)
     local function release(outcome)
       I.sending = false
       changed()
+      sends_ended()
       done(outcome)
     end
     fresh_checks(it, seen_fp, function(reason, fresh, text)
@@ -1397,6 +1416,7 @@ local function send_reply(it, text, auth, done)
   local function release(outcome)
     I.sending = false
     changed()
+    sends_ended()
     done(outcome)
   end
   waiting_checks(it, wparse, function(reason, fresh)
@@ -1987,6 +2007,8 @@ function M.learn_selected(on_done)
       it.rejudge_missed = nil -- the hold stays for this turn in every case
       local w = I.watches[it.pane_id]
       if not M.alive(it) or it.type ~= 'waiting' or (w and w.key == it.key) then
+        -- Review 1 L1: say why "Send now" is not offered.
+        notice(nil, 'Rule ' .. rule.id .. ' saved; ' .. it.agent_name .. ' was answered meanwhile, so nothing to send.')
         return finish(rule)
       end
       local prompt = cut_left("Send '" .. agents.sanitize(rule.reply) .. "' to " .. it.agent_name .. ' now?',

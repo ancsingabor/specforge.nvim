@@ -329,15 +329,19 @@ local function sgr_text(raw, skip_dim)
   while i <= #raw do
     local _, e, params = raw:find('^\27%[([%d;:]*)m', i)
     if e then
-      local p = params == '' and { '0' } or vim.split(params, '[;:]')
+      -- Semicolons separate parameters; a colon group (ITU form, e.g.
+      -- 38:2::r:g:b) is one parameter: only its first number counts
+      -- (Review 1 N1).
+      local p = params == '' and { '0' } or vim.split(params, ';', { plain = true })
       local k = 1
       while k <= #p do
-        local n = tonumber(p[k]) or 0
+        local n = tonumber((p[k]:match('^[^:]*'))) or 0
+        local colon = p[k]:find(':', 1, true) ~= nil
         if n == 0 or n == 22 then
           dim = false
         elseif n == 2 then
           dim = true
-        elseif n == 38 or n == 48 or n == 58 then
+        elseif (n == 38 or n == 48 or n == 58) and not colon then
           local mode = tonumber(p[k + 1])
           k = k + (mode == 2 and 4 or (mode == 5 and 2 or 0))
         end

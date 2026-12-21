@@ -654,7 +654,7 @@ end
 -- Negations (not, no, never) are kept on purpose.
 local FILLER = {}
 for _, w in ipairs({ 'a', 'an', 'the', 'to', 'of', 'and', 'or', 'is', 'it', 'this', 'that', 'whether', 'only', 'for',
-  'with', 'in', 'on' }) do
+  'with', 'in', 'on', 'asks', 'ask', 'asking' }) do -- 018 Review 1 N2: most kinds start with "asks"
   FILLER[w] = true
 end
 
