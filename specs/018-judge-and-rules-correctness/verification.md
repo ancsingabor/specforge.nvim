@@ -2,7 +2,7 @@
 
 **Feature** 018-judge-and-rules-correctness · [Specification](spec.md) · [Tasks](tasks.md) · [Validation guide](quickstart.md)
 
-**Status:** implemented (`27d3762`); dogfooding passed after D1 was fixed (`f2bec58`, `93e77ba`) and rechecked by the maintainer on 2026-12-20. Review 1 (2026-12-21): accept with fixes; all five findings fixed (`31b39d3`). Review 2, the last one (constitution VI): accept with fixes; all three findings fixed. Ready to merge.
+**Status:** implemented (`27d3762`); dogfooding passed after D1 was fixed (`f2bec58`, `93e77ba`) and rechecked by the maintainer on 2026-12-20. Review 1 (2026-12-21): accept with fixes; all five findings fixed (`31b39d3`). Review 2, the last one (constitution VI): accept with fixes; all three findings fixed (`f3593d7`). **Accepted by the maintainer on 2026-12-21** and merged into `main`.
 
 ## Automated checks (2026-12-20, working tree on top of 3ea16d2)
 
