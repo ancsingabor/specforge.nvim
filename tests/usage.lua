@@ -497,20 +497,24 @@ test('V11 (SC-004): totals and the view match a hand count over seeded records',
   local all = table.concat(lines, '\n')
   eq(lines[1], "SpecForge model calls: SpecForge's own calls only (brief, explanations, judge), not coding agents",
     'FR-014 first line')
-  eq(lines[2], 'r refresh · C clear all records · q close', 'the keys')
+  eq(lines[2], '[r] refresh  [C] clear  [q] close', 'the keys') -- 019: ui.keys
   local function has(s)
     check(all:find(s, 1, true), 'view lacks: ' .. s .. '\n' .. all)
   end
-  has('Today  (2026-12-14)\n  calls 3 (2 succeeded, 1 timed out, 0 failed, 0 cancelled)\n'
+  -- 019 (FR-001): each period is a part under its own separator.
+  has('──── Today  (2026-12-14) ─')
+  has('──── Last 7 days  (2026-12-08 – 2026-12-14) ─')
+  has('──── All time  (since ' .. os.date('%Y-%m-%d', at(10)) .. ') ─')
+  has('─\n\n  calls 3 (2 succeeded, 1 timed out, 0 failed, 0 cancelled)\n'
     .. '  tokens  in 120 · out 15 · cache read 1,000 · cache write 50 · unknown: 2 calls')
-  has('Last 7 days  (2026-12-08 – 2026-12-14)\n  calls 6 (3 succeeded, 1 timed out, 1 failed, 1 cancelled)\n'
+  has('─\n\n  calls 6 (3 succeeded, 1 timed out, 1 failed, 1 cancelled)\n'
     .. '  tokens  in 350 · out 35 · cache read 1,000 · cache write 150 · unknown: 3 calls')
-  has('All time  (since ' .. os.date('%Y-%m-%d', at(10)) .. ')\n  calls 8 (4 succeeded, 1 timed out, 2 failed, '
+  has('─\n\n  calls 8 (4 succeeded, 1 timed out, 2 failed, '
     .. '1 cancelled)\n  tokens  in 362 · out 36 · cache read 1,002 · cache write 153 · unknown: 4 calls')
   -- Today's table rows.
   local today = {}
   for i = 1, #lines do
-    if lines[i]:match('^Last 7 days') then
+    if lines[i]:match('^──── Last 7 days') then
       break
     end
     today[#today + 1] = lines[i]
@@ -540,7 +544,8 @@ test('V11 (SC-004): totals and the view match a hand count over seeded records',
   -- A period with no calls.
   local later = os.time({ year = 2027, month = 1, day = 30, hour = 12 })
   local l2 = table.concat(usage.lines(later), '\n')
-  check(l2:find('Today  (2027-01-30)\n  no calls', 1, true), 'a period without calls says so')
+  check(l2:find('──── Today  (2027-01-30) ', 1, true) and l2:find('─\n\n  no calls', 1, true),
+    'a period without calls says so')
   eq(usage.header_line(later), 'SpecForge model calls today: none', 'header with none today')
   -- The empty store.
   wipe_usage()

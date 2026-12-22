@@ -993,9 +993,11 @@ function M.describe(out)
       text = text .. '; agent not started'
     end
     if agent_after_open then
-      text = text .. '. Press A again to start the agent (in the first pane if it is idle, otherwise in a new tab)'
+      text = text .. '. Start the agent again (in the first pane if it is idle, otherwise in a new tab): '
+        .. require('specforge.ui').hint_text({ { 'A', 'agent' } })
     elseif st and #st.missing > 0 then
-      text = text .. '. Missing now: ' .. M.part_text(st.missing) .. '. Press w on the feature to finish'
+      text = text .. '. Missing now: ' .. M.part_text(st.missing) .. '. To finish, on the feature: '
+        .. require('specforge.ui').hint_text({ { 'w', 'workspace' } })
     end
   end
   return text
@@ -1760,7 +1762,7 @@ function M.start_agent(checkout, name, cb, opts)
       -- Review 1 L2: the dialog named an existing workspace; it is gone, so
       -- nothing it did not name is created.
       if opts.need_workspace then
-        return refuse('start_agent', project, name, 'the workspace was closed; press A again')
+        return refuse('start_agent', project, name, 'the workspace was closed · ' .. require('specforge.ui').hint_text({ { 'A', 'agent' } }))
       end
       return open_co(checkout, name, { agent = cfg, base = opts.base, replace_label = opts.replace_label })
     end

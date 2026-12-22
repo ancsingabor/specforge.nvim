@@ -33,6 +33,7 @@ local check, eq, wait_until, test = T.check, T.eq, T.wait_until, T.test
 local fake_herdr, write, git, make_checkout, register = T.fake_herdr, T.write, T.git, T.make_checkout, T.register
 local snapshot, pane = T.snapshot, T.pane
 local text, has, open_dashboard, expand_all, goto_row = T.text, T.has, T.open_dashboard, T.expand_all, T.goto_row
+local shows_pane, agent_line = T.shows_pane, T.agent_line -- Feature 019 (R4)
 local feature_text = T.feature_text
 
 -- W10: mark action boundaries in the same ordered log as the requests the
@@ -429,7 +430,7 @@ end)
 
 for _, case in ipairs({
   { method = 'worktree.create', code = 'worktree_create_failed', result = 'failed' },
-  { method = 'workspace.report_metadata', code = 'internal', result = 'partial', missing = 'missing: feature tag (press w)',
+  { method = 'workspace.report_metadata', code = 'internal', result = 'partial', missing = 'missing: feature tag ([w] workspace)',
     first = { 'workspace.report_metadata', 'workspace.focus' } },
   { method = 'workspace.focus', code = 'internal', result = 'partial', first = { 'workspace.focus' } },
 }) do
@@ -540,7 +541,7 @@ test('W6: agent at start, A later, unsupported kind, none configured', function(
   eq(action_params(m, 'agent.start').pane_id, ws.workspace_id .. ':p2', 'agent in the new pane')
   wait_until(function()
     expand_all()
-    return feature_text(W, name):find('Agent testagent (pane ' .. ws.workspace_id .. ':p2)  starting  [by tag]', 1, true)
+    return feature_text(W, name):find('testagent · tab %d+ · starting  %[by tag%]') -- 019 row grammar
   end, 3000, 'agent listed as starting by label\n' .. text())
   vim.g.specforge = { worktree_dir = T.TMP .. '/wt', agent = { kind = 'nope' } }
   answer('Start agent')
@@ -716,7 +717,7 @@ test('U4: with the claude preset, the start line waits in the new agent\'s input
     local row = cursor_row()
     return row and row.id == 'g:' .. pane_id
   end, 3000, 'cursor on the agent row\n' .. text())
-  check(has("waiting in the agent's input: press f"), 'message names f\n' .. text())
+  check(has("waiting in the agent's input · [f] pane"), 'message names f\n' .. text())
   eq(vim.fn.getreg('"'), 'untouched', 'register not set')
   F.after_start = nil
   vim.g.specforge = { worktree_dir = T.TMP .. '/wt' }
@@ -1095,7 +1096,7 @@ test('P5: a non-Git Spec Kit folder and a sub-project inside a checkout stay fla
 end)
 
 test('P6: the cursor starts on the checkout of the working folder; an unregistered folder gets one notice line', function()
-  local NOTICE = 'This folder is not a registered Spec Kit project: press a to register it'
+  local NOTICE = 'This folder is not a registered Spec Kit project · [a] add'
   local R = make_checkout('p6', { features = { '001-a' } })
   local W = T.TMP .. '/wt/p6/001-a'
   sh(R, 'worktree', 'add', '-q', '-b', '001-a', W)
@@ -1220,7 +1221,7 @@ test('W9: without Herdr, or with an incompatible one, n w A X refuse and create 
     key(fn, frow(R, '001-a'), false)
     check(has('Feature workspaces need Herdr: Herdr: unavailable'), fn .. '\n' .. text())
   end
-  check(feature_text(R, '001-a'):find('Workspace: not observed (Herdr: unavailable', 1, true), 'workspace row\n' .. text())
+  check(feature_text(R, '001-a'):find('workspace: not observed (Herdr: unavailable', 1, true), 'workspace row (019 wording)\n' .. text())
   dashboard._reset()
   F = fake_herdr({ version = '0.9.3', snapshot = snapshot({}) })
   F.start()

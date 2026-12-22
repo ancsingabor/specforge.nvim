@@ -11,11 +11,18 @@
 -- per project (a Neovim with the judge off for a project never holds that
 -- project's lock) and is given up when this Neovim stops watching
 -- (inbox.stop) or exits.
+--
+-- Feature 019 (research R9, contracts/judge-sharing.md): next to each lock
+-- the holder writes `<sha>.holder`, JSON {pid, pane_id, project, time}
+-- (mode 0600, through a temporary file and a rename), so other Neovims can
+-- say which Herdr tab runs a project's judge. A reader trusts it only when
+-- its pid is the lock's and alive. The lock's own format is unchanged.
 local uv = vim.uv
 
 local M = {}
 
 local held = {} -- lock path -> true
+local held_project = {} -- lock path -> the project it locks (Feature 019)
 
 function M.dir()
   return vim.fn.stdpath('state') .. '/specforge/judge'
@@ -95,6 +102,58 @@ local function on_exit()
   })
 end
 
+--- Feature 019: the holder file of a project's lock.
+function M.holder_path(project)
+  return M.dir() .. '/' .. vim.fn.sha256(project or '') .. '.holder'
+end
+
+local function read_holder(project)
+  local fd = uv.fs_open(M.holder_path(project), 'r', 0)
+  if not fd then
+    return nil
+  end
+  local data = uv.fs_read(fd, 4096, 0)
+  uv.fs_close(fd)
+  local ok, t = pcall(vim.json.decode, data or '')
+  return ok and type(t) == 'table' and t or nil
+end
+
+--- Write the holder file when it is missing or names another PID or pane.
+local function write_holder(project)
+  local me = uv.os_getpid()
+  local pane = vim.env.HERDR_PANE_ID
+  pane = (pane and pane ~= '') and pane or nil
+  local cur = read_holder(project)
+  if cur and cur.pid == me and (cur.pane_id ~= vim.NIL and cur.pane_id or nil) == pane then
+    return
+  end
+  local path = M.holder_path(project)
+  local tmp = path .. '.' .. me .. '.tmp'
+  local fd = uv.fs_open(tmp, 'w', tonumber('600', 8))
+  if not fd then
+    return
+  end
+  uv.fs_write(fd, vim.json.encode({ pid = me, pane_id = pane or vim.NIL, project = project or vim.NIL,
+    time = os.time() }), 0)
+  uv.fs_close(fd)
+  if not uv.fs_rename(tmp, path) then
+    uv.fs_unlink(tmp)
+  end
+end
+
+--- Feature 019: who holds a project's lock, without taking it: {mine, pid,
+--- pane_id}, or nil when no live process holds it. pane_id comes from the
+--- holder file only when that file names the lock's PID.
+function M.holder(project)
+  local pid = read_pid(M.path(project))
+  if not (pid and alive(pid)) then
+    return nil
+  end
+  local h = read_holder(project)
+  local pane_id = h and h.pid == pid and type(h.pane_id) == 'string' and h.pane_id or nil
+  return { mine = pid == uv.os_getpid(), pid = pid, pane_id = pane_id }
+end
+
 --- True when this Neovim judges `project`: it holds the project's lock, or
 --- takes it now. Returns false and the holder's PID otherwise.
 function M.acquire(project)
@@ -103,6 +162,8 @@ function M.acquire(project)
   local pid = read_pid(path)
   if pid == me then
     held[path] = true
+    held_project[path] = project
+    write_holder(project)
     return true
   end
   held[path] = nil
@@ -118,6 +179,8 @@ function M.acquire(project)
   end
   if won then
     held[path] = true
+    held_project[path] = project
+    write_holder(project)
     on_exit()
     return true
   end
@@ -131,9 +194,14 @@ function M.release(project)
   for path in pairs(held) do
     if project == nil or path == M.path(project) then
       if read_pid(path) == me then
+        local h = read_holder(held_project[path])
+        if h and h.pid == me then
+          uv.fs_unlink(M.holder_path(held_project[path]))
+        end
         uv.fs_unlink(path)
       end
       held[path] = nil
+      held_project[path] = nil
     end
   end
 end

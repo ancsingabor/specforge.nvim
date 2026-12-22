@@ -11,7 +11,8 @@ local uv = vim.uv
 
 local M = {}
 
-M.KEY_HINT = '  SpecForge reader: K explain · gK explain again · gs brief · gS regenerate'
+-- Feature 019 (FR-015): `[key] action` hints from ui.VIEW_KEYS.
+M.KEY_HINT = '  SpecForge reader: ' .. require('specforge.ui').hint_text(require('specforge.ui').VIEW_KEYS.Reader)
 M.FLASH_MS = 1500
 M.SPIN_MS = 250
 M.SPINNER = { '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏' }
@@ -21,11 +22,11 @@ M.TEXT = {
   too_large = 'This file is too large for a brief (%s words; limit %s).',
   generating = 'Generating brief…',
   explaining = 'Explaining…',
-  outdated_brief = 'outdated: file changed · gS to regenerate',
-  brief_keys = '[Enter] jump  [K] explain  [gS] regenerate  [q] close',
-  outdated_explanation = 'outdated: explained for the earlier sentence “%s” · gK to explain again',
+  outdated_brief = 'outdated: file changed · [gS] new brief',
+  brief_keys = require('specforge.ui').hint_text({ { 'Enter', 'open' }, { 'K', 'explain' }, { 'gS', 'brief_again' }, { 'q', 'close' } }),
+  outdated_explanation = 'outdated: explained for the earlier sentence “%s” · [gK] explain again',
   -- Feature 009 (contracts/reader.md)
-  outdated_passage = 'outdated: a sentence of this passage changed · gK to explain again',
+  outdated_passage = 'outdated: a sentence of this passage changed · [gK] explain again',
   empty = 'Empty selection: select a word, phrase or passage.',
   blockwise = 'Blockwise selections cannot be explained: select text with v or V.',
   sections = 'The selection spans more than one section. Select text within one section.',

@@ -31,6 +31,7 @@ local M = {}
 M.MAX_QUESTION = 500
 M.MAX_REASON = 200
 M.MAX_KIND = 200
+M.WHOLE = 100000 -- Feature 019: the judge block shows what is stored, uncut
 M.SCREEN_LINES = 40
 M.RECENT_MS = 600000 -- "Judge replied" lines stay 10 minutes
 M.JUDGES = { ai = 'specforge.judges.ai', fixed = 'specforge.judges.fixed' }
@@ -513,7 +514,8 @@ function M.lines(it)
   -- Feature 018 (FR-012): an item of no known project says why the judge
   -- is off for it, when the developer uses the judge somewhere.
   if it.type == 'waiting' and it.project == nil and M.judge_used() then
-    return { 'judge: off (project unknown)' }
+    -- Feature 019 (FR-014): a second value, the style marks per line.
+    return { 'judge: off (project unknown)' }, { { line = 0, col_start = 0, col_end = 28, group = 'SpecForgeJudge' } }
   end
   local d = it.decision
   if d == nil then
@@ -543,6 +545,68 @@ function M.lines(it)
   end
   if d.facts then
     out[#out + 1] = '  ' .. facts_line(d.facts)
+  end
+  return out
+end
+
+--- Feature 019 (FR-017, FR-018): the judge's part of a waiting item's
+--- details, from the same data as M.lines, as entries {label, text, marks}:
+--- marks are {col_start, col_end, group} relative to `text`. Nothing is cut
+--- beyond what is stored; the view wraps each entry. The verdict has no
+--- label. An empty list when the judge says nothing.
+function M.block(it)
+  local ui = require('specforge.ui')
+  if it.type == 'waiting' and it.project == nil and M.judge_used() then
+    return { { text = 'judge: off (project unknown)', marks = { { 0, 28, ui.JUDGE } } } }
+  end
+  local d = it.decision
+  if d == nil then
+    return {}
+  end
+  if d == 'pending' then
+    return { { text = 'judging…', marks = {} } }
+  end
+  local out = {}
+  local r = type(d.rule) == 'table' and d.rule or nil
+  local mode = tostring(d.mode or '?')
+  local function verdict(rest_before, rule, rest_after)
+    local text = mode .. ' · ' .. rest_before
+    local marks = { { 0, #mode, ui.JUDGE } }
+    if rule then
+      local id, rm = ui.rule_ref(rule, rule.list)
+      marks[#marks + 1] = { #text, #text + #rule.id, ui.JUDGE }
+      for _, m in ipairs(rm) do
+        marks[#marks + 1] = { #text + m.col_start, #text + m.col_end, m.group }
+      end
+      text = text .. id
+    end
+    return { text = text .. (rest_after or ''), marks = marks }
+  end
+  if d.outcome == 'proposed' and r then
+    local now = M.proposal(it)
+    out[1] = verdict('would reply with ', r, ' "' .. agents.sanitize(now and now.reply or r.reply, M.WHOLE) .. '"')
+  elseif d.outcome == 'reply' and r then
+    out[1] = verdict('replied with ', r, ' "' .. agents.sanitize(r.reply, M.WHOLE) .. '"')
+  else
+    out[1] = verdict('asks you — ' .. audit.reason_text(d.reason_code))
+  end
+  if r and d.outcome ~= 'asked' then
+    local id, rm = ui.rule_ref(r, r.list)
+    local marks = { { 0, #r.id, ui.JUDGE } }
+    for _, m in ipairs(rm) do
+      marks[#marks + 1] = { m.col_start, m.col_end, m.group }
+    end
+    out[#out + 1] = { label = 'rule ' .. id .. ':', text = agents.sanitize(r.kind, M.WHOLE), marks = {}, label_marks = marks }
+  end
+  if d.reason then
+    out[#out + 1] = { label = 'reason (from ' .. agents.sanitize(d.judge or '?') .. ', derived):',
+      text = agents.sanitize(d.reason, M.WHOLE), marks = {} }
+  end
+  if d.outcome == 'asked' and d.kind then
+    out[#out + 1] = { label = 'suggested kind (derived):', text = agents.sanitize(d.kind, M.WHOLE), marks = {} }
+  end
+  if d.facts then
+    out[#out + 1] = { label = 'facts:', text = (facts_line(d.facts):gsub('^facts: ', '')), marks = {} }
   end
   return out
 end
@@ -605,6 +669,28 @@ local function record_decision(it, s, outcome, code, result, rule, facts)
     inbox._rejudge_after(it) -- Feature 018: a rules change that came meanwhile
   end)
   return true
+end
+
+--- A turn the judge read but did not list (dogfooding 019): the judge said
+--- the agent is not waiting (outcome `not_waiting`), or the judge failed
+--- while the adapter read no question (outcome `failed`, with the error's
+--- code). Only a record, so every judged turn can be traced in the audit;
+--- the item stays hidden and nothing is sent.
+function M.record_unlisted(it, result)
+  local s = M.settings(it.project, it.main)
+  local outcome, code = 'not_waiting', 'judge_not_waiting'
+  if result.status ~= 'ok' then
+    outcome = 'failed'
+    code = M.decide(s, result, {}, result.facts, {}).reason_code
+  end
+  local rec = inbox.waiting_base(it, { question = '' })
+  rec.id, rec.type = audit.new_id(), 'decision'
+  rec.judge = judge_table(it.judge_mode or s.mode, outcome, code, result, nil, result.facts)
+  local ok, err = audit.append(it.project, rec)
+  if not ok then
+    audit_warn(err)
+  end
+  return ok
 end
 
 --- Ask the developer in auto mode: a record, the marking and a notice.
@@ -803,6 +889,11 @@ function M.judge_turn(it, lines, adapter_parse, cb, opts)
   local rejudge = opts and opts.rejudge or nil
   if not rejudge then
     local before = history_of(it).decided[it.completion]
+    -- Review 1 L2: a failed judge call is recorded but does not decide the
+    -- turn; after a restart it is judged again.
+    if type(before) == 'table' and type(before.judge) == 'table' and before.judge.outcome == 'failed' then
+      before = nil
+    end
     if before then
       return cb({ status = 'restored', record = type(before) == 'table' and before or nil })
     end

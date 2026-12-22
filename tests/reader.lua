@@ -1052,7 +1052,8 @@ test('US1/FR-001: reader keys only on spec and plan; tasks stays source-only; ke
     end)
     local marks = vim.api.nvim_buf_get_extmarks(b, reader._ns, 0, -1, { details = true })
     check(#marks == 1 and marks[1][4].virt_text[1][1] == reader.KEY_HINT, 'key hint')
-    eq(reader.KEY_HINT, '  SpecForge reader: K explain · gK explain again · gs brief · gS regenerate', 'key hint text')
+    eq(reader.KEY_HINT, '  SpecForge reader: [K] explain  [gK] explain again  [gs] file brief  [gS] new brief',
+      'key hint text (019: ui.keys)')
   end
   vim.api.nvim_buf_call(tasks, function()
     check(vim.tbl_isempty(vim.fn.maparg('K', 'n', false, true)) or vim.fn.maparg('K', 'n', false, true).buffer ~= 1,
@@ -1358,11 +1359,11 @@ test('US2/FR-007: an edited file marks the brief outdated, whitespace does not; 
   write(p .. '/' .. rel, (SPEC:gsub('within 5 s', 'within 7 s'):gsub('needs further db', 'needs more db')))
   buf = reopen(p, rel)
   view = brief_at(buf)
-  contains(brief_text(view), 'Brief · ' .. rel .. '\noutdated: file changed · gS to regenerate', 'outdated under the title')
+  contains(brief_text(view), 'Brief · ' .. rel .. '\noutdated: file changed · [gS] new brief', 'outdated under the title')
   contains(brief_text(view), ' · checked against the earlier file', 'never checked as current')
   lacks(brief_text(view), ' · checked\n', 'not presented as current')
   explain_word(buf, 'Provisioning')
-  contains(tip_text(view), 'outdated: explained for the earlier sentence “Provisioning needs further db migrations.” · gK to explain again', 'explanation outdated')
+  contains(tip_text(view), 'outdated: explained for the earlier sentence “Provisioning needs further db migrations.” · [gK] explain again', 'explanation outdated')
   eq(#requests(), 0, 'no request to show outdated results')
   -- failed regeneration keeps the stored results with the reason
   fake('fail')

@@ -68,8 +68,12 @@ local function eq(actual, expected, msg)
   end
 end
 
+local text -- forward (Feature 019: shown on a time-out with SPECFORGE_DEBUG)
 local function wait_until(pred, ms, msg)
   if not vim.wait(ms or 5000, pred, 5) then
+    if vim.env.SPECFORGE_DEBUG and text then
+      io.stdout:write('--- dashboard at the time-out ---\n' .. text() .. '\n')
+    end
     error({ assertion = 'timed out: ' .. (msg or '?') }, 2)
   end
 end
@@ -850,12 +854,27 @@ local function lines()
   return S.buf and vim.api.nvim_buf_get_lines(S.buf, 0, -1, false) or {}
 end
 
-local function text()
+text = function()
   return table.concat(lines(), '\n')
 end
 
 local function has(s)
   return text():find(s, 1, true) ~= nil
+end
+
+--- Feature 019 (R4): agent rows no longer show the pane ID; find them by
+--- the dashboard's row table. The line of the agent row of `pane_id`, or nil.
+local function agent_line(pane_id)
+  local ls = lines()
+  for lnum, row in pairs(S.rows) do
+    if row.kind == 'agent' and row.pane_id == pane_id then
+      return ls[lnum]
+    end
+  end
+end
+
+local function shows_pane(pane_id)
+  return agent_line(pane_id) ~= nil
 end
 
 local function open_dashboard()
@@ -963,6 +982,6 @@ return {
   write = write, git = git, make_checkout = make_checkout, make_worktree = make_worktree, register = register,
   pane = pane, snapshot = snapshot, inventory = inventory, preserving = preserving,
   CLAUDE_READY_SCREEN = CLAUDE_READY_SCREEN, CLAUDE_TRUST_SCREEN = CLAUDE_TRUST_SCREEN,
-  lines = lines, text = text, has = has, open_dashboard = open_dashboard, expand_all = expand_all,
+  lines = lines, text = text, has = has, shows_pane = shows_pane, agent_line = agent_line, open_dashboard = open_dashboard, expand_all = expand_all,
   project_text = project_text, feature_text = feature_text, goto_row = goto_row, press = press,
 }
