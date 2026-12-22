@@ -45,6 +45,23 @@ When you press the key in a workspace, the plugin finds the project from the wor
 - **If a SpecForge tab already exists** for the project: it is focused, and nothing new opens.
 - **After a Herdr restart**: Herdr restores SpecForge tabs without their Neovim. The next key press closes such a tab and opens a fresh one. It closes only tabs it opened itself and that Herdr has restarted, never a live Neovim.
 
+## From your phone
+
+You can answer waiting agents from a phone with any SSH client, for example [ConnectBot](https://github.com/connectbot/connectbot) on Android (free and open source). The phone shows the same Herdr session as your computer, so what you type goes to the live panes.
+
+1. On the Mac, turn on **Remote Login** (System Settings → General → Sharing), for your user only. Keep the Mac awake.
+2. On the phone, connect to the Mac's address on port 22 and run `herdr` (with Homebrew, `/opt/homebrew/bin/herdr` if the shell can't find it).
+3. Press `prefix+f` to open SpecForge, then `i` for the inbox: `j`/`k` select, `1`–`9` answer, `t` replies, `y` accepts the judge's proposal.
+4. Press `prefix+q` to detach. Your agents keep running.
+
+Good to know:
+
+- A tab takes the size of the device that used it last. Click into it on the Mac to get its size back.
+- At 64 columns or fewer, Herdr switches to a one-column layout (`ui.mobile_width_threshold`). SpecForge's inbox was tried on a phone at 69 columns; on narrower screens some rows are cut.
+- SpecForge has no tap actions; use the keys.
+- If ConnectBot logs in but starts no session, turn on "Start shell session" in the host's settings.
+- From outside your home network, use a VPN rather than opening the SSH port on your router.
+
 ## Every command the plugin runs
 
 Herdr doesn't sandbox plugins, so here is the full list:
