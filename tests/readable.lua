@@ -452,6 +452,9 @@ case('U2: the inbox has Question, Judge and Agent output parts; a blocked prompt
   local t = table.concat(titles(ls, ms), '|')
   check(t:find('Blocked', 1, true) and t:find('Agent output', 1, true), 'blocked parts: ' .. t)
   check_separators(ls, ms, 40, 'blocked')
+  -- D5: the blocked item's question line wraps at 40 columns, never cut.
+  local flat = table.concat(ls, '\n'):gsub('\n%s*', ' ')
+  check(flat:find('Question (reported by the agent, adapter: claude)', 1, true), table.concat(ls, '\n'))
   teardown()
 end)
 
@@ -945,6 +948,9 @@ case('U14: the README has the same quick start and every view key', function()
       "[agent = { kind = 'claude' }]")))
   end, ui.QUICK_START)
   eq(steps, want, 'the README steps are the help page steps')
+  -- Review 1 B2 (Review 2 R2-1): step 2 says Start with agent needs agent.kind.
+  check(ui.QUICK_START[2]:find('vim.g.specforge', 1, true) and ui.QUICK_START[2]:find("agent = { kind = '", 1, true),
+    'step 2 names agent.kind: ' .. ui.QUICK_START[2])
   local help = table.concat(ui.help(84), '\n')
   for _, view in ipairs({ 'Dashboard', 'Inbox', 'Rules', 'Audit' }) do
     for _, kw in ipairs(ui.view_keys(view)) do
@@ -1003,6 +1009,14 @@ case('U15: audit rows mark question, reply, judge and outcome; judge rows name t
     check(vim.fn.strdisplaywidth(l1) <= w and vim.fn.strdisplaywidth(l2) <= w, 'fits ' .. w)
   end
   eq(#audit.row_lines(long, 400), 1, 'one line when it fits')
+  -- Review 2 R2-2: a rule row is cut at the width, as before.
+  local rule_e = { head = { type = 'rule', action = 'save', time = '2026-12-22T07:30:00Z',
+    after = { id = 'P3', kind = string.rep('asks whether to go on ', 4), reply = string.rep('Yes, go on. ', 6) } } }
+  for _, w in ipairs(WIDTHS) do
+    local parts = audit.row_lines(rule_e, w)
+    eq(#parts, 1, 'a rule row stays one line at ' .. w)
+    check(vim.fn.strdisplaywidth(parts[1][1]) <= w and parts[1][1]:find('…$'), 'cut at ' .. w .. ': ' .. parts[1][1])
+  end
 end)
 
 case('U16: S1 is tagged built-in in the rules view and the inbox; rules come in their lists', function()

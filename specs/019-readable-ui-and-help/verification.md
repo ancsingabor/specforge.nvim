@@ -2,7 +2,7 @@
 
 **Feature** 019-readable-ui-and-help · [Specification](spec.md) · [Tasks](tasks.md) · [Validation guide](quickstart.md)
 
-**Status:** implemented, with the dogfooding fixes; D1 and D3 passed; D2, D4, D5 and D7 pending; Review 1 done on `76cfa05` (accept with fixes; 4 blockers); its findings fixed; Review 2 pending.
+**Status:** implemented, with the dogfooding fixes; D1–D5 passed; Review 1 done on `76cfa05` (accept with fixes; 4 blockers); its findings fixed; Review 2 done on `9dd11ca` (accept with fixes; its three findings fixed); D7 pending.
 
 ## Automated checks (2026-12-21, working tree on top of 344dd66)
 
@@ -74,10 +74,10 @@ Assertions on the old wording were updated, none removed (FR-032):
 | Step | What | Result |
 | --- | --- | --- |
 | D1 | SpecForge and Herdr side by side on the real setup. Preset values today (`ui.TOKENS.dark`): text `#cdd6f4`, subtext0 `#a6adc8`, overlay0 `#6c7086`, surface0 `#313244`, blue `#89b4fa`, mauve `#cba6f7`, teal `#94e2d5`, green `#a6e3a1`, yellow `#f9e2af`, peach `#fab387`, red `#f38ba8`. Record the agreed values. | passed (maintainer, 2026-12-21: the preset values kept as they are) |
-| D2 | Rename a tab by hand in the Herdr TUI. | pending |
+| D2 | Rename a tab by hand in the Herdr TUI. | passed (maintainer, 2026-12-22: `Ctrl+b`, `Shift+T`; the row read `claude · tab 2 "Lovely Tab" · idle` within seconds) |
 | D3 | A real `/speckit-clarify` turn in the inbox. | passed (maintainer, 2026-12-21, with a real Claude turn; it found the two dogfooding fixes below) |
-| D4 | Two SpecForge tabs, judge on for one project; a turn only the judge finds. | pending |
-| D5 | A narrow window (40 columns) and the LazyVim setup. | pending |
+| D4 | Two SpecForge tabs, judge on for one project; a turn only the judge finds. | passed (maintainer, 2026-12-22: a second SpecForge started with `nvim -c SpecForge` in a new tab read `judge: in the specforge tab (show for specforge)`) |
+| D5 | A narrow window (40 columns) and the LazyVim setup. | passed with a note (maintainer, 2026-12-22, a Neovim narrowed to about 45 columns, LazyVim): key hints, separators, the band, choices and the help page fit; the blocked item's `Question (reported by …)` line was cut and is fixed (dogfooding fixes below); the dashboard's header and project rows still run past the edge (known limit) |
 | D6 | Review 1's verifier: only the `?` page, isolated Herdr, synthetic project. | failed at step 2 (Review 1 B2) |
 | D7 | The maintainer's verdict. | pending |
 
@@ -125,10 +125,24 @@ After the Review 1 fixes (2026-12-22): `sh tests/offline.sh` exit 0 (observer 30
 - The send-now step and the overlap warning are `vim.ui.select` prompts, which SpecForge cannot style (N1).
 - A follow reads the whole audit file every 3 s and on each change (N4).
 - `m` on a shared item in a tab without the judge reaches 018's two-Neovim hold limit more easily (N5).
+- At narrow widths the dashboard's header lines and project rows run past the window edge without `…`; they behaved the same before 019, which made only separators, hints, the band and the judge text follow the width (D5). Follow-up: fit or wrap every dashboard row.
 
 ## Review 2
+
+### Review 2 (2026-12-22, independent agent, the last one): accept with fixes
+
+Tested commit `9dd11ca` (tree clean before and after). Suites: `sh tests/offline.sh` exit 0 (observer 30, reader 55, agents 26, workspaces 20, inbox 11, waiting 16, usage 23, sync 9, start_any 12, judge_rules 25, readable 25; release.sh ok); `sh tests/herdr_live.sh` exit 0 on an isolated Herdr 0.9.5; `SPECFORGE_RUNS=3` of `tests/readable.lua` 25/25. The reviewer ran the 9dd11ca tests against the 76cfa05 code: U15 (B1), U9 (B3) and U6 (B4) fail there; U14 (B2) passed there (R2-1). The L1, L2, L4, N2, N3 and N6 fixes are as described (U18c, U21 with a real restart). Changed older assertions (P6, U4, I2, I5, I6, W1, W4, W5, T2, T8, T11) are wording only; none removed.
+
+| ID | Class | Finding | Decision and fix |
+| --- | --- | --- | --- |
+| R2-1 | Blocker (Review 2 rule) | B2 had no regression test: U14 only compared the README with `QUICK_START`, so it passed on 76cfa05. | Fixed: U14 checks that step 2 names `vim.g.specforge` and `agent = { kind = '…' }` (and the README matches it). |
+| R2-2 | Limitation (caused by B1) | Rule rows were no longer cut at the window width (`row_lines` returned them whole). | Fixed: a rule row is cut with `…` as before. U15 checks it at 80, 60 and 40. |
+| R2-3 | Note (caused by L2) | The dogfooding fixes entry still said a `failed` turn counts as decided after a restart. | Fixed: only `not_waiting` counts as decided; a `failed` turn is judged again. |
+
+After the Review 2 fixes (2026-12-22): `sh tests/offline.sh` exit 0 (readable 25/25, every suite passing). There is no third review (constitution VI); the decision is the maintainer's.
 
 ## Dogfooding fixes
 
 - 2026-12-21: the inbox jumped back to the selected item on every redraw (agent polls, judge timer), so the taller question band could not be scrolled. A redraw now keeps the view; `j`/`k` and reopening still place the cursor on the item (U8b).
-- 2026-12-21: a turn the AI judge read but did not list (it answered "not waiting", or it failed while the adapter read no question) left no trace, so a missing inbox item could not be traced. Such a turn now writes a `decision` record with outcome `not_waiting` (code `judge_not_waiting`) or `failed` (the error's code) and the judge's reason. The audit view shows `not listed: …` with the reason, wrapped, on the line below. After a restart the turn counts as decided: it is not judged again and stays hidden. A follower ends its follow on such a record. A re-judge after a rules change that answers "not waiting" still keeps the item and its earlier decision, and writes nothing. `tests/waiting.lua` W5 now counts only the listed items' decision records (U21).
+- 2026-12-21: a turn the AI judge read but did not list (it answered "not waiting", or it failed while the adapter read no question) left no trace, so a missing inbox item could not be traced. Such a turn now writes a `decision` record with outcome `not_waiting` (code `judge_not_waiting`) or `failed` (the error's code) and the judge's reason. The audit view shows `not listed: …` with the reason, wrapped, on the line below. After a restart a `not_waiting` turn counts as decided: it is not judged again and stays hidden (a `failed` one is judged again, Review 1 L2). A follower ends its follow on such a record. A re-judge after a rules change that answers "not waiting" still keeps the item and its earlier decision, and writes nothing. `tests/waiting.lua` W5 now counts only the listed items' decision records (U21).
+- 2026-12-22 (D5): the blocked item's `Question (reported by the agent, adapter: …)` line was cut at narrow widths; it now wraps like the waiting item's status line (Review 1 L4). U2 checks it at 40 columns.

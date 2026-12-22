@@ -522,11 +522,6 @@ local function rule_row(h)
     short(r.kind, 60), short(r.reply, 60))
 end
 
---- An entry's row, and (Feature 019, FR-019, FR-020) its style marks
---- {col_start, col_end, group}: the question in the question style (no
---- band), the reply in SpecForgeReply, judge / policy / auto in
---- SpecForgeJudge, the outcome in SpecForgeOk or SpecForgeWarn, and the
---- rule a judge reply or decision used (`· S1 built-in`).
 --- Dogfooding 019: the judge's reason of a turn it did not list, or nil.
 --- The view shows it whole under the row, so the turn can be traced from
 --- the audit view alone.
@@ -539,6 +534,11 @@ function M.unlisted_reason(e)
   return nil
 end
 
+--- An entry's row, and (Feature 019, FR-019, FR-020) its style marks
+--- {col_start, col_end, group}: the question in the question style (no
+--- band), the reply in SpecForgeReply, judge / policy / auto in
+--- SpecForgeJudge, the outcome in SpecForgeOk or SpecForgeWarn, and the
+--- rule a judge reply or decision used (`· S1 built-in`).
 function M.row_text(e)
   local h = e.head
   if h.type == 'rule' then
@@ -623,8 +623,12 @@ function M.row_lines(e, width)
     end
     return l
   end
-  if vim.fn.strdisplaywidth(text) <= width or not at then
+  if vim.fn.strdisplaywidth(text) <= width then
     return { { text, marks } }
+  end
+  if not at then -- a rule row: cut at the width, as before (Review 2 R2-2)
+    local l = cut(text)
+    return { { l, vim.tbl_filter(function(m) return m[2] <= #l end, marks) } }
   end
   -- Line 1 keeps text[1, split] and the outcome; line 2 the rest, indented.
   -- The place moves down too when line 1 would still be cut.

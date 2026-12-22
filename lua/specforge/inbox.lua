@@ -2156,7 +2156,7 @@ function M._render_view()
       keys[#keys + 1] = { 'f', 'pane' }
     else
       section('Blocked')
-      add('Question (reported by the agent, adapter: ' .. M.adapter_label(it) .. ')')
+      add_wrapped('Question (reported by the agent, adapter: ' .. M.adapter_label(it) .. ')') -- D5
       if not parse then
         add('  (reading…)')
         keys = { { 's', 'skip' }, { 'f', 'pane' } }
