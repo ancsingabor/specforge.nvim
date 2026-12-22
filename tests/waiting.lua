@@ -402,7 +402,12 @@ case('A2: generic, line and claude read_waiting and deliver_reply on synthetic s
     '╰──────────────────────────────────╯',
     '  ? for shortcuts',
   }, '\n'))
-  eq(claude.read_waiting(box), { waiting = true, question = 'Everything passes. Should I continue with the next task?' },
+  local got = claude.read_waiting(box)
+  -- 019 (R5): `turn` is the whole message, for the band only.
+  eq(got.turn, { 'I finished the implementation of the parser.', '',
+    'Everything passes. Should I continue with the next task?' }, 'claude: the turn is the whole message')
+  got.turn = nil
+  eq(got, { waiting = true, question = 'Everything passes. Should I continue with the next task?' },
     'claude: the last paragraph of the message above the box')
   eq(claude.deliver_reply({}, 'yes'), { { text = 'yes' }, { keys = { 'Enter' } } }, 'claude: two steps')
   local summary_box = vim.deepcopy(box)
@@ -429,7 +434,7 @@ case('A2: generic, line and claude read_waiting and deliver_reply on synthetic s
     '  001-wait-a [model | ctx: 11%]',
     '  ⏵⏵ auto mode on (shift+tab to cycle)',
   }, '\n'))
-  eq(claude.read_waiting(recap), { waiting = true, question = 'Done with T001. Should I continue with the next task?' },
+  eq(vim.tbl_extend('force', claude.read_waiting(recap), { turn = vim.NIL }), { waiting = true, turn = vim.NIL, question = 'Done with T001. Should I continue with the next task?' },
     'claude: the recap below the message is not part of it')
   check(not claude.read_waiting(lines('⏺ Should I continue?\n')).waiting, 'claude: no input box')
   check(not claude.read_waiting(lines('Should I continue?\n────\n> \n────')).waiting, 'claude: no ⏺ message')
@@ -484,13 +489,13 @@ case('W1: waiting and blocked items listed, oldest first, with every field; upda
   check(has('  ? codex · 003-a · '), 'dashboard ? line')
   open_inbox(P[1])
   check(view_has('> ? codex · ' .. vim.fs.basename(A) .. ' / 003-a · '), 'inbox view header')
-  check(view_has('Waiting for a reply (reported by the agent, read by: generic adapter)'), 'waiting heading')
+  check(view_has('Waiting for a reply · read by: generic adapter'), 'waiting heading') -- 019 wording
   check(view_has('  I finished the implementation. Should I start with the tests?'), 'question shown')
-  check(view_has('Keys: t reply · s skip · f open pane'), 'key line')
+  check(view_has('\n[t] reply  [s] skip  [f] pane'), 'key line') -- 019: ui.keys
   wait_until(function()
     return view_has('  build output')
   end, 2000, 'recent output above the question')
-  check(view_has('Recent output (not stored)'), 'recent output heading')
+  check(view_has('──── Agent output (not stored) ─'), 'recent output heading') -- 019: a separator
   key('1')
   check(noted('this agent is waiting for a reply; press t') == 1, '1 on a waiting item')
   eq(#F.all_inputs(), 0, 'nothing sent')
@@ -931,47 +936,67 @@ case('W5: show mode marks what the judge would do; nothing is sent; y accepts; r
   -- Case 1's lines.
   local w1 = waiting(P[1])
   open_inbox(P[1])
-  check(view_has('Waiting for a reply (reported by the agent, read by: fake judge)'), 'read by the judge\n' .. view_text())
-  check(view_has('Judge (show only): would reply with S1 "Yes, continue with the next task'), 'would reply line')
-  check(view_has('  rule S1: asks only whether to continue with the planned work'), 'rule line')
-  check(view_has('  reason (from fake, derived): fits S1'), 'reason line')
-  check(view_has('facts: phase Task list present · tasks 1/3 done · next task T002 Add the audit filter · input box '
+  -- 019 (FR-017, FR-018): the judge's part, wrapped under its separator.
+  local joined = view_text():gsub('\n    ', ' ')
+  local function jhas(x)
+    return joined:find(x, 1, true) ~= nil
+  end
+  check(view_has('Waiting for a reply · read by: fake judge'), 'read by the judge\n' .. view_text())
+  check(view_has('──── Judge ─'), 'judge part')
+  check(jhas('  show · would reply with S1 built-in "Yes, continue with the next task'), 'would reply line\n' .. view_text())
+  check(jhas('  rule S1 built-in: asks only whether to continue with the planned work'), 'rule line')
+  check(jhas('  reason (from fake, derived): fits S1'), 'reason line')
+  check(jhas('facts: phase Task list present · tasks 1/3 done · next task T002 Add the audit filter · input box '
     .. 'unknown'), 'facts line\n' .. view_text())
-  check(view_has('Keys: t reply · y accept · m save as rule · s skip · f open pane'), 'keys line')
+  check(view_has('\n[t] reply  [y] accept  [m] rule  [s] skip  [f] pane'), 'keys line')
   -- Feature 008 (U3): the question is a band; the judge's lines and keys are plain.
   do
     local ui = require('specforge.ui')
     local buf = inbox._view.buf
+    -- 019: every group on a line (the band and the bars are separate marks).
     local styled = {}
     for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, ui.NS, 0, -1, { details = true })) do
-      styled[m[2]] = m[4].line_hl_group or m[4].hl_group
+      local g = m[4].line_hl_group or m[4].hl_group
+      if g then
+        styled[m[2]] = styled[m[2]] or {}
+        styled[m[2]][g] = true
+      end
     end
     local q = 0
     for i, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+      local st = styled[i - 1] or {}
       if l:find(CONTQ, 1, true) or l:find('^  CASE1') then
-        eq(styled[i - 1], 'SpecForgeQuestion', 'waiting question band: ' .. l)
+        eq(st, { SpecForgeQuestion = true }, 'waiting question band: ' .. l)
         q = q + 1
-      elseif l:find('^Judge') or l:find('^  rule ') or l:find('^  reason') or l:find('^Keys:')
-        or l:find('^Waiting for a reply') or l:find('facts:', 1, true) then
-        eq(styled[i - 1], nil, 'SpecForge line plain: ' .. l)
+      elseif l:find('^Waiting for a reply') then
+        eq(st, {}, 'SpecForge line plain: ' .. l)
+      elseif l:find('^  rule ') or l:find('^  reason') or l:find('facts:', 1, true) then
+        st.SpecForgeJudgeLabel, st.SpecForgeJudge, st.SpecForgeBuiltin = nil, nil, nil
+        eq(st, {}, 'judge line: labels and judge words only: ' .. l)
+      elseif l:find('^%[t%]') then
+        st.SpecForgeKey, st.SpecForgeKeyAction = nil, nil
+        eq(st, {}, 'key line: keys only: ' .. l)
       elseif l:find('^[> ] %? ') then
-        eq(styled[i - 1], 'SpecForgeAgentWaiting', 'waiting mark: ' .. l)
+        eq(st, { SpecForgeAgentWaiting = true }, 'waiting mark: ' .. l)
       end
     end
     check(q >= 1, 'question line found\n' .. view_text())
   end
   open_inbox(P[8])
-  check(view_has('Judge (show only): asks you — no rule fits'), 'asks line')
+  check(view_has('  show · asks you — no rule fits'), 'asks line') -- 019 wording
   check(view_has('  suggested kind (derived): fake kind'), 'suggested kind')
   open_inbox(P[3])
-  check(view_has('question not read — press f to see the pane'), 'question not read')
+  check(view_has('question not read · [f] pane'), 'question not read (019 key hint)')
   open_inbox(P[5])
   key('y')
   check(noted('Nothing to accept: the judge leaves this one to you (every task in tasks.md is done). Press t to reply.')
     == 1, 'y without a proposal says why')
   -- Nothing sent by the judge; one decision record per item.
   eq(#F.all_inputs(), 0, 'nothing sent')
-  local decisions = records({ type = 'decision' })
+  -- Dogfooding 019: turns the judge did not list have their own records.
+  local decisions = vim.tbl_filter(function(r)
+    return r.judge.outcome ~= 'not_waiting' and r.judge.outcome ~= 'failed'
+  end, records({ type = 'decision' }))
   eq(#decisions, #plan, 'one decision record per item')
   for _, r in ipairs(decisions) do
     check(r.item == 'waiting' and r.judge.mode == 'show' and r.judge.judge == 'fake', 'decision fields')
@@ -1461,8 +1486,8 @@ case('W10: a reply the judge left to you becomes a rule; the rules view edits it
     vim.wait(50)
   end
   local view = table.concat(vim.api.nvim_buf_get_lines(rules._view.buf, 0, -1, false), '\n')
-  check(view:find('Shared\n  S1 (built-in) ✓ plan  ' .. rules.STARTER.kind, 1, true) ~= nil,
-    'the shared section\n' .. view)
+  check(view:find('──── Built-in ─', 1, true) and view:find('\n  S1 built-in ✓ plan  ' .. rules.STARTER.kind, 1, true) ~= nil,
+    'the built-in section (019)\n' .. view)
   check(view:find('  P1 ✓       ' .. KIND .. ' → "Use scratch-a.txt."', 1, true) ~= nil, 'the project section')
   act('e', 'asks which scratch file to use')
   eq(rules.find(A, 'P1').kind, 'asks which scratch file to use', 'kind edited')
@@ -1648,7 +1673,7 @@ case('W9: judge decisions, replies and rule changes recorded and shown; 006 and 
     'rule row')
   check(audit_text():find('rule · P1 disabled', 1, true) ~= nil, 'disable row')
   check(audit_text():find('refused: question_changed', 1, true) ~= nil, 'refused row')
-  check(audit_text():find('→ judge (show)  proposed S1', 1, true) ~= nil, 'proposal row')
+  check(audit_text():find('→ judge (show)  proposed · S1 built-in', 1, true) ~= nil, 'proposal row (019: the rule tag)')
   check(audit_text():find('asked: no rule fits', 1, true) ~= nil, 'asked row')
   check(audit_text():find('"Old question?" → policy (show)  proposed', 1, true) ~= nil, 'first-version row kept')
   check(audit_text():find('→ "Yes, continue with the next task in tas…"  auto · ', 1, true) ~= nil,
@@ -1671,7 +1696,10 @@ case('W9: judge decisions, replies and rule changes recorded and shown; 006 and 
   vim.api.nvim_set_current_win(win)
   press('A')
   check(audit_lines()[1]:find(' · auto only', 1, true) ~= nil, 'header shows auto only')
-  local rows = vim.list_slice(audit_lines(), 4)
+  local rows = {} -- 019: separators between projects are not rows
+  for l in pairs(audit._view.rows) do
+    rows[#rows + 1] = audit_lines()[l]
+  end
   eq(#rows, 1, 'only the automatic reply')
   check(rows[1]:find('auto · ', 1, true) ~= nil, 'the automatic row')
   press('a')

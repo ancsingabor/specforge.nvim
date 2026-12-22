@@ -61,7 +61,14 @@ local function render()
   end
   add(string.format('SpecForge vocabulary — %s (%s) · derived explanations, read-only',
     languages.name(S.language) or S.language, S.language))
-  add('[j/k] move  [Enter] open source  [q] close')
+  -- Feature 019 (FR-015): the hint line from ui.VIEW_KEYS.
+  local ui = require('specforge.ui')
+  local win = vim.fn.bufwinid(S.buf)
+  local kl, km = ui.keys(ui.VIEW_KEYS.Vocabulary, win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns)
+  local marks = ui.shift(km, #lines)
+  for _, l in ipairs(kl) do
+    add(l)
+  end
   add('')
   if #S.groups == 0 then
     add('No saved explanations in this language yet. Press K on a word in a spec or plan.')
@@ -93,6 +100,7 @@ local function render()
   end
   vim.bo[S.buf].modifiable = true
   vim.api.nvim_buf_set_lines(S.buf, 0, -1, false, lines)
+  ui.apply(S.buf, marks)
   vim.bo[S.buf].modifiable = false
   vim.bo[S.buf].modified = false
   S.rows, S.heads = rows, heads

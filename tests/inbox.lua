@@ -466,12 +466,12 @@ test('I2: opening an item shows question, choices and 15 context lines; context 
   end, 2000, 'generic item')
   check(view_has('Waiting for approval') and view_has('(question could not be read — press f to answer in the pane)'),
     'generic item')
-  check(not view_has('Recent output'), 'no screen text for a question that was not read')
+  check(not view_has('Agent output'), 'no screen text for a question that was not read')
   key('j')
   wait_until(function()
     return view_has('adapter: line') and view_has('ctx line 60')
   end, 2000, 'second item with its context')
-  check(view_has('  1  yes') and view_has('Keys: 1–2 answer · t text · s skip · f open pane'), 'line item details')
+  check(view_has('  1  yes') and view_has('[1-2] answer  [t] reply  [s] skip  [f] pane'), 'line item details') -- 019: ui.keys
   key('j')
   wait_until(function()
     return view_has('adapter: claude') and view_has('ctx line 60')
@@ -479,8 +479,8 @@ test('I2: opening an item shows question, choices and 15 context lines; context 
   check(view_has('Question (reported by the agent, adapter: claude)'), 'labelled as reported by the agent')
   check(view_has('  Do you want to proceed?'), 'question')
   check(view_has("  2  Yes, and don't ask again for git push commands"), 'numbered choices')
-  check(view_has('Keys: 1–3 answer · s skip · f open pane'), 'key hint')
-  check(view_has('Recent output (not stored)'), 'context marked')
+  check(view_has('[1-3] answer  [s] skip  [f] pane'), 'key hint') -- 019: ui.keys
+  check(view_has('──── Agent output (not stored) ─'), 'context marked') -- 019: a separator
   -- The 15 lines just above the question on the visible screen: 12
   -- context lines, the spinner, a blank and the box's top.
   check(not view_has('ctx line 48 ') and view_has('ctx line 49 ') and view_has('ctx line 60 '),
@@ -793,7 +793,7 @@ test('I6: no adapter, a preset turned off, an unread screen and a raising adapte
     open_inbox(C)
     check(view_has('adapter: generic') and view_has('(question could not be read — press f to answer in the pane)'),
       'claude turned off: generic')
-    check(view_has('Keys: s skip · f open pane'), 'only skip and open the pane')
+    check(vim.tbl_contains(vim.split(view_text(), '\n'), '[s] skip  [f] pane'), 'only skip and open the pane\n' .. view_text()) -- 019: the item's key line
     for _, id in ipairs({ C, L, G }) do
       inbox._view.sel = id
       inbox._render_view()
@@ -1003,7 +1003,7 @@ test('I8: one entry per answer with every field; secrets and escapes never store
   vim.api.nvim_set_current_win(vim.fn.bufwinid(av.buf))
   press('a')
   check(audit_text():find('filter: all  · unreadable lines: 1', 1, true), 'unreadable line counted')
-  local rows = #vim.api.nvim_buf_get_lines(av.buf, 0, -1, false) - 3
+  local rows = vim.tbl_count(av.rows) -- 019: separators between projects are not rows
   eq(rows, 4, 'four rows when unfiltered')
   -- An audit folder that cannot be written: nothing is sent.
   reblock(C)
@@ -1088,7 +1088,7 @@ test('U3: the question is a band, agent text is soft, SpecForge text is plain; b
   reblock(C)
   open_inbox(C)
   wait_until(function()
-    return view_has('Recent output') and view_has('Keys: x pretend')
+    return view_has('Agent output') and view_has('Keys: x pretend')
   end, 3000, 'context read\n' .. view_text())
   local buf = inbox._view.buf
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
@@ -1099,7 +1099,7 @@ test('U3: the question is a band, agent text is soft, SpecForge text is plain; b
       qhead = i - 1
     elseif l == 'Choices' then
       choices = i - 1
-    elseif l:find('^Keys: 1') then
+    elseif l:find('^%[1%-') then -- 019: the key line from ui.keys
       keys = i - 1
     end
   end
@@ -1107,19 +1107,31 @@ test('U3: the question is a band, agent text is soft, SpecForge text is plain; b
   check(choices - qhead > 3, 'the question wraps over several lines\n' .. view_text())
   for l = qhead + 1, choices - 1 do
     eq(groups_on(marks, l), { 'SpecForgeQuestion' }, 'question line ' .. l .. ' is a band')
-    check(marks[l][1].whole, 'whole line')
+    local whole = false
+    for _, m in ipairs(marks[l]) do
+      whole = whole or m.whole
+    end
+    check(whole, 'whole line')
   end
-  for _, l in ipairs({ 0, 1, qhead, choices, keys }) do
+  for _, l in ipairs({ 0, qhead, choices }) do
     eq(groups_on(marks, l), {}, 'SpecForge line ' .. l .. ' plain: ' .. lines[l + 1])
   end
-  for l = choices + 1, keys - 1 do
+  -- 019 (FR-015): key lines carry only the key and action styles.
+  for _, l in ipairs({ 1, keys }) do
+    for _, g in ipairs(groups_on(marks, l)) do
+      check(g == 'SpecForgeKey' or g == 'SpecForgeKeyAction', 'key line ' .. l .. ': ' .. g)
+    end
+  end
+  for l = choices + 1, keys - 2 do -- 019: an empty line before the key line
     eq(groups_on(marks, l), { 'SpecForgeAgentText' }, 'choice ' .. lines[l + 1])
     eq(marks[l][1].col, #'  1  ', 'the choice text, not its number')
   end
   local saw_fake_keys = false
   for i, l in ipairs(lines) do
-    if l:find('Recent output', 1, true) then
-      eq(groups_on(marks, i - 1), {}, 'the Recent output heading is plain')
+    if l:find('Agent output', 1, true) then
+      for _, g in ipairs(groups_on(marks, i - 1)) do -- 019: a separator
+        check(g == 'SpecForgeSection' or g == 'SpecForgeRule', 'the Agent output separator: ' .. g)
+      end
     elseif l:find('ctx line') or l:find('Keys: x pretend', 1, true) then
       eq(groups_on(marks, i - 1), { 'SpecForgeAgentText' }, 'context ' .. l)
       saw_fake_keys = saw_fake_keys or l:find('Keys: x', 1, true) ~= nil
@@ -1140,12 +1152,15 @@ test('U3: the question is a band, agent text is soft, SpecForge text is plain; b
         and l:find('^  ! ') and dm[i - 1] then
         local got = {}
         for _, m in ipairs(dm[i - 1]) do
-          got[m.group] = { m.col, m.end_col }
+          if m.group then -- 019: the bar ▌ is virtual text, without a group
+            got[m.group] = { m.col, m.end_col }
+          end
         end
-        if got.SpecForgeQuestion and got.SpecForgeQuestion[1] == 2 + qcol then
+        -- 019 (FR-003): the excerpt line is a band (line highlight).
+        if got.SpecForgeQuestion and got.SpecForgeQuestion[1] == 0 then
           n = n + 1
           eq(got.SpecForgeAgentBlocked, { 2, 3 }, 'dashboard mark styled')
-          eq(got.SpecForgeQuestion[2], math.min(2 + qend, #l), 'the excerpt only, cut to the line')
+          local _ = qend
           check(vim.tbl_count(got) == 2, 'nothing else styled: ' .. l)
         end
       end

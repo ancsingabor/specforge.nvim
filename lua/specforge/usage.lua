@@ -20,7 +20,8 @@ M.OUTCOMES = { 'succeeded', 'timed out', 'failed', 'cancelled' }
 M.FIELDS = { 'in', 'out', 'cr', 'cw' }
 M.NO_PROJECT = '' -- by_project key of calls with no project
 M.HEADER = "SpecForge model calls: SpecForge's own calls only (brief, explanations, judge), not coding agents"
-M.KEYS_LINE = 'r refresh · C clear all records · q close'
+-- Feature 019 (FR-015): the hint line, from ui.VIEW_KEYS.
+M.KEYS_LINE = require('specforge.ui').hint_text(require('specforge.ui').VIEW_KEYS.Usage)
 M.EMPTY = 'No SpecForge model calls have been recorded yet.'
 
 local KIND_SET, OUTCOME_SET = {}, {}
@@ -448,10 +449,19 @@ local function period_lines(title, p)
 end
 
 --- The view's lines for the current cache (pure apart from the read).
-function M.lines(now)
+--- The view's lines and (Feature 019) marks, at `width` (default: no limit).
+--- Each period is a part under its own separator.
+function M.lines(now, width)
+  local ui = require('specforge.ui')
   now = now or os.time()
+  width = width or 120
   local c = M.read()
-  local lines = { M.HEADER, M.KEYS_LINE, '' }
+  local marks = {}
+  local lines = { M.HEADER }
+  local kl, km = ui.keys(ui.VIEW_KEYS.Usage, width)
+  ui.shift(km, #lines, marks)
+  vim.list_extend(lines, kl)
+  lines[#lines + 1] = ''
   if c.error then
     lines[#lines + 1] = 'Usage records could not be read: ' .. c.error
     lines[#lines + 1] = ''
@@ -465,29 +475,35 @@ function M.lines(now)
     local day = function(x)
       return os.date('%Y-%m-%d', x)
     end
-    vim.list_extend(lines, period_lines(string.format('Today  (%s)', day(t.today0)), t.today))
-    lines[#lines + 1] = ''
-    vim.list_extend(lines, period_lines(string.format('Last 7 days  (%s – %s)', day(t.week0), day(t.today0)), t.week))
-    lines[#lines + 1] = ''
-    vim.list_extend(lines, period_lines(string.format('All time  (since %s)', day(t.first)), t.all))
+    local function period(title, p)
+      local pl = period_lines(title, p)
+      ui.section(lines, marks, pl[1], width, { top = lines[#lines] == '' })
+      vim.list_extend(lines, vim.list_slice(pl, 2))
+    end
+    period(string.format('Today  (%s)', day(t.today0)), t.today)
+    period(string.format('Last 7 days  (%s – %s)', day(t.week0), day(t.today0)), t.week)
+    period(string.format('All time  (since %s)', day(t.first)), t.all)
   end
   if c.unreadable > 0 then
     lines[#lines + 1] = ''
     lines[#lines + 1] = string.format('%s records could not be read and are not counted.', group_digits(c.unreadable))
   end
-  return lines
+  return lines, marks
 end
 
 function M.render()
   if not view_open() then
     return
   end
-  local ok, lines = pcall(M.lines)
+  local win = vim.fn.bufwinid(V.buf)
+  local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
+  local ok, lines, marks = pcall(M.lines, nil, width)
   if not ok then
-    lines = { M.HEADER, M.KEYS_LINE, '', 'Usage records could not be read: ' .. tostring(lines) }
+    lines, marks = { M.HEADER, M.KEYS_LINE, '', 'Usage records could not be read: ' .. tostring(lines) }, {}
   end
   vim.bo[V.buf].modifiable = true
   vim.api.nvim_buf_set_lines(V.buf, 0, -1, false, lines)
+  require('specforge.ui').apply(V.buf, marks)
   vim.bo[V.buf].modifiable = false
   vim.bo[V.buf].modified = false
 end
@@ -569,6 +585,8 @@ function M.open()
   for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no', list = false }) do
     vim.api.nvim_set_option_value(opt, val, { scope = 'local', win = win })
   end
+  require('specforge.ui').view_window(win)
+  require('specforge.ui').on_resize(buf, M.render) -- Feature 019 (R6)
   M.render()
   return buf
 end

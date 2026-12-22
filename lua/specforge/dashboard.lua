@@ -39,11 +39,6 @@ local layout = require('specforge.layout')
 
 local M = {}
 
--- Two lines, so a normal window shows every key (dogfooding 006 F1).
-local HINTS = {
-  '[j/k] move  [Enter] expand/open  [n] new feature  [w] workspace  [A] agent  [X] close ws  [f] focus agent',
-  '[i] inbox  [L] audit  [R] rules  [U] usage  [a] add  [d] discover  [r] refresh  [x] remove  [v] vocabulary  [?] colours  [q] close',
-}
 local MAX_MESSAGES = 40
 
 -- How an agent was placed (Feature 004 FR-002), as the agent row says it.
@@ -286,12 +281,14 @@ local function herdr_line_marks()
     return line, marks
   elseif h.status == 'uncertain' then
     local line = string.format('Herdr %s · UNCERTAIN — %s', v, agents.sanitize(h.reason))
+    local at = #string.format('Herdr %s · ', v)
+    local warn = { at, at + #'UNCERTAIN —', ui.WARN } -- Feature 019 (FR-014)
     if h.confirmed_at then
       local word = 'last read ' .. age_text(h.confirmed_at)
       line = line .. ' · '
-      return line .. word, { { #line, #line + #word, ui.STALE } }
+      return line .. word, { warn, { #line, #line + #word, ui.STALE } }
     end
-    return line, {}
+    return line, { warn }
   end
   return string.format('Herdr: %s — %s', h.status, agents.sanitize(h.reason)), {}
 end
@@ -376,16 +373,34 @@ local function agent_summary(path, fid)
 end
 
 --- An agent row's text, and its style marks relative to the text's start
---- (008): the state word, and the dimmed "· Herdr: <label>" suffix when the
---- agent's Herdr workspace is named differently from its feature (FR-016).
+--- (008; Feature 019 row grammar, contracts/ui.md): `<name> · tab <n>
+--- ["<label>"][ · <k> panes] · <state>`, the state word in its style, and
+--- the dimmed "· Herdr: <label>" suffix when the agent's Herdr workspace is
+--- named differently from its feature (FR-016). No raw Herdr IDs (R4).
 local function agent_text(v, tail)
-  local text = string.format('Agent %s (pane %s)  ', agents.sanitize(v.name), agents.sanitize(v.pane_id))
-  local marks = { { #text, #text + #v.state, ui.state_group(v.state) } }
+  local name = agents.sanitize(v.name)
+  local marks = { { 0, #name, ui.PANE } }
+  local text = name .. ' · '
+  -- A Herdr-app agent has no Herdr TUI tab; its row ends with "· app".
+  if not agents.is_app(v) then
+    local tab = 'tab ' .. (v.tab_number and tostring(v.tab_number) or '?')
+    if v.tab_label then
+      tab = tab .. ' "' .. v.tab_label .. '"'
+    end
+    marks[#marks + 1] = { #text, #text + #tab, ui.TAB }
+    text = text .. tab
+    if v.tab_panes and v.tab_panes > 1 then
+      text = text .. ' · ' .. v.tab_panes .. ' panes'
+    end
+    text = text .. ' · '
+  end
+  marks[#marks + 1] = { #text, #text + #v.state, ui.state_group(v.state) }
   text = text .. v.state
   if v.status_text then
     text = text .. '  "' .. agents.sanitize(v.status_text) .. '" (agent-reported)'
   end
   if rows_uncertain() then
+    marks[#marks + 1] = { #text + 2, #text + 2 + #'UNCERTAIN —', ui.WARN }
     text = text .. '  UNCERTAIN — ' .. uncertain_reason()
   end
   if v.workspace_label and v.workspace_label ~= v.feature then
@@ -429,28 +444,38 @@ local function feature_status(path, fid)
   return workspaces.status(repo, fid, S.herdr.snapshot, S.order)
 end
 
---- The Workspace row of a feature (contracts/dashboard.md, Lines).
+--- The Workspace row of a feature (contracts/dashboard.md, Lines; Feature
+--- 019 row grammar: `workspace "<label>" · …`, no raw IDs), and its marks.
 workspace_text = function(path, fid)
   if not herdr_live() then
-    return 'Workspace: not observed (' .. herdr_line() .. ')'
+    return 'workspace: not observed (' .. herdr_line() .. ')', {}
   end
   local repo = S.repos[path]
   if repo and repo.error then
-    return 'Workspace: ' .. agents.sanitize(repo.error)
+    return 'workspace: ' .. agents.sanitize(repo.error), {}
   end
   local st = feature_status(path, fid)
   if not st then
-    return 'Workspace: reading Git…'
+    return 'workspace: reading Git…', {}
   end
-  local text
+  local text, marks = nil, {}
   if st.summary == 'none' then
-    text = 'Workspace — none (press w to open one)'
+    local hint, hm = ui.keys({ { 'w', 'workspace' } })
+    text = 'workspace — none ('
+    for _, m in ipairs(ui.cols(hm, #text)) do
+      marks[#marks + 1] = m
+    end
+    text = text .. hint[1] .. ')'
   else
     local parts = {}
+    local head = 'workspace'
     if st.workspace then
       local label = agents.sanitize(st.workspace.label)
-      parts[#parts + 1] = agents.sanitize(st.workspace.workspace_id) .. (label ~= '' and (' "' .. label .. '"') or '')
+      if label ~= '' then
+        head = 'workspace "' .. label .. '"'
+      end
     end
+    marks[1] = { 0, #head, ui.WORKSPACE }
     if st.worktree then
       parts[#parts + 1] = agents.sanitize(workspaces.home_short(st.worktree))
     end
@@ -460,9 +485,14 @@ workspace_text = function(path, fid)
     if st.summary == 'complete' then
       parts[#parts + 1] = 'complete'
     else
-      parts[#parts + 1] = 'missing: ' .. workspaces.part_text(st.missing) .. ' (press w)'
+      parts[#parts + 1] = 'missing: ' .. workspaces.part_text(st.missing) .. ' ([w] workspace)'
     end
-    text = 'Workspace ' .. table.concat(parts, ' · ')
+    text = head .. ' · ' .. table.concat(parts, ' · ')
+    local at = text:find('([w] workspace)', 1, true)
+    if at then
+      marks[#marks + 1] = { at, at + 3, ui.KEY }
+      marks[#marks + 1] = { at + 4, at + 13, ui.KEY_ACTION }
+    end
   end
   if st.mismatch then
     text = text .. ' · ⚠ Spec Kit current feature is ' .. agents.sanitize(st.mismatch) .. ', not specs/' .. fid
@@ -470,8 +500,96 @@ workspace_text = function(path, fid)
   if st.label_mismatch then
     text = text .. ' · ⚠ feature tag "' .. agents.sanitize(st.label_mismatch) .. '" does not match branch ' .. fid
   end
-  return text
+  return text, marks
 end
+
+--- Feature 019 (FR-021, research R9): where the judge runs, per registered
+--- project with the judge on, grouped: "judge: here (show for a) · in the
+--- <label> tab (auto for b) · not started for c (starts at the next
+--- finished turn)". nil when the judge is off everywhere.
+local function judge_where(main)
+  local h = require('specforge.judgelock').holder(main)
+  if not h then
+    return 'not_started'
+  elseif h.mine then
+    return 'here'
+  end
+  local snap = S.herdr and S.herdr.snapshot
+  if h.pane_id and snap then
+    local ws
+    for _, p in ipairs(snap.panes or {}) do
+      if p.pane_id == h.pane_id then
+        ws = p.workspace_id
+      end
+    end
+    for _, w in ipairs(ws and snap.workspaces or {}) do
+      if w.workspace_id == ws then
+        local label = agents.sanitize(w.label, agents.WORKSPACE_LABEL_MAX)
+        return { tab = label ~= '' and label or nil, pid = h.pid }
+      end
+    end
+  end
+  return { pid = h.pid }
+end
+M._judge_where = judge_where
+
+local function where_text(w)
+  if w == 'here' then
+    return 'here'
+  elseif w == 'not_started' then
+    return 'not started'
+  elseif w.tab then
+    return 'in the ' .. w.tab .. ' tab'
+  end
+  return 'in another SpecForge (PID ' .. tostring(w.pid) .. ')'
+end
+
+local function judge_header()
+  local okp, policy = pcall(require, 'specforge.policy')
+  if not okp then
+    return nil
+  end
+  local groups, order, seen = {}, {}, {}
+  local elsewhere = {}
+  for _, path in ipairs(S.order) do
+    local repo = S.repos[path]
+    local main = type(repo) == 'table' and repo.main_checkout or path
+    if not seen[main] then
+      seen[main] = true
+      local mode = policy.mode_for(main, main)
+      if mode ~= 'off' then
+        local w = judge_where(main)
+        local key = where_text(w)
+        if not groups[key] then
+          groups[key] = { w = w, list = {} }
+          order[#order + 1] = key
+        end
+        table.insert(groups[key].list, mode .. ' for ' .. name_of(main))
+        if type(w) == 'table' then
+          elsewhere[main] = w.pid
+        end
+      end
+    end
+  end
+  S.judge_elsewhere = elsewhere
+  if #order == 0 then
+    return nil
+  end
+  local parts = {}
+  for _, key in ipairs(order) do
+    local g = groups[key]
+    if g.w == 'not_started' then
+      local names = vim.tbl_map(function(x)
+        return (x:gsub('^%S+ for ', ''))
+      end, g.list)
+      parts[#parts + 1] = 'not started for ' .. table.concat(names, ', ') .. ' (starts at the next finished turn)'
+    else
+      parts[#parts + 1] = key .. ' (' .. table.concat(g.list, ', ') .. ')'
+    end
+  end
+  return 'judge: ' .. table.concat(parts, ' · ')
+end
+M._judge_header = judge_header
 
 ---------------------------------------------------------------------------
 -- Feature 010: the project tree (contracts/dashboard-tree.md)
@@ -706,13 +824,48 @@ local function build()
     text = text .. ' · agents: '
     return text .. counts, shift(cmarks, #text)
   end
+  local win = S.buf and vim.fn.bufwinid(S.buf) or -1
+  local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
+  -- Feature 019 (FR-001): a part under a titled separator, one empty line
+  -- around it. Separator lines have no row, so j/k skip them.
+  local function part(title)
+    if #lines > 0 and lines[#lines] ~= '' then
+      add('')
+    end
+    local l, m = ui.separator(title, width)
+    add(l, nil, ui.cols(m))
+    add('')
+  end
+  --- Lines from a helper (ui.keys, …) with their marks.
+  local function add_all(ls, ms)
+    for i, l in ipairs(ls) do
+      local lm = {}
+      for _, m in ipairs(ms or {}) do
+        if m.line == i - 1 then
+          lm[#lm + 1] = { m.col_start, m.col_end, m.group }
+        end
+      end
+      add(l, nil, lm)
+    end
+  end
   add('SpecForge — Spec Kit projects (read-only)')
-  for _, h in ipairs(HINTS) do
-    add(h)
+  -- Feature 019 (FR-015): the hints from ui.VIEW_KEYS, two groups.
+  for _, g in ipairs(ui.VIEW_KEYS.Dashboard) do
+    add_all(ui.keys(g, width))
   end
   do
     local hl, hlm = herdr_line_marks()
     add(hl, nil, hlm)
+  end
+  -- Feature 019 (FR-021): where the judge runs.
+  do
+    local jt = judge_header()
+    if jt then
+      for i, l in ipairs(ui.wrap(jt, width, '', '  ')) do
+        local _ = i
+        add(l, nil, { { 0, #l, ui.JUDGE } })
+      end
+    end
   end
   -- Feature 013 (contracts/usage-view.md): today's SpecForge model calls.
   do
@@ -758,8 +911,6 @@ local function build()
   local waiting = herdr_live() and inbox.items() or {}
   local policy = package.loaded['specforge.policy']
   local replied = herdr_live() and policy and policy.recent_replies() or {}
-  local win = S.buf and vim.fn.bufwinid(S.buf) or -1
-  local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
   local function fit(l)
     if vim.fn.strdisplaywidth(l) > width then
       return vim.fn.strcharpart(l, 0, math.max(1, width - 1)) .. '…'
@@ -767,14 +918,16 @@ local function build()
     return l
   end
   if #waiting > 0 or #replied > 0 then
-    add(string.format('Inbox (%d)', #waiting))
+    part(string.format('Inbox (%d)', #waiting))
     for _, it in ipairs(waiting) do
-      local text, qcol, qend = inbox.line_for(it)
+      local text, qcol = inbox.line_for(it)
       local lmarks = { { 2, 2 + #inbox.mark(it), inbox.mark_group(it) } }
+      local shown = fit('  ' .. text)
+      add(shown, { kind = 'inbox', id = 'i:' .. it.pane_id, pane_id = it.pane_id }, lmarks)
       if qcol then
-        lmarks[2] = { 2 + qcol, 2 + qend, ui.QUESTION }
+        -- Feature 019 (FR-003): the excerpt line carries the band and its bar.
+        marks[#marks + 1] = { line = #lines - 1, band = true, bar = '▌', bar_group = ui.QUESTION_BAR }
       end
-      add(fit('  ' .. text), { kind = 'inbox', id = 'i:' .. it.pane_id, pane_id = it.pane_id }, lmarks)
     end
     for i, r in ipairs(replied) do
       if i > 3 then
@@ -782,11 +935,16 @@ local function build()
       end
       local secs = math.floor((vim.uv.now() - r.time) / 1000)
       local age = secs < 60 and (secs .. 's') or (math.floor(secs / 60) .. 'm')
-      add(fit(string.format('  Judge replied to %s (%s) with %s %s ago', r.agent or 'agent', agents.sanitize(r.feature),
-        agents.sanitize(r.rule or '?'), age)))
+      local head = string.format('  Judge replied to %s (%s) with ', r.agent or 'agent', agents.sanitize(r.feature))
+      local id, rm = ui.rule_ref(agents.sanitize(r.rule or '?'))
+      local lm = { { 2, 7, ui.JUDGE }, { #head, #head + #agents.sanitize(r.rule or '?'), ui.JUDGE } }
+      for _, m in ipairs(ui.cols(rm, #head)) do
+        lm[#lm + 1] = m
+      end
+      add(fit(head .. id .. ' ' .. age .. ' ago'), nil, lm)
     end
-    add('')
   end
+  part('Projects')
   if #S.order == 0 then
     add('No projects registered. Press a to add a checkout, or d to discover projects under a folder you approve.')
   end
@@ -811,10 +969,12 @@ local function build()
         local cid = 'c:' .. path
         local ctext = string.format('%s    Constitution (project)  %s  %s%s', pad, c.rel, state_text(c),
           S.item_errors[cid] and ('  ERROR: ' .. S.item_errors[cid]) or '')
-        add(ctext, { kind = 'artifact', id = cid, path = path, art = c }, { { #pad + 4, #ctext, ui.DIM } })
+        add(ctext, { kind = 'artifact', id = cid, path = path, art = c }, { { #pad + 4, #ctext, ui.DIM } }) -- constitution stays Dim
       end
       if obs.features_error then
-        add(pad .. '    Features: ' .. (obs.features_retained and 'OUTDATED — ' or 'unavailable — ') .. obs.features_error)
+        local ftext = pad .. '    Features: ' .. (obs.features_retained and 'OUTDATED — ' or 'unavailable — ')
+        add(ftext .. obs.features_error, nil,
+          obs.features_retained and { { #pad + 14, #ftext - 1, ui.WARN } } or nil)
       end
       if note then
         add(pad .. '    ' .. note)
@@ -857,12 +1017,12 @@ local function build()
         if changed_only[f.id] then
           status = status .. ' · changed on this branch'
         end
-        local fmarks = {}
+        local fcol = #head - #f.id - 2
+        local fmarks = { { fcol, fcol + #f.id, ui.FEATURE } } -- Feature 019: a plain id too
         if not rows_uncertain() then
           for _, v in ipairs(feature_agents(path, f.id)) do
             if v.state ~= 'ended' then
-              local col = #head - #f.id - 2
-              fmarks[1] = { col, col + #f.id, ui.FEATURE_ACTIVE }
+              fmarks[1] = { fcol, fcol + #f.id, ui.FEATURE_ACTIVE }
               break
             end
           end
@@ -871,6 +1031,12 @@ local function build()
           local at = (head .. status):find(stale_word, #head + 1, true)
           if at then
             fmarks[#fmarks + 1] = { at - 1, at - 1 + #stale_word, ui.STALE }
+          end
+        end
+        do -- Feature 019 (FR-014): OUTDATED — in the warning style
+          local at = (head .. status):find('OUTDATED —', #head + 1, true)
+          if at then
+            fmarks[#fmarks + 1] = { at - 1, at - 1 + #'OUTDATED —', ui.WARN }
           end
         end
         add(head .. status .. ' · agents: ' .. agent_summary(path, f.id),
@@ -884,10 +1050,11 @@ local function build()
             local aid = 'a:' .. path .. '\0' .. art.rel
             local atext = string.format('%s%-28s %s%s', ipad, art.label .. (art.phase and ' (' .. art.rel:match('[^/]+$') .. ')' or ''),
               state_text(art), S.item_errors[aid] and ('  ERROR: ' .. S.item_errors[aid]) or '')
-            add(atext, { kind = 'artifact', id = aid, path = path, art = art }, { { #ipad, #atext, ui.DIM } })
+            add(atext, { kind = 'artifact', id = aid, path = path, art = art }, { { #ipad, #atext, ui.PHASE_FILE } })
           end
-          add(ipad .. workspace_text(path, f.id),
-            { kind = 'workspace', id = 'w:' .. path .. '\0' .. f.id, path = path, fid = f.id })
+          local wtext, wmarks = workspace_text(path, f.id)
+          add(ipad .. wtext, { kind = 'workspace', id = 'w:' .. path .. '\0' .. f.id, path = path, fid = f.id },
+            shift(wmarks, #ipad))
           if not agents_observed() then
             add(ipad .. 'Agents: not observed (' .. herdr_line() .. ')')
           else
@@ -943,6 +1110,7 @@ local function build()
       if sfrom then
         tmarks[#tmarks + 1] = { #head + sfrom, #head + sto, ui.STALE }
       end
+      tmarks[#tmarks + 1] = { #'▸ ', #'▸ ' + #name_of(path), ui.PROJECT }
       add(text, { kind = 'project', id = pid, path = path }, tmarks)
       if open then
         checkout_body(path, 0, nil)
@@ -964,6 +1132,7 @@ local function build()
         status = status .. ' · ' .. safe(mrepo.error)
       end
       local head = string.format('%s %s  %s  %s  ', open and '▾' or '▸', safe(name_of(main)), safe(main), branch)
+      local pname = safe(name_of(main))
       local text, tmarks = with_rollup(head .. status, vim.list_extend(vim.list_slice(e.members),
         vim.tbl_map(function(m)
           return m.path
@@ -971,6 +1140,7 @@ local function build()
       if sfrom then
         tmarks[#tmarks + 1] = { #head + sfrom, #head + sto, ui.STALE }
       end
+      tmarks[#tmarks + 1] = { #'▸ ', #'▸ ' + #pname, ui.PROJECT }
       -- The synthetic row of an unregistered main checkout has no path:
       -- n uses repo_path, x refuses it (R2.4, R6).
       add(text, e.main_registered and { kind = 'project', id = pid, path = main }
@@ -1024,10 +1194,14 @@ local function build()
         end
         -- Feature 017 (FR-001a): one dimmed line, no marker, no body.
         for _, u in ipairs(unreg) do
-          local utext = string.format('      %s  (not registered) · %d feature%s', safe(name_of(u.path)), #u.own,
+          local utext = string.format('      %s  not registered · %d feature%s · ', safe(name_of(u.path)), #u.own,
             #u.own == 1 and '' or 's')
+          local kl, km = ui.keys({ { 'a', 'add' }, { 'D', 'register_all' } })
+          local umarks = { { 0, #utext, ui.UNREGISTERED } }
+          vim.list_extend(umarks, ui.cols(km, #utext))
+          utext = utext .. kl[1]
           add(utext, { kind = 'unregistered', id = 'u:' .. u.path, path = u.path, main = u.main, own = u.own },
-            { { 0, #utext, ui.UNREGISTERED } })
+            umarks)
         end
         for _, m in ipairs(e.missing) do
           missing_row(m, '    ', main)
@@ -1043,8 +1217,7 @@ local function build()
     end
   end
   if #S.messages > 0 then
-    add('')
-    add('Messages:')
+    part('Messages')
     for _, m in ipairs(S.messages) do
       add('  ' .. m)
     end
@@ -1062,6 +1235,8 @@ local function current_row()
   end
   return S.rows[vim.api.nvim_win_get_cursor(win)[1]]
 end
+
+M._build = build -- Feature 019: timed by tests/readable.lua (T064)
 
 local function render()
   if not is_open() then
@@ -2824,42 +2999,176 @@ end
 -- Opening (T004)
 ---------------------------------------------------------------------------
 
--- The colour legend (`?`): a small float over the dashboard, each sample in
--- its own style, so it also shows what the current theme does with it.
-function M.open_legend()
-  local lines, marks = ui.legend()
-  local width = 0
-  for _, l in ipairs(lines) do
-    width = math.max(width, vim.fn.strdisplaywidth(l))
+-- Feature 019 (R9, contracts/judge-sharing.md "Watches"): while the
+-- dashboard is open, a watch on the judge/ folder renders the header again
+-- (200 ms debounce), and every 3 s the holders named as "elsewhere" are
+-- checked for liveness (a killed holder leaves its files, so no event).
+local function stop_judge_watch()
+  local w = S.judge_watch
+  S.judge_watch = nil
+  if not w then
+    return
   end
+  for _, h in ipairs({ w.event, w.debounce, w.alive }) do
+    if h and not h:is_closing() then
+      pcall(function()
+        h:stop()
+      end)
+      h:close()
+    end
+  end
+end
+M._stop_judge_watch = stop_judge_watch
+
+local function start_judge_watch()
+  stop_judge_watch()
+  local jl = require('specforge.judgelock')
+  local dir = jl.dir()
+  local w = { debounce = vim.uv.new_timer(), alive = vim.uv.new_timer() }
+  S.judge_watch = w
+  local session = S.session
+  local function later()
+    if S.judge_watch ~= w then
+      return
+    end
+    w.debounce:stop()
+    w.debounce:start(200, 0, vim.schedule_wrap(function()
+      if S.judge_watch == w and S.session == session and is_open() then
+        render()
+      end
+    end))
+  end
+  -- The folder is made by the first judge lock, never by the dashboard
+  -- (opening writes nothing); until it exists the 3 s check looks for it.
+  local function watch_dir()
+    if w.event or not vim.uv.fs_stat(dir) then
+      return false
+    end
+    w.event = vim.uv.new_fs_event()
+    if w.event then
+      pcall(function()
+        w.event:start(dir, {}, function()
+          later()
+        end)
+      end)
+    end
+    return true
+  end
+  watch_dir()
+  -- Liveness of the holders named elsewhere: render only when it changed.
+  w.alive:start(3000, 3000, vim.schedule_wrap(function()
+    if S.judge_watch ~= w or not is_open() then
+      return
+    end
+    local changed = watch_dir()
+    for main, pid in pairs(S.judge_elsewhere or {}) do
+      local h = jl.holder(main)
+      if not h or h.pid ~= pid then
+        changed = true
+      end
+    end
+    if changed then
+      render()
+    end
+  end))
+end
+M._start_judge_watch = start_judge_watch
+
+-- Feature 019 (R8, FR-006–FR-009): the help page (`?`): a centred float
+-- with the parts Quick start, Keys, Colours and Words. `]]` / `[[` jump
+-- between parts; q, ? and Esc close it.
+function M.open_help()
   local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].buftype = 'nofile'
   vim.bo[buf].bufhidden = 'wipe'
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-  vim.bo[buf].modifiable = false
-  ui.apply(buf, marks)
-  local host = dashboard_win() or 0
-  local hw, hh = vim.api.nvim_win_get_width(host), vim.api.nvim_win_get_height(host)
-  local w, h = math.min(width + 2, math.max(hw - 4, 20)), math.min(#lines, math.max(hh - 2, 3))
+  vim.bo[buf].swapfile = false
+  vim.bo[buf].filetype = 'specforge'
+  local H = { rows = {} }
+  local function geometry()
+    local w = math.max(math.min(84, vim.o.columns - 4), 20)
+    local h = math.max(math.floor(vim.o.lines * 0.9), 3)
+    return w, h, math.max(math.floor((vim.o.lines - h) / 2) - 1, 0), math.max(math.floor((vim.o.columns - w) / 2), 0)
+  end
+  local w, h, row, col = geometry()
+  local function fill(width)
+    local lines, marks, rows = ui.help(width)
+    vim.bo[buf].modifiable = true
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].modifiable = false
+    ui.apply(buf, marks)
+    H.rows = rows
+  end
+  fill(w)
   local win = vim.api.nvim_open_win(buf, true, {
-    relative = 'win',
-    win = host,
-    row = math.max(math.floor((hh - h) / 2) - 1, 0),
-    col = math.max(math.floor((hw - w) / 2), 0),
+    relative = 'editor',
+    row = row,
+    col = col,
     width = w,
     height = h,
     style = 'minimal',
     border = 'rounded',
-    title = ' colours ',
+    title = ' SpecForge help ',
+    title_pos = 'center',
   })
+  vim.wo[win].winhighlight = 'FloatBorder:SpecForgeHelpBorder,FloatTitle:SpecForgeHelpBorder'
+  vim.wo[win].wrap = false
+  vim.api.nvim_win_set_cursor(win, { 1, 0 })
   local function close()
     if vim.api.nvim_win_is_valid(win) then
       vim.api.nvim_win_close(win, true)
     end
   end
-  for _, k in ipairs({ 'q', '?', '<Esc>' }) do
-    vim.keymap.set('n', k, close, { buffer = buf, nowait = true, silent = true })
+  local function jump(dir)
+    local cur = vim.api.nvim_win_get_cursor(win)[1]
+    local target
+    if dir > 0 then
+      for _, r in ipairs(H.rows) do
+        if r > cur then
+          target = r
+          break
+        end
+      end
+    else
+      for i = #H.rows, 1, -1 do
+        if H.rows[i] < cur then
+          target = H.rows[i]
+          break
+        end
+      end
+    end
+    if target then
+      vim.api.nvim_win_set_cursor(win, { target, 0 })
+    end
   end
+  local function map(lhs, fn)
+    vim.keymap.set('n', lhs, fn, { buffer = buf, nowait = true, silent = true })
+  end
+  for _, k in ipairs({ 'q', '?', '<Esc>' }) do
+    map(k, close)
+  end
+  map(']]', function() jump(1) end)
+  map('[[', function() jump(-1) end)
   vim.api.nvim_create_autocmd('WinLeave', { buffer = buf, once = true, callback = close })
+  -- Resized with the editor: drawn again at the new width.
+  local group = vim.api.nvim_create_augroup('SpecForgeHelp' .. buf, { clear = true })
+  vim.api.nvim_create_autocmd('VimResized', {
+    group = group,
+    callback = function()
+      if not vim.api.nvim_win_is_valid(win) then
+        return pcall(vim.api.nvim_del_augroup_by_id, group)
+      end
+      local nw, nh, nr, nc = geometry()
+      vim.api.nvim_win_set_config(win, { relative = 'editor', row = nr, col = nc, width = nw, height = nh })
+      fill(nw)
+    end,
+  })
+  vim.api.nvim_create_autocmd('BufWipeout', {
+    buffer = buf,
+    once = true,
+    callback = function()
+      pcall(vim.api.nvim_del_augroup_by_id, group)
+    end,
+  })
   return win, buf
 end
 
@@ -2897,7 +3206,7 @@ local function create_buffer()
   map('L', function() M.open_audit() end, 'Open the audit trail')
   map('R', function() require('specforge.rules').open_view(dashboard_win()) end, 'Open the reply rules')
   map('U', function() require('specforge.usage').open() end, 'Open SpecForge model usage')
-  map('?', function() M.open_legend() end, 'Show what the colours mean')
+  map('?', function() M.open_help() end, 'Show help: quick start, keys, colours')
   map('q', M.close, 'Close dashboard')
   -- Feature 016 (research R3): shown again refreshes, after the window
   -- change settles.
@@ -2920,6 +3229,7 @@ local function create_buffer()
       S.refresh_running, S.refresh_again, S.refresh_waiters = nil, nil, {}
       S.session = S.session + 1 -- invalidate in-flight work
       stop_app_poll()
+      stop_judge_watch()
       local usage = package.loaded['specforge.usage']
       if usage then
         usage.on_change = nil
@@ -2952,7 +3262,8 @@ end
 --- column. Window-local values (:setlocal) leave other buffers unaffected.
 local function show_in_current_window()
   vim.api.nvim_win_set_buf(0, S.buf)
-  for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no', foldcolumn = '0', statuscolumn = '' }) do
+  for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no', foldcolumn = '0', statuscolumn = '',
+    wrap = false }) do
     vim.api.nvim_set_option_value(opt, val, { scope = 'local', win = 0 })
   end
 end
@@ -2975,6 +3286,8 @@ function M.open(on_done)
   S.session = S.session + 1
   S.buf = create_buffer()
   show_in_current_window()
+  ui.on_resize(S.buf, render) -- Feature 019 (R6)
+  start_judge_watch()
   -- Feature 013 (US3-3): redraw the header when a usage record is written.
   require('specforge.usage').on_change = function()
     if is_open() then
@@ -3025,6 +3338,7 @@ function M._reset()
   S.repos, S.focus_id, S.focus_alt, S.agent_warned = {}, nil, nil, {}
   S.open_cwd, S.cwd_expand = nil, nil
   stop_app_poll()
+  stop_judge_watch()
   S.pending, S.acting = nil, false
   S.unregistered, S.unreg_scheduled = {}, false
   S.unreg_token = S.unreg_token + 1
@@ -3047,6 +3361,16 @@ inbox.on_change('dashboard', function()
 end)
 inbox.herdr_state = function()
   return herdr_live(), herdr_line(), app_observed()
+end
+-- Feature 019 (T034): a shared item says where the judge runs.
+inbox.judge_where = function(main)
+  local w = judge_where(main)
+  if w == 'here' then
+    return 'here'
+  elseif w == 'not_started' then
+    return 'in another SpecForge'
+  end
+  return where_text(w)
 end
 
 return M

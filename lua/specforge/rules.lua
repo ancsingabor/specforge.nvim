@@ -823,46 +823,82 @@ local function project_lists()
   return out
 end
 
+--- A rule's row and its marks {col_start, col_end, group} (Feature 019:
+--- `S1 built-in` with the tag in SpecForgeBuiltin).
 local function rule_line(r, list_key)
-  local id = (list_key == 'shared' and M.is_builtin(r)) and (r.id .. ' (built-in)') or r.id
-  return string.format('  %s %s %s  %s → "%s"', id, r.enabled and '✓' or '✗', r.plan and 'plan' or '    ',
+  local ui = require('specforge.ui')
+  local id, im = ui.rule_ref(vim.tbl_extend('force', r, { list = list_key }), list_key)
+  local head = '  '
+  local marks = ui.cols(im, #head)
+  local text = string.format('%s%s %s %s  %s → "%s"', head, id, r.enabled and '✓' or '✗', r.plan and 'plan' or '    ',
     r.kind, r.reply)
+  return text, marks
 end
 
 local function render()
   if not view_open() then
     return
   end
+  local ui = require('specforge.ui')
+  local win = vim.fn.bufwinid(V.buf)
+  local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
   local lines = {
     'SpecForge rules — shared and per project (S = all projects, P = this project)',
-    '[j/k] move  [e] kind  [r] reply  [c] continues plan  [t] on/off  [D] delete  [S] restore starter  [q] close',
-    '',
   }
+  local marks = {}
+  local kl, km = ui.keys(ui.VIEW_KEYS.Rules, width)
+  ui.shift(km, #lines, marks)
+  vim.list_extend(lines, kl)
   local rows = {}
-  local function section(title, list_key)
-    lines[#lines + 1] = title
+  local function add_rule(r, list_key)
+    local text, rm = rule_line(r, list_key)
+    lines[#lines + 1] = text
+    rows[#lines] = { list = list_key, id = r.id }
+    for _, m in ipairs(rm) do
+      marks[#marks + 1] = { line = #lines - 1, col_start = m[1], col_end = m[2], group = m[3] }
+    end
+  end
+  -- Feature 019 (FR-027): the built-in rules first, then the other shared
+  -- rules, then each project's list, each under its own separator.
+  local function section(title, list_key, pick)
+    ui.section(lines, marks, title, width)
     local data = M.read(list_key)
     if data.error then
       lines[#lines + 1] = '  Rules: ' .. data.file .. ' is not valid (' .. data.error .. '); its rules are not used.'
       return
     end
-    if #data.rules == 0 then
+    local n = 0
+    for _, r in ipairs(data.rules) do
+      if not pick or pick(r) then
+        add_rule(r, list_key)
+        n = n + 1
+      end
+    end
+    if n == 0 then
       lines[#lines + 1] = '  (no rules)'
     end
-    for _, r in ipairs(data.rules) do
-      lines[#lines + 1] = rule_line(r, list_key)
-      rows[#lines] = { list = list_key, id = r.id }
-    end
   end
-  section('Shared', 'shared')
+  local shared = M.read('shared')
+  local has_builtin = false
+  for _, r in ipairs(shared.rules or {}) do
+    has_builtin = has_builtin or M.is_builtin(vim.tbl_extend('force', r, { list = 'shared' }))
+  end
+  if has_builtin and not shared.error then
+    section('Built-in', 'shared', function(r)
+      return M.is_builtin(vim.tbl_extend('force', r, { list = 'shared' }))
+    end)
+  end
+  section('All projects', 'shared', function(r)
+    return not M.is_builtin(vim.tbl_extend('force', r, { list = 'shared' }))
+  end)
   for _, key in ipairs(project_lists()) do
-    section(vim.fs.basename(key) .. '  (' .. key .. ')', key)
+    section(vim.fs.basename(key), key)
   end
   V.rows = rows
-  local win = vim.fn.bufwinid(V.buf)
   local cursor = win ~= -1 and vim.api.nvim_win_get_cursor(win) or nil
   vim.bo[V.buf].modifiable = true
   vim.api.nvim_buf_set_lines(V.buf, 0, -1, false, lines)
+  ui.apply(V.buf, marks)
   vim.bo[V.buf].modifiable = false
   vim.bo[V.buf].modified = false
   if cursor then
@@ -999,6 +1035,7 @@ function M.open_view(anchor_win)
     if win == -1 then
       win = vim.api.nvim_open_win(V.buf, true, { split = 'below', win = anchor_win or -1 })
       vim.w[win].specforge_aux = true
+      require('specforge.ui').view_window(win)
     end
     vim.api.nvim_set_current_win(win)
     render()
@@ -1036,6 +1073,8 @@ function M.open_view(anchor_win)
   for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no', list = false }) do
     vim.api.nvim_set_option_value(opt, val, { scope = 'local', win = win })
   end
+  require('specforge.ui').view_window(win)
+  require('specforge.ui').on_resize(buf, render) -- Feature 019 (R6)
   render()
   return buf
 end

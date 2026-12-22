@@ -313,11 +313,14 @@ function M.read_waiting(screen)
   for _, l in ipairs(para) do
     waiting = waiting or asks(l)
   end
+  -- Feature 019 (research R5): `turn` is the whole message, shown as the
+  -- question band (also when only the judge finds the question). It is
+  -- display only: never stored, fingerprinted or sent to the judge.
   if not waiting then
-    return no
+    return { waiting = false, question = '', turn = msg }
   end
   para = vim.list_slice(para, math.max(1, #para - M.MAX_QUESTION + 1))
-  return { waiting = true, question = table.concat(para, '\n') }
+  return { waiting = true, question = table.concat(para, '\n'), turn = msg }
 end
 
 -- Feature 018 dogfooding D1: Claude Code shows a dimmed suggested prompt

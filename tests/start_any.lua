@@ -296,8 +296,8 @@ for i = 1, REPEAT do
     uv.fs_open = real_open
     assert(ok, err)
     eq(unreg_ids(), { W['002'], W['003'] }, 'proj-002 and proj-003 only')
-    check(has('      proj-002  (not registered) · 1 feature'), 'row text\n' .. text())
-    check(has('      proj-003  (not registered) · 1 feature'), 'row text\n' .. text())
+    check(has('      proj-002  not registered · 1 feature · [a] add  [D] register all'), 'row text (019)\n' .. text())
+    check(has('      proj-003  not registered · 1 feature · [a] add  [D] register all'), 'row text (019)\n' .. text())
     check(not has('proj-misc') and not has('proj-gone'), 'misc and gone not listed\n' .. text())
     -- The dimmed row is styled and has no expand marker.
     local lnum

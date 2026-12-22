@@ -15,6 +15,8 @@
 # XDG_CONFIG_HOME records it).
 # Q-live-017 (Feature 017) checks the first pane decision of A on the
 # headless server and prints what agent.start does with typed text.
+# Q-live-019 (Feature 019) checks tab numbers and labels in the snapshot,
+# before and after `herdr tab rename`, on the headless server.
 set -eu
 cd "$(dirname "$0")/.."
 

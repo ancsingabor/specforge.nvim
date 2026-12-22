@@ -757,7 +757,7 @@ case('J11: an item of no known project says the judge is off and why m offers on
   inbox._view.sel = P[7]
   inbox._render_view()
   local view = table.concat(vim.api.nvim_buf_get_lines(inbox._view.buf, 0, -1, false), '\n')
-  check(view:find('judge: off (project unknown)', 1, true) and view:find('m save as rule', 1, true),
+  check(view:find('judge: off (project unknown)', 1, true) and view:find('\n[t] reply  [m] rule', 1, true), -- 019
     'shown with the m key\n' .. view)
   eq(#FJ.calls, 0, 'never judged')
   answer('asks whether to go on', 'Yes.', 'No', ESC)
@@ -827,7 +827,7 @@ case('J13: S1 is built-in, offers Disable instead, and S restores it without ove
     end, 2000, 'rules view ' .. k)
     vim.wait(50)
   end
-  check(view():find('  S1 (built-in) ✓ plan  ', 1, true) ~= nil, 'S1 built-in\n' .. view())
+  check(view():find('  S1 built-in ✓ plan  ', 1, true) ~= nil, 'S1 built-in\n' .. view())
   check(view():find('[S] restore starter', 1, true) ~= nil, 'the key listed')
   assert(rules.save('shared', { kind = 'asks about the weather', reply = 'Sunny.', plan = false }))
   assert(rules.save(KEY, { kind = 'asks which colour to paint', reply = 'Blue.', plan = false }))
@@ -854,7 +854,7 @@ case('J13: S1 is built-in, offers Disable instead, and S restores it without ove
   local rec = records({ type = 'rule' })
   eq({ rec[#rec].action, rec[#rec].after.id }, { 'restore', 'S1' }, 'a restore record')
   check(noted('S1 restored.') == 1, 'said restored')
-  check(view():find('  S1 (built-in) ✓ plan  ', 1, true) ~= nil, 'built-in again')
+  check(view():find('  S1 built-in ✓ plan  ', 1, true) ~= nil, 'built-in again')
   local mtime = uv.fs_stat(rules.file('shared')).mtime
   vim.wait(20)
   act('S')
@@ -864,7 +864,7 @@ case('J13: S1 is built-in, offers Disable instead, and S restores it without ove
   act('S')
   check(noted('S1 is already present.') == 2, 'already present after an edit')
   eq(shared().rules[1].reply, 'Yes, go on.', 'the edit kept')
-  check(view():find('  S1 (built-in) ✓ plan  ', 1, true) ~= nil, 'an edited S1 stays built-in')
+  check(view():find('  S1 built-in ✓ plan  ', 1, true) ~= nil, 'an edited S1 stays built-in')
   -- Other rules keep the plain question.
   act('D', 'S2', 'Cancel')
   eq(UI.prompts[#UI.prompts].prompt, 'Delete S2?', 'other rules unchanged')

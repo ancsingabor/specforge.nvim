@@ -54,6 +54,21 @@ git clone https://github.com/ancsingabor/specforge.nvim \
   ~/.local/share/nvim/site/pack/specforge/start/specforge
 ```
 
+## Quick start
+
+1. Register each project once: `a` on its folder in the dashboard, or `d` on a parent folder
+   to find several. Worktrees made outside SpecForge show dimmed under their project: `a`
+   registers one, `D` all of them.
+2. Start each new feature with `n`, then choose Start with agent.
+3. Come back to a feature with `w` (its workspace) or `A` (an agent; it opens the workspace
+   first when there is none).
+4. Answer agents in the inbox: `i`, then `t` reply, `y` accept the judge's proposal, or a
+   number. Turn the judge on per project in `vim.g.specforge` (show, or auto); save answers as
+   reply rules with `m`, see them with `R`.
+
+`?` in the dashboard opens the same steps in a help window, with every key, what each colour
+means and the words SpecForge uses.
+
 ## Usage
 
 - `:SpecForge` opens the dashboard.
@@ -81,11 +96,46 @@ Keys in the dashboard:
 | `R` | reply rules |
 | `U` | model usage |
 | `v` | vocabulary |
-| `?` | colour legend |
+| `?` | help: quick start, keys, colours, words |
 | `q` | close |
 
+Every view shows its keys at the top as `[key] word`. Keys in the inbox (`i`):
+
+| Key | Action |
+| --- | --- |
+| `j` / `k` | select |
+| `1`–`9` | answer a blocked agent's choice |
+| `t` | reply |
+| `y` | accept the judge's proposal |
+| `m` | save a reply rule |
+| `s` | skip |
+| `f` | focus the agent's pane |
+| `L` | audit trail |
+| `q` | close |
+
+Keys in the rules view (`R`): `j`/`k` move, `e` kind, `r` reply text, `c` continues plan,
+`t` on/off, `D` delete, `S` restore starter, `q` close. Keys in the audit trail (`L`): `p` next
+project, `a` all, `A` auto only, `m` rule, `q` close. Every turn the judge reads is in the
+audit trail, also when it lists nothing: `not listed: the judge found no question waiting` (or
+`the judge failed`), with the judge's reason on the line below.
+
+The views are split into parts under separator lines (`──── Inbox (2) ───…`) that fill the
+window and follow its width. In the inbox the agent's whole last message (up to
+`vim.g.specforge.inbox.question_lines`, default 40 lines) shows on a band with a bar on the
+left; the judge's verdict, reason and facts follow under it, never cut. The message is shown
+only: it is not stored and not sent to the judge.
+
+Colours: `vim.g.specforge.ui.preset` is `'herdr'` (the default; Herdr's own colours when
+`termguicolors` is on, links otherwise) or `'colorscheme'` (links to your colour scheme's
+groups). Every SpecForge highlight group can be overridden: a `SpecForge*` group you set
+yourself wins over both presets, also after `:colorscheme`. `?` → Colours lists them all.
+
 Open SpecForge tabs stay in sync: a project or worktree registered or removed in one of them
-shows up, or goes away, in every other one within a few seconds, and the judge follows. Showing
+shows up, or goes away, in every other one within a few seconds, and the judge follows. One
+SpecForge judges each project; the dashboard header says where:
+`judge: here (show for proj-a) · in the bibref tab (auto for proj-b)`. A question only the
+judge found shows in every SpecForge tab, with the judge's decision, and every key works there;
+only the judge's own tab replies automatically. Showing
 a dashboard again (switching back to its tab or buffer) and `r` re-read the registry, the
 projects and Herdr. Data that may be old shows its age (`observed 17 h ago`) in the
 `SpecForgeStale` highlight group, which links to `DiagnosticWarn` by default.
@@ -99,7 +149,7 @@ pane is an idle shell with nothing typed, and otherwise in a new tab. The idle c
 prompt that ends with one of `$ % # > ❯ ➜ λ`; set `vim.g.specforge.prompt_chars` (a list of
 strings) for another prompt.
 
-Keys in the read-only spec and plan view: `K` explains the word under the cursor or the
+Keys in the read-only spec and plan view (shown at the top as `[key] word`): `K` explains the word under the cursor or the
 highlighted text (`v` or `V`), `gK` explains again, `gs` opens the file brief and `gS`
 regenerates it.
 
@@ -114,7 +164,7 @@ at once (as your own reply, recorded with the rule); `Not now` leaves this turn 
 editing, turning off or deleting a rule, in any SpecForge tab, judges the waiting items it
 covers again once. A waiting item outside every registered project shows
 `judge: off (project unknown)`. In the rules view (`R`), the starter rule shows as
-`S1 (built-in)`, `D` on it offers to disable it instead, and `S` restores it. Saving a rule
+`S1 built-in` (everywhere it is named), `D` on it offers to disable it instead, and `S` restores it. Saving a rule
 that overlaps another shows both before `Save anyway`. The judge also gets the agent adapter's
 reading of its input box (the `claude` preset reads it; other adapters report it as unknown),
 so a reply already sent is not taken for unsent input.

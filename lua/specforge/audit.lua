@@ -328,6 +328,7 @@ M.REASON_TEXT = {
   settings_invalid = 'the policy settings are invalid',
   audit_unwritable = 'the audit trail cannot be written',
   -- The judge (Feature 007 amendment, data model: Judge decision).
+  judge_not_waiting = 'the judge found no question waiting',
   judge_error = 'the judge failed',
   judge_timeout = 'the judge timed out',
   judge_invalid = 'the judge gave an invalid answer',
@@ -360,6 +361,9 @@ local function outcome_text(e)
       local j = e.head.judge
       if j.outcome == 'proposed' then
         return 'proposed ' .. tostring(type(j.rule) == 'table' and j.rule.id or '?')
+      end
+      if j.outcome == 'not_waiting' or j.outcome == 'failed' then
+        return 'not listed: ' .. M.reason_text(j.reason_code)
       end
       return 'asked: ' .. M.reason_text(j.reason_code)
     end
@@ -518,32 +522,90 @@ local function rule_row(h)
     short(r.kind, 60), short(r.reply, 60))
 end
 
+--- An entry's row, and (Feature 019, FR-019, FR-020) its style marks
+--- {col_start, col_end, group}: the question in the question style (no
+--- band), the reply in SpecForgeReply, judge / policy / auto in
+--- SpecForgeJudge, the outcome in SpecForgeOk or SpecForgeWarn, and the
+--- rule a judge reply or decision used (`· S1 built-in`).
+--- Dogfooding 019: the judge's reason of a turn it did not list, or nil.
+--- The view shows it whole under the row, so the turn can be traced from
+--- the audit view alone.
+function M.unlisted_reason(e)
+  local h = e.head
+  local j = h and h.type == 'decision' and type(h.judge) == 'table' and h.judge or nil
+  if j and (j.outcome == 'not_waiting' or j.outcome == 'failed') and type(j.reason) == 'string' and j.reason ~= '' then
+    return one_line(j.reason)
+  end
+  return nil
+end
+
 function M.row_text(e)
   local h = e.head
   if h.type == 'rule' then
-    return rule_row(h)
+    return rule_row(h), {}
   end
+  local ui = require('specforge.ui')
   local agent = type(h.agent) == 'table' and h.agent or {}
   local ans = type(h.answer) == 'table' and h.answer or {}
   local answer = (ans.id and ans.kind == 'choice') and (tostring(ans.id) .. ' ' .. tostring(ans.value or ''))
     or tostring(ans.value or '')
-  local row = string.format('%s  %s / %s  %s  "%s" → "%s"  %s', local_time(h.time), project_label(h.project),
-    one_line(h.feature or 'feature unknown'), one_line(agent.name or '?'), short(h.question, 40), short(answer, 40),
-    e.outcome_text)
-  if h.item == 'waiting' then
-    if h.type == 'decision' and type(h.judge) == 'table' then
-      row = string.format('%s  %s / %s  %s  "%s" → judge (%s)  %s', local_time(h.time), project_label(h.project),
-        one_line(h.feature or 'feature unknown'), one_line(agent.name or '?'), short(h.question, 40),
-        one_line(h.judge.mode or '?'), e.outcome_text)
-    elseif h.type == 'decision' then
-      local pol = type(h.policy) == 'table' and h.policy or {}
-      row = string.format('%s  %s / %s  %s  "%s" → policy (%s)  %s', local_time(h.time), project_label(h.project),
-        one_line(h.feature or 'feature unknown'), one_line(agent.name or '?'), short(h.question, 40),
-        one_line(pol.mode or '?'), e.outcome_text)
+  local waiting = h.item == 'waiting'
+  local text, marks = waiting and '? ' or '', {}
+  local function put(s, group)
+    if group and #s > 0 then
+      marks[#marks + 1] = { #text, #text + #s, group }
     end
-    return '? ' .. row -- Feature 007: a waiting item's reply or decision
+    text = text .. s
   end
-  return row
+  put(string.format('%s  %s / %s  %s  ', local_time(h.time), project_label(h.project),
+    one_line(h.feature or 'feature unknown'), one_line(agent.name or '?')))
+  put('"')
+  put(short(h.question, 40), ui.QUESTION)
+  put('" → ')
+  local rule
+  local outcome = e.outcome_text or ''
+  if waiting and h.type == 'decision' and type(h.judge) == 'table' then
+    put('judge (' .. one_line(h.judge.mode or '?') .. ')', ui.JUDGE)
+    rule = type(h.judge.rule) == 'table' and h.judge.rule or nil
+    if h.judge.outcome == 'proposed' then
+      outcome = 'proposed'
+    end
+  elseif waiting and h.type == 'decision' then
+    local pol = type(h.policy) == 'table' and h.policy or {}
+    put('policy (' .. one_line(pol.mode or '?') .. ')', ui.JUDGE)
+  else
+    put('"')
+    put(short(answer, 40), ui.REPLY)
+    put('"')
+    if waiting and (h.authorized_by == 'judge' or h.authorized_by == 'policy') then
+      rule = (type(h.judge) == 'table' and type(h.judge.rule) == 'table' and h.judge.rule)
+        or (type(h.rule) == 'table' and h.rule) or nil
+    end
+  end
+  put('  ')
+  local auto = outcome:match('^auto · ')
+  if auto then
+    put('auto', ui.JUDGE)
+    put(' · ')
+    outcome = outcome:sub(#auto + 1)
+  end
+  local og = nil
+  if outcome == 'confirmed' then
+    og = ui.OK
+  elseif outcome == 'not confirmed' or outcome:match('^refused') or outcome:match('^send failed') then
+    og = ui.WARN
+  end
+  put(outcome, og)
+  if rule and rule.id then
+    put(' · ')
+    local id, rm = ui.rule_ref(one_line(rule.id), rule.list)
+    marks[#marks + 1] = { #text, #text + #one_line(rule.id), ui.JUDGE }
+    for _, m in ipairs(ui.cols(rm, #text)) do
+      marks[#marks + 1] = m
+    end
+    put(id)
+  end
+  return text, marks
 end
 
 local function view_open()
@@ -554,28 +616,60 @@ local function render()
   if not view_open() then
     return
   end
+  local ui = require('specforge.ui')
   local entries, unreadable = M.entries(V.filter)
   local win = vim.fn.bufwinid(V.buf)
   local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
   local lines = {
     'Audit trail — filter: ' .. filter_text(V.filter) .. (unreadable > 0 and ('  · unreadable lines: ' .. unreadable) or ''),
-    '[p] next project  [a] all  [A] auto only  [m] rule  [q] close',
-    '',
   }
+  local marks = {}
+  local kl, km = ui.keys(ui.VIEW_KEYS.Audit, width)
+  ui.shift(km, #lines, marks)
+  vim.list_extend(lines, kl)
   if #entries == 0 then
+    lines[#lines + 1] = ''
     lines[#lines + 1] = 'No entries.'
   end
-  V.rows = {}
+  -- Feature 019 (FR-001): one part per project, in the order the newest
+  -- entry of each project comes; entries keep their order inside.
+  local groups, order = {}, {}
   for _, e in ipairs(entries) do
-    V.rows[#lines + 1] = e
-    local l = M.row_text(e)
-    if vim.fn.strdisplaywidth(l) > width then
-      l = vim.fn.strcharpart(l, 0, math.max(1, width - 1)) .. '…'
+    local key = e.head.project or false
+    if not groups[key] then
+      groups[key] = {}
+      order[#order + 1] = key
     end
-    lines[#lines + 1] = l
+    table.insert(groups[key], e)
+  end
+  V.rows = {}
+  for _, key in ipairs(order) do
+    ui.section(lines, marks, key and project_label(key) or 'Outside registered projects', width)
+    for _, e in ipairs(groups[key]) do
+      V.rows[#lines + 1] = e
+      local l, rm = M.row_text(e)
+      if vim.fn.strdisplaywidth(l) > width then
+        l = vim.fn.strcharpart(l, 0, math.max(1, width - 1)) .. '…'
+      end
+      lines[#lines + 1] = l
+      for _, m in ipairs(rm or {}) do
+        if m[2] <= #l then
+          marks[#marks + 1] = { line = #lines - 1, col_start = m[1], col_end = m[2], group = m[3] }
+        end
+      end
+      local why = M.unlisted_reason(e)
+      if why then
+        local label = '    judge: '
+        for _, wl in ipairs(ui.wrap(why, width, label, string.rep(' ', #label))) do
+          lines[#lines + 1] = wl
+          marks[#marks + 1] = { line = #lines - 1, col_start = 0, col_end = #wl, group = ui.DIM }
+        end
+      end
+    end
   end
   vim.bo[V.buf].modifiable = true
   vim.api.nvim_buf_set_lines(V.buf, 0, -1, false, lines)
+  ui.apply(V.buf, marks)
   vim.bo[V.buf].modifiable = false
   vim.bo[V.buf].modified = false
 end
@@ -659,6 +753,7 @@ function M.open_view(filter, anchor_win)
     if win == -1 then
       win = vim.api.nvim_open_win(V.buf, true, { split = 'below', win = anchor_win or -1 })
       vim.w[win].specforge_aux = true
+      require('specforge.ui').view_window(win)
     end
     vim.api.nvim_set_current_win(win)
     render()
@@ -694,6 +789,8 @@ function M.open_view(filter, anchor_win)
   for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no', list = false }) do
     vim.api.nvim_set_option_value(opt, val, { scope = 'local', win = win })
   end
+  require('specforge.ui').view_window(win)
+  require('specforge.ui').on_resize(buf, render) -- Feature 019 (R6)
   render()
   return buf
 end

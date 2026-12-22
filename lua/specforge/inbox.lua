@@ -21,6 +21,14 @@
 -- against that, and after a save offers "Send '<reply>' … now?" through the
 -- developer-reply path; an item that loses its placement loses its judge
 -- mark; the judge gets the adapter's input box reading as a fact.
+-- Feature 019 (specs/019-readable-ui-and-help): the view is split into
+-- parts (Question / Blocked, Judge, Agent output) under separators; the
+-- agent's whole last message (`turn`, display only) is the question band;
+-- the judge's lines wrap and are never cut. Follows (research R10): a
+-- Neovim that does not hold a project's judge lock follows that project's
+-- finished turns through the holder's `decision` records, and lists a turn
+-- the holder found asking (`shared`), with every key working through the
+-- same send checks. A follower never judges or sends automatically.
 local uv = vim.uv
 local herdr = require('specforge.herdr')
 local agents = require('specforge.agents')
@@ -54,6 +62,11 @@ local I = {
   timer = nil, -- the 1-second re-read timer
   sending = false, -- an answer is being checked or sent
   rules_off = nil, -- Feature 018: removes the rules change listener
+  -- Feature 019 (R10): turns this Neovim follows because another Neovim
+  -- judges their project. pane_id -> {pane_id, completion, project, since,
+  -- rec, rec_id}. Memory only.
+  follows = {},
+  follow_watch = nil, -- the audit folder watch while follows exist
 }
 M._state = I
 
@@ -83,6 +96,7 @@ function M.config()
     adapters = adapters,
     confirm_ms = positive(g.confirm_ms, 10000),
     context_lines = positive(g.context_lines, 15), -- 40 before dogfooding F6
+    question_lines = positive(g.question_lines, 40), -- Feature 019: the band's height (R5)
   }
 end
 
@@ -240,11 +254,37 @@ function M.safe_read_waiting(adapter, lines)
     clean[i] = audit.clean(l)
   end
   local ok, p = pcall(fn, clean)
+  -- Feature 019 (research R5): the agent's last message, for the band
+  -- only (each line sanitized; display, never stored or fingerprinted).
+  local turn
+  if ok and type(p) == 'table' and type(p.turn) == 'table' then
+    turn = {}
+    for _, l in ipairs(p.turn) do
+      if type(l) == 'string' then
+        -- Spacing kept (an options table stays aligned); no control
+        -- characters (the lines went through audit.clean above).
+        local t = l:gsub('[%z\1-\31\127]', ''):gsub('%s+$', '')
+        if vim.fn.strchars(t) > M.MAX_QUESTION_CHARS then
+          t = vim.fn.strcharpart(t, 0, M.MAX_QUESTION_CHARS - 1) .. '…'
+        end
+        turn[#turn + 1] = t
+      end
+    end
+    while #turn > 0 and turn[#turn] == '' do
+      table.remove(turn)
+    end
+    turn = #turn > 0 and turn or nil
+  end
+  local function no()
+    local r = not_waiting()
+    r.turn = turn
+    return r
+  end
   if not ok or type(p) ~= 'table' or type(p.waiting) ~= 'boolean' or not p.waiting then
-    return not_waiting()
+    return no()
   end
   if type(p.question) ~= 'string' then
-    return not_waiting()
+    return no()
   end
   local q = {}
   for _, l in ipairs(vim.split(p.question, '\n', { plain = true })) do
@@ -256,12 +296,12 @@ function M.safe_read_waiting(adapter, lines)
   q = vim.list_slice(q, math.max(1, #q - M.MAX_QUESTION_LINES + 1))
   local question = table.concat(q, '\n')
   if question == '' then
-    return not_waiting()
+    return no()
   end
   if vim.fn.strchars(question) > M.MAX_QUESTION_CHARS then
     question = vim.fn.strcharpart(question, 0, M.MAX_QUESTION_CHARS - 1) .. '…'
   end
-  return { waiting = true, question = question }
+  return { waiting = true, question = question, turn = turn }
 end
 
 --- The delivery steps of a reply: steps, or nil and 'adapter_error' or
@@ -281,7 +321,8 @@ function M.reply_steps(adapter, wparse, text)
   return steps
 end
 
---- SHA-256 of the waiting question, whitespace collapsed.
+--- SHA-256 of the waiting question, whitespace collapsed. Feature 019:
+--- only `question` counts, never `turn` (the band's lines are display only).
 function M.waiting_fingerprint(wparse)
   local s = (wparse and wparse.question or ''):gsub('%s+', ' ')
   return vim.fn.sha256(vim.trim(s))
@@ -451,14 +492,19 @@ end
 --- The judge module when the item's project has the judge on (Feature 007
 --- amendment) and this Neovim runs the judge (Feature 014 D3: one judge
 --- across SpecForge Neovims), or nil.
+local became_holder, late_follow -- forward (Feature 019)
+
+--- Feature 019 (R10): a second value 'elsewhere' when the project's judge
+--- runs in another Neovim, so the turn can be followed.
 local function judge_on(rec)
   local ok, policy = pcall(require, 'specforge.policy')
   if ok and policy.mode_for(rec.project, rec.main) ~= 'off' then
     local mine, holder = require('specforge.judgelock').acquire(rec.main or rec.project)
     if not mine then
       audit.debug('judge left to the SpecForge Neovim with PID ' .. tostring(holder) .. ', ' .. tostring(rec.key))
-      return nil
+      return nil, 'elsewhere'
     end
+    became_holder(rec.main or rec.project)
     return policy
   end
 end
@@ -482,6 +528,187 @@ end
 
 local function set_wparse(rec, wp)
   rec.wparse, rec.fingerprint = wp, M.waiting_fingerprint(wp)
+end
+
+---------------------------------------------------------------------------
+-- Feature 019 (research R10, contracts/judge-sharing.md): following the
+-- Neovim that judges a project. A finished turn of a project whose judge
+-- runs elsewhere is followed through the holder's audit records: a
+-- `decision` record of that turn, with its question still on the screen,
+-- lists the item with the holder's decision (the restore path). A
+-- follower never judges, never sends automatically and writes no record.
+---------------------------------------------------------------------------
+
+local follow_main = function(f)
+  return f.rec.main or f.rec.project
+end
+
+local stop_follow_watch -- forward
+
+local function end_follow(f)
+  if I.follows[f.pane_id] == f then
+    I.follows[f.pane_id] = nil
+  end
+  if not next(I.follows) then
+    stop_follow_watch()
+  end
+end
+
+--- Check one follow against the audit records (and the screen).
+local function check_follow(f)
+  local rec = f.rec
+  if I.follows[f.pane_id] ~= f then
+    return
+  end
+  if I.items[rec.key] ~= rec and I.hidden[rec.key] ~= rec then
+    return end_follow(f)
+  end
+  f.checked_at = uv.now()
+  local h = audit.history(rec.project, { terminal_id = rec.terminal_id, session = rec.session })
+  local d = h.decided[f.completion]
+  if d == true or h.dev_replied[f.completion] then
+    return end_follow(f) -- sent by the judge, or answered in some tab
+  end
+  if type(d) == 'table' and type(d.judge) == 'table'
+    and (d.judge.outcome == 'not_waiting' or d.judge.outcome == 'failed') then
+    return end_follow(f) -- the holder's judge did not list this turn
+  end
+  if type(d) ~= 'table' or type(d.judge) ~= 'table' or (d.judge.outcome ~= 'proposed' and d.judge.outcome ~= 'asked') then
+    return -- nothing decided yet: stays pending
+  end
+  if f.rec_id == d.id or f.reading then
+    return
+  end
+  f.reading = true
+  local gen = I.gen
+  herdr.read_pane(rec.pane_id, 'visible', nil, function(err, text)
+    f.reading = false
+    if I.gen ~= gen or I.follows[f.pane_id] ~= f or err then
+      return
+    end
+    local lines = split_screen(text)
+    if not M.on_screen(d.question, lines) then
+      return -- the question is not on the screen (any more): nothing shown
+    end
+    f.rec_id = d.id
+    if not (rec.wparse and rec.wparse.waiting and rec.wparse.source == 'adapter') then
+      local wp = M.safe_read_waiting(rec.adapter, lines)
+      set_wparse(rec, { waiting = true, question = d.question, source = 'judge', turn = wp.turn })
+    end
+    rec.shared = true
+    rec.judge_name = d.judge.judge or rec.judge_name
+    list_rec(rec)
+    local okp, policy = pcall(require, 'specforge.policy')
+    if okp then
+      policy.restore(rec, d)
+    end
+  end)
+end
+M._check_follow = check_follow
+
+local function check_follows(key)
+  for _, f in pairs(vim.deepcopy(vim.tbl_keys(I.follows))) do
+    local fo = I.follows[f]
+    if fo and (key == nil or require('specforge.registry').key(fo.rec.project) == key) then
+      check_follow(fo)
+    end
+  end
+end
+
+stop_follow_watch = function()
+  local w = I.follow_watch
+  I.follow_watch = nil
+  if not w then
+    return
+  end
+  for _, h in ipairs({ w.event, w.debounce, w.poll }) do
+    if h and not h:is_closing() then
+      pcall(function()
+        h:stop()
+      end)
+      h:close()
+    end
+  end
+end
+
+--- The audit folder watch (200 ms debounce, only the changed project's
+--- follows are checked) and a 3 s fallback check, while follows exist.
+local function ensure_follow_watch()
+  if I.follow_watch or not next(I.follows) then
+    return
+  end
+  local w = { debounce = uv.new_timer(), poll = uv.new_timer(), event = uv.new_fs_event(), keys = {} }
+  I.follow_watch = w
+  local gen = I.gen
+  if w.event then
+    pcall(function()
+      w.event:start(audit.dir(), {}, function(_, name)
+        local key = type(name) == 'string' and name:match('^(.*)%.jsonl$')
+        w.keys[key or true] = true
+        w.debounce:stop()
+        w.debounce:start(200, 0, vim.schedule_wrap(function()
+          if I.follow_watch ~= w or I.gen ~= gen then
+            return
+          end
+          local keys = w.keys
+          w.keys = {}
+          if keys[true] then
+            return check_follows(nil)
+          end
+          for k in pairs(keys) do
+            check_follows(k)
+          end
+        end))
+      end)
+    end)
+  end
+  w.poll:start(3000, 3000, vim.schedule_wrap(function()
+    if I.follow_watch ~= w or I.gen ~= gen then
+      return
+    end
+    local now = uv.now()
+    for _, f in pairs(I.follows) do
+      if now - (f.checked_at or 0) >= 2900 then
+        check_follow(f)
+      end
+    end
+  end))
+end
+
+--- Follow a finished turn whose project's judge runs elsewhere.
+local function follow(rec)
+  local f = I.follows[rec.pane_id]
+  if f and f.rec == rec then
+    return check_follow(f)
+  end
+  f = { pane_id = rec.pane_id, completion = rec.completion, project = rec.main or rec.project, since = uv.now(),
+    rec = rec }
+  I.follows[rec.pane_id] = f
+  ensure_follow_watch()
+  check_follow(f)
+end
+M._follow = follow
+
+--- A turn placed late in a project (registry not yet synced): follow it
+--- when that project's judge runs elsewhere.
+late_follow = function(rec)
+  local _, why = judge_on(rec)
+  if why == 'elsewhere' then
+    follow(rec)
+  end
+end
+
+--- This Neovim took `main`'s judge lock (spec User Story 4, scenario 7):
+--- its pending follows of that project end, and a shared item stays listed
+--- with its decision as a restored one (its turn is never judged again).
+became_holder = function(main)
+  for _, f in pairs(vim.deepcopy(vim.tbl_keys(I.follows))) do
+    local fo = I.follows[f]
+    if fo and follow_main(fo) == main then
+      fo.rec.shared = false
+      end_follow(fo)
+    end
+  end
 end
 
 --- R13: judge one finished turn, once. The item is listed at once when the
@@ -513,10 +740,15 @@ local function judge_rec(policy, rec, lines, wp)
     end
     rec.judge_name = result.judge or rec.judge_name
     if result.status == 'restored' then
+      local rj = result.record and type(result.record.judge) == 'table' and result.record.judge or {}
+      if rj.outcome == 'not_waiting' or rj.outcome == 'failed' then
+        rec.decision = nil -- read before a restart and not listed: stays so
+        return hide_rec(rec)
+      end
       -- Decided before a restart: listed with what was decided (D2).
       local q = result.record and result.record.question
       if not wp.waiting and type(q) == 'string' and M.on_screen(q, lines) then
-        set_wparse(rec, { waiting = true, question = q, source = 'judge' })
+        set_wparse(rec, { waiting = true, question = q, source = 'judge', turn = wp.turn })
       end
       if rec.wparse and rec.wparse.waiting then
         list_rec(rec)
@@ -527,19 +759,22 @@ local function judge_rec(policy, rec, lines, wp)
       return hide_rec(rec)
     end
     if result.status == 'ok' and not result.waiting then
-      rec.decision = nil -- not asking: no item, no record
+      rec.decision = nil -- not asking: no item; the audit keeps why
+      policy.record_unlisted(rec, result)
       return hide_rec(rec)
     end
     if result.status == 'ok' then
       if M.judge_question_ok(result.question) and M.on_screen(result.question, lines) then
-        set_wparse(rec, { waiting = true, question = result.question, source = 'judge' })
+        set_wparse(rec, { waiting = true, question = result.question, source = 'judge', turn = wp.turn })
       else
-        set_wparse(rec, { waiting = true, question = '', source = 'judge' })
+        set_wparse(rec, { waiting = true, question = '', source = 'judge', turn = wp.turn })
         result.question_found = false
       end
       list_rec(rec)
     elseif not wp.waiting then
-      return -- invalid, error or time-out, and the adapter read nothing
+      -- Invalid, error or time-out, and the adapter read nothing: not
+      -- listed; the audit keeps why.
+      return policy.record_unlisted(rec, result)
     end
     policy.decide_item(rec, result)
   end)
@@ -560,7 +795,10 @@ local function read_waiting_rec(rec)
     end
     local lines = not err and split_screen(text) or nil
     local wp = lines and M.safe_read_waiting(rec.adapter, lines) or nil
-    local policy = lines and judge_on(rec)
+    local policy, why
+    if lines then
+      policy, why = judge_on(rec)
+    end
     if policy then
       wp.source = 'adapter'
       if wp.waiting or rec.reads >= 2 then
@@ -569,7 +807,14 @@ local function read_waiting_rec(rec)
     elseif wp and wp.waiting then
       wp.source = 'adapter'
       set_wparse(rec, wp)
-      return list_rec(rec)
+      list_rec(rec)
+      if why == 'elsewhere' then
+        follow(rec) -- Feature 019: the holder's decision for this turn, too
+      end
+      return
+    elseif why == 'elsewhere' then
+      -- Feature 019 (R10): the holder judges this turn; follow it.
+      return follow(rec)
     end
     if rec.reads < 2 then
       vim.defer_fn(function()
@@ -646,7 +891,7 @@ function M.rejudge(it, cause)
       it.judge_name = result.judge or it.judge_name
       if result.status == 'ok' then
         if M.judge_question_ok(result.question) and M.on_screen(result.question, lines) then
-          set_wparse(it, { waiting = true, question = result.question, source = 'judge' })
+          set_wparse(it, { waiting = true, question = result.question, source = 'judge', turn = wp.turn })
         else
           result.question_found = false
         end
@@ -734,8 +979,16 @@ function M.update(views, placement, opts)
         place_item(rec, v, pl)
         read_waiting_rec(rec)
       end
+      local had = rec.project
       place_item(rec, v, pl)
       rec.state, rec.seq = v.state, v.seq or 0
+      -- Feature 019 (spec edge case: late placement): a finished turn first
+      -- seen outside every project, now placed in one whose judge runs
+      -- elsewhere, is followed.
+      if had == nil and rec.project ~= nil and I.hidden[rec.key] == rec and not rec.reading
+        and (rec.reads or 0) >= 1 and not I.follows[rec.pane_id] then
+        late_follow(rec)
+      end
     elseif v.state ~= 'ended' then
       last[v.pane_id] = { state = v.state }
     end
@@ -770,6 +1023,14 @@ function M.update(views, placement, opts)
     end
   end
   I.last_state = last
+  -- Feature 019: a follow ends with its turn (works, blocks, ends, or a
+  -- new completion); its item went with the turn above.
+  for _, f in pairs(vim.deepcopy(vim.tbl_keys(I.follows))) do
+    local fo = I.follows[f]
+    if fo and not present[fo.rec.key] then
+      end_follow(fo)
+    end
+  end
   check_watches(views, waiting_keys)
   ensure_tick()
   changed()
@@ -1626,13 +1887,24 @@ end
 --- question when the adapter understood it, otherwise the last lines, so
 --- an unread menu can still be seen. Herdr's 'recent' source showed older
 --- scrollback, not what sits above the question (dogfooding F7).
-function M.context_from(screen, parse, n)
+function M.context_from(screen, parse, n, turn, earlier)
   local lines = split_screen(screen)
   while #lines > 0 and vim.trim(lines[#lines]) == '' do
     table.remove(lines)
   end
   local stop = #lines
   local first = parse and parse.understood and vim.split(parse.question or '', '\n', { plain = true })[1]
+  -- Feature 019 (R5): with the agent's message known, the output stops
+  -- above it (the band shows it), or above the band's first line when the
+  -- message is longer than the band (its earlier lines stay here).
+  local head = type(turn) == 'table' and turn[1] and vim.trim(turn[1]) or ''
+  if head ~= '' then
+    for i = #lines, 1, -1 do
+      if lines[i]:find(head, 1, true) then
+        return M.context_from(table.concat(vim.list_slice(lines, 1, i - 1 + (earlier or 0)), '\n'), nil, n)
+      end
+    end
+  end
   if first and first ~= '' then
     for i = #lines, 1, -1 do
       if lines[i]:find(first, 1, true) then
@@ -1660,6 +1932,26 @@ local function shown_parse(it)
   return it.parse
 end
 
+--- Feature 019 (research R5): the lines the question band shows, and how
+--- many earlier lines of the message it leaves to the agent output.
+local function band_lines(it)
+  local wp = it.wparse or {}
+  local src
+  if type(wp.turn) == 'table' and #wp.turn > 0 then
+    src = wp.turn
+  elseif wp.question and wp.question ~= '' then
+    src = vim.split(wp.question, '\n', { plain = true })
+  else
+    return {}, 0
+  end
+  local max = M.config().question_lines
+  if #src > max then
+    return vim.list_slice(src, #src - max + 1), #src - max
+  end
+  return src, 0
+end
+M._band_lines = band_lines
+
 local function read_context(it)
   local pane_id = it.pane_id
   V.context = { pane_id = pane_id, fp = it.fingerprint, lines = nil }
@@ -1671,10 +1963,19 @@ local function read_context(it)
     if err then
       V.context.error = agents.sanitize(err)
     else
-      V.context.lines = M.context_from(text, shown_parse(it), M.config().context_lines)
+      local _, earlier = M._band_lines(it)
+      V.context.lines = M.context_from(text, shown_parse(it), M.config().context_lines,
+        it.type == 'waiting' and it.wparse and it.wparse.turn or nil, earlier)
     end
     M._render_view()
   end)
+end
+
+
+--- Set by the dashboard (Feature 019, T034): where the judge of a main
+--- checkout runs, as "in the <label> tab" or "in another SpecForge".
+M.judge_where = function()
+  return 'in another SpecForge'
 end
 
 function M._render_view()
@@ -1694,41 +1995,51 @@ function M._render_view()
   local width = win ~= -1 and vim.api.nvim_win_get_width(win) or vim.o.columns
   local lines = {}
   local marks = {}
+  local whole = {} -- Feature 019: lines never cut (questions, judge, separators)
   local sel_line
   local function add(s)
     lines[#lines + 1] = s
   end
   -- Feature 008: style the line just added. Marks come only from this
   -- layout, never from what the text contains (FR-010).
-  local function tag(group, whole, col_start, col_end)
+  local function tag(group, is_whole, col_start, col_end)
     if not group then
       return
     end
-    if whole then
+    if is_whole then
       marks[#marks + 1] = { line = #lines - 1, whole_line = true, group = group }
     else
       marks[#marks + 1] = { line = #lines - 1, col_start = col_start or 0, col_end = col_end or #lines[#lines],
         group = group }
     end
   end
-  -- A question line, wrapped at the window width (T070: no 80-character cut).
-  local function add_question(l)
-    local room = math.max(20, width - 3)
-    local cur = ''
-    for word in l:gmatch('%S+') do
-      if cur ~= '' and vim.fn.strchars(cur) + 1 + vim.fn.strchars(word) > room then
-        add('  ' .. cur)
-        tag(ui.QUESTION, true)
-        cur = word
-      else
-        cur = cur == '' and word or (cur .. ' ' .. word)
-      end
+  local function section(title)
+    local at = ui.section(lines, marks, title, width)
+    whole[at] = true
+  end
+  -- Lines with marks from a helper (relative line 0 = the first added).
+  local function add_all(ls, ms)
+    local base = #lines
+    vim.list_extend(lines, ls)
+    ui.shift(ms, base, marks)
+  end
+  -- A band line (Feature 019, FR-003–FR-005): wrapped, never cut, with the
+  -- inline bar ▌ (one cell, so the text wraps one cell narrower).
+  local function add_band(l)
+    for _, w in ipairs(ui.wrap(l, math.max(width - 1, 10), '  ', '    ')) do
+      add(w)
+      whole[#lines] = true
+      marks[#marks + 1] = { line = #lines - 1, band = true, bar = '▌', bar_group = ui.QUESTION_BAR }
     end
-    add('  ' .. cur)
-    tag(ui.QUESTION, true)
+  end
+  local function key_line(list_)
+    if #lines > 0 and lines[#lines] ~= '' then
+      add('')
+    end
+    add_all(ui.keys(list_, width))
   end
   add(string.format('Inbox — %d waiting', live and #list or 0))
-  add('[j/k] select  [1-9] answer  [t] text/reply  [y] accept  [m] rule  [s] skip  [f] pane  [L] audit  [q] close')
+  add_all(ui.keys(ui.VIEW_KEYS.Inbox, width))
   if not live then
     add(status)
     add('')
@@ -1739,6 +2050,7 @@ function M._render_view()
     add('')
     add('No agent is waiting.')
   else
+    add('')
     for _, x in ipairs(list) do
       local where = x.project and (vim.fs.basename(x.project) .. ' / ' .. agents.sanitize(x.feature))
         or agents.sanitize(x.feature)
@@ -1751,79 +2063,123 @@ function M._render_view()
       local mc = #(x == it and '>' or ' ') + 1
       tag(M.mark_group(x), false, mc, mc + #M.mark(x))
     end
-    add(string.rep('─', math.max(10, math.min(width, 60))))
     local parse = shown_parse(it)
+    local ok, policy = pcall(require, 'specforge.policy')
+    local keys
     if it.type == 'waiting' then
       -- Feature 007 (contracts/dashboard.md, Inbox view: a waiting item).
+      section('Question')
       local by = it.wparse.source == 'judge' and (agents.sanitize(it.judge_name or '?') .. ' judge')
         or (M.adapter_label(it) .. ' adapter')
-      add('Waiting for a reply (reported by the agent, read by: ' .. by .. ')')
-      if it.wparse.question == '' then
-        add('  question not read — press f to see the pane')
+      if it.shared then
+        by = by .. ' (' .. M.judge_where(it.main or it.project) .. ')'
       end
-      for _, l in ipairs(it.wparse.question ~= '' and vim.split(it.wparse.question, '\n', { plain = true }) or {}) do
-        add_question(l)
+      add('Waiting for a reply · read by: ' .. by)
+      local band, earlier = band_lines(it)
+      if #band == 0 then
+        add('  question not read · [f] pane')
       end
-      local ok, policy = pcall(require, 'specforge.policy')
-      if ok then
-        for _, l in ipairs(policy.lines(it)) do
-          add(l)
+      if earlier > 0 then
+        add(string.format('  … %d earlier line%s of this message %s under Agent output', earlier,
+          earlier == 1 and '' or 's', earlier == 1 and 'is' or 'are'))
+      end
+      for _, l in ipairs(band) do
+        add_band(l)
+      end
+      -- Feature 019 (FR-017, FR-018): the judge's part, wrapped, never cut,
+      -- behind the judge's rule │.
+      local block = ok and policy.block(it) or {}
+      if #block > 0 then
+        section('Judge')
+        for _, e in ipairs(block) do
+          local head = e.label and (e.label .. ' ') or ''
+          local wrapped = ui.wrap(head .. e.text, math.max(width - 1, 10), '  ', '    ')
+          local line0 = #lines -- 0-based index of the entry's first line
+          for _, w in ipairs(wrapped) do
+            add(w)
+            whole[#lines] = true
+            marks[#marks + 1] = { line = #lines - 1, bar = '│', bar_group = ui.JUDGE }
+          end
+          if e.label then
+            marks[#marks + 1] = { line = line0, col_start = 2, col_end = 2 + #e.label, group = ui.JUDGE_LABEL }
+            for _, m in ipairs(e.label_marks or {}) do -- the rule id inside "rule S1 built-in:"
+              marks[#marks + 1] = { line = line0, col_start = 7 + m[1], col_end = 7 + m[2], group = m[3], priority = 210 }
+            end
+          end
+          -- Text marks: exact on the first line (wrap keeps its bytes);
+          -- on a later line, at the first place that holds the same bytes.
+          local full = head .. e.text
+          for _, m in ipairs(e.marks or {}) do
+            local a, b = #head + m[1], #head + m[2]
+            if 2 + b <= #lines[line0 + 1] then
+              marks[#marks + 1] = { line = line0, col_start = 2 + a, col_end = 2 + b, group = m[3] }
+            else
+              local frag = full:sub(a + 1, b)
+              for k = 2, #wrapped do
+                local at = lines[line0 + k]:find(frag, 1, true)
+                if at then
+                  marks[#marks + 1] = { line = line0 + k - 1, col_start = at - 1, col_end = at - 1 + #frag,
+                    group = m[3] }
+                  break
+                end
+              end
+            end
+          end
         end
       end
-      local keys = { 't reply' }
+      keys = { { 't', 'reply' } }
       if ok and policy.proposal(it) then
-        keys[#keys + 1] = 'y accept'
+        keys[#keys + 1] = { 'y', 'accept' }
       end
       if ok and (it.decision ~= nil or (it.project == nil and policy.judge_used())) then
-        keys[#keys + 1] = 'm save as rule'
+        keys[#keys + 1] = { 'm', 'rule' }
       end
-      keys[#keys + 1] = 's skip'
-      keys[#keys + 1] = 'f open pane'
-      add('Keys: ' .. table.concat(keys, ' · '))
+      keys[#keys + 1] = { 's', 'skip' }
+      keys[#keys + 1] = { 'f', 'pane' }
     else
+      section('Blocked')
       add('Question (reported by the agent, adapter: ' .. M.adapter_label(it) .. ')')
-    end
-    if it.type == 'waiting' then
-      -- Shown above.
-    elseif not parse then
-      add('  (reading…)')
-    elseif parse.understood then
-      local q, cs = M.display(parse)
-      for _, l in ipairs(q) do
-        add_question(l)
-      end
-      if #cs > 0 then
-        add('Choices')
-        for i, c in ipairs(cs) do
-          add(string.format('  %d  %s', i, c))
-          tag(ui.AGENT_TEXT, false, #string.format('  %d  ', i))
+      if not parse then
+        add('  (reading…)')
+        keys = { { 's', 'skip' }, { 'f', 'pane' } }
+      elseif parse.understood then
+        local q, cs = M.display(parse)
+        for _, l in ipairs(q) do
+          add_band(l)
         end
+        if #cs > 0 then
+          add('Choices')
+          for i, c in ipairs(cs) do
+            add(string.format('  %d  %s', i, c))
+            tag(ui.AGENT_TEXT, false, #string.format('  %d  ', i))
+          end
+        end
+        keys = {}
+        if #cs > 0 then
+          keys[#keys + 1] = { #cs == 1 and '1' or ('1-' .. #cs), 'answer' }
+        end
+        if parse.free_text then
+          keys[#keys + 1] = { 't', 'reply' }
+        end
+        keys[#keys + 1] = { 's', 'skip' }
+        keys[#keys + 1] = { 'f', 'pane' }
+      else
+        if it.blocked_label then
+          add('  ' .. it.blocked_label)
+          tag(ui.AGENT_TEXT)
+        end
+        add('  ' .. UNREAD)
+        keys = { { 's', 'skip' }, { 'f', 'pane' } }
       end
-      local keys = {}
-      if #cs > 0 then
-        keys[#keys + 1] = (#cs == 1 and '1' or ('1–' .. #cs)) .. ' answer'
-      end
-      if parse.free_text then
-        keys[#keys + 1] = 't text'
-      end
-      keys[#keys + 1] = 's skip'
-      keys[#keys + 1] = 'f open pane'
-      add('Keys: ' .. table.concat(keys, ' · '))
-    else
-      if it.blocked_label then
-        add('  ' .. it.blocked_label)
-        tag(ui.AGENT_TEXT)
-      end
-      add('  ' .. UNREAD)
-      add('Keys: s skip · f open pane')
     end
+    key_line(keys)
     if it.notice then
       add('Notice: ' .. it.notice)
     end
     -- Only for a question that was read: for one that was not, a cut of the
     -- screen is noise, and the developer opens the pane (dogfooding F8).
     if parse and parse.understood then
-      add('Recent output (not stored)')
+      section('Agent output (not stored)')
       local ctx = V.context
       if ctx and ctx.pane_id == it.pane_id then
         if ctx.error then
@@ -1850,18 +2206,28 @@ function M._render_view()
     end
   end
   for i, l in ipairs(lines) do
-    if vim.fn.strdisplaywidth(l) > width then
+    if not whole[i] and vim.fn.strdisplaywidth(l) > width then
       lines[i] = vim.fn.strcharpart(l, 0, math.max(1, width - 1)) .. '…'
     end
   end
+  -- A redraw keeps where the reader scrolled to; the cursor goes to the
+  -- item only when the selection (or the window) changed.
+  local key = it and it.pane_id or false
+  local keep = win ~= -1 and V.placed and V.placed.key == key and V.placed.win == win
+  local view = keep and vim.api.nvim_win_call(win, vim.fn.winsaveview)
   vim.bo[V.buf].modifiable = true
   vim.api.nvim_buf_set_lines(V.buf, 0, -1, false, lines)
   ui.apply(V.buf, marks)
   vim.bo[V.buf].modifiable = false
   vim.bo[V.buf].modified = false
-  if win ~= -1 and sel_line then
+  if view then
+    view.lnum = math.min(view.lnum, #lines)
+    view.topline = math.min(view.topline, #lines)
+    vim.api.nvim_win_call(win, function() vim.fn.winrestview(view) end)
+  elseif win ~= -1 and sel_line then
     vim.api.nvim_win_set_cursor(win, { sel_line, 0 })
   end
+  V.placed = win ~= -1 and { key = key, win = win } or nil
 end
 
 M.on_change('inbox-view', function()
@@ -1879,6 +2245,7 @@ function M.move(delta)
       V.sel = nx.pane_id
     end
   end
+  V.placed = nil
   M._render_view()
 end
 
@@ -2089,8 +2456,10 @@ function M.open_view(pane_id, anchor_win)
     if win == -1 then
       win = vim.api.nvim_open_win(V.buf, true, { split = 'below', win = anchor_win or -1 })
       vim.w[win].specforge_aux = true
+      ui.view_window(win)
     end
     vim.api.nvim_set_current_win(win)
+    V.placed = nil
     M._render_view()
     return V.buf
   end
@@ -2134,6 +2503,8 @@ function M.open_view(pane_id, anchor_win)
   for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no', list = false }) do
     vim.api.nvim_set_option_value(opt, val, { scope = 'local', win = win })
   end
+  ui.view_window(win)
+  ui.on_resize(buf, M._render_view) -- Feature 019 (R6)
   M._render_view()
   return buf
 end
@@ -2187,6 +2558,8 @@ function M.stop()
     end
   end
   I.items, I.watches, I.hidden, I.last_state = {}, {}, {}, {}
+  I.follows = {} -- Feature 019
+  stop_follow_watch()
   -- Feature 018: the rules watch and its listener go with the watcher.
   if I.rules_off then
     I.rules_off()

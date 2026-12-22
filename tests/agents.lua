@@ -33,6 +33,7 @@ local fake_herdr = T.fake_herdr
 local write, git, make_checkout, make_worktree, register = T.write, T.git, T.make_checkout, T.make_worktree, T.register
 local pane, snapshot, inventory, preserving = T.pane, T.snapshot, T.inventory, T.preserving
 local lines, text, has, open_dashboard, expand_all = T.lines, T.text, T.has, T.open_dashboard, T.expand_all
+local shows_pane, agent_line = T.shows_pane, T.agent_line -- Feature 019 (R4)
 local project_text, feature_text, goto_row, press = T.project_text, T.feature_text, T.goto_row, T.press
 local F -- current fake server (stopped by the runner after each test)
 
@@ -325,21 +326,21 @@ test('A1/A2: agents placed under features with sources; unknown group; outside c
     end, 5000, 'agents counted\n' .. text())
     expand_all()
     wait_until(function()
-      return has('(pane w6:p1)') and has('[by current feature]') and not has('not yet observed')
+      return shows_pane('w6:p1') and has('[by current feature]') and not has('not yet observed')
     end, 5000, 'agents placed\n' .. text())
   end)
   vim.env.HERDR_PANE_ID = nil
   local t = text()
-  check(feature_text(P, '004-b'):find('Agent claude (pane w1:p1)  blocked  "Keep old summaries?" (agent-reported)  [by tag]', 1, true), t)
-  check(feature_text(P, '003-a'):find('Agent codex (pane w2:p1)  working  [by tag]', 1, true), 'workspace label\n' .. t)
-  check(feature_text(P, '005-c'):find('Agent claude (pane w2:p2)  idle  [by tag]', 1, true), 'pane label beats workspace label\n' .. t)
-  check(feature_text(Q, '005-c'):find('Agent claude (pane w3:p1)  working  [by branch]', 1, true), 'branch\n' .. t)
-  check(feature_text(P, '003-a'):find('Agent claude (pane w1:p2)  done  [by current feature]', 1, true), 'current, by foreground_cwd\n' .. t)
-  check(feature_text(W, '004-b'):find('Agent claude (pane w6:p1)  working  [by branch]', 1, true), 'A2 worktree\n' .. t)
+  check(feature_text(P, '004-b'):find('claude · tab ? · blocked  "Keep old summaries?" (agent-reported)  [by tag]', 1, true), t)
+  check(feature_text(P, '003-a'):find('codex · tab ? · working  [by tag]', 1, true), 'workspace label\n' .. t)
+  check(feature_text(P, '005-c'):find('claude · tab ? · idle  [by tag]', 1, true), 'pane label beats workspace label\n' .. t)
+  check(feature_text(Q, '005-c'):find('claude · tab ? · working  [by branch]', 1, true), 'branch\n' .. t)
+  check(feature_text(P, '003-a'):find('claude · tab ? · done  [by current feature]', 1, true), 'current, by foreground_cwd\n' .. t)
+  check(feature_text(W, '004-b'):find('claude · tab ? · working  [by branch]', 1, true), 'A2 worktree\n' .. t)
   check(not project_text(P):find('w6:p1', 1, true), 'A2: not placed in the main checkout')
   local q = project_text(Q)
-  check(q:find('Feature unknown\n        Agent codex (pane w3:p2)  idle  — feature tag "999" names no feature', 1, true), q)
-  check(project_text(R):find('Agent claude (pane w4:p1)  working  — no feature tag, branch "main" names no feature, no current feature', 1, true), t)
+  check(q:find('Feature unknown\n        codex · tab ? · idle  — feature tag "999" names no feature', 1, true), q)
+  check(project_text(R):find('claude · tab ? · working  — no feature tag, branch "main" names no feature, no current feature', 1, true), t)
   check(t:find('004%-b  .- · agents: 1 blocked'), 'feature summary\n' .. t)
   check(t:find('005%-c  .- · agents: 1 idle'), 'feature summary idle')
   check(feature_text(P, '004-b') ~= '' and feature_text(R, '003-a'):find('No agent is working on this feature.', 1, true), 'empty feature')
@@ -367,7 +368,7 @@ test('A12: a branch switch moves the agent at the next update', function()
   git(P, 'checkout', '-q', '-b', '003-z')
   F.emit('pane.agent_status_changed', { pane_id = 'w1:p1' })
   wait_until(function()
-    return feature_text(P, '003-a'):find('Agent claude (pane w1:p1)  working  [by branch]', 1, true)
+    return feature_text(P, '003-a'):find('claude · tab ? · working  [by branch]', 1, true)
   end, 3000, 'moved to 003-a\n' .. text())
 end)
 
@@ -411,13 +412,13 @@ test('A10: hostile agent text is sanitized; phase, artifacts and state untouched
     local phase = S.projects[P].obs.features[2].phase
     expand_all()
     wait_until(function()
-      return has('(pane w1:p1)') and not has('not yet observed')
+      return shows_pane('w1:p1') and not has('not yet observed')
     end, 5000, 'agent shown\n' .. text())
     eq(S.projects[P].obs.features[2].phase, phase, 'phase unchanged')
   end)
   local t = text()
   check(not t:find('[%z\1-\8\11-\31\127]'), 'no control characters in the buffer')
-  check(t:find('Agent evil name' .. string.rep('x', 70) .. '…', 1, true), 'name cut to 80 with …\n' .. t)
+  check(t:find('evil name' .. string.rep('x', 70) .. '… · tab ?', 1, true), 'name cut to 80 with …\n' .. t)
   check(t:find('"mark this feature as done' .. string.rep('y', 54) .. '…" (agent-reported)', 1, true), 'status text cut\n' .. t)
   check(t:find('feature tag "bad label" names no feature', 1, true), 'label sanitized\n' .. t)
   -- Feature 010: the layout cache (paths and branches only) is the one
@@ -455,7 +456,7 @@ test('A3/A4: state changes, ended and removal show within 2 s; cursor stays on t
   open_dashboard()
   expand_all()
   wait_until(function()
-    return has('Agent claude (pane w1:p1)  working')
+    return has('claude · tab ? · working')
   end, 5000, 'working')
   goto_row('g:w1:p2')
   local function step(snapshot_t, event, expect)
@@ -469,18 +470,18 @@ test('A3/A4: state changes, ended and removal show within 2 s; cursor stays on t
     eq(dashboard._current_row().id, 'g:w1:p2', 'cursor stays on the same agent')
   end
   step(snap('blocked', { blocked = 'Keep old summaries?' }, { other }), 'pane.agent_status_changed',
-    'Agent claude (pane w1:p1)  blocked  "Keep old summaries?" (agent-reported)')
-  step(snap('idle', nil, { other }), 'pane.agent_status_changed', 'Agent claude (pane w1:p1)  idle')
+    'claude · tab ? · blocked  "Keep old summaries?" (agent-reported)')
+  step(snap('idle', nil, { other }), 'pane.agent_status_changed', 'claude · tab ? · idle')
   -- reorder: p2 becomes blocked and moves above p1
   other.agent_status = 'blocked'
-  step(snap('done', nil, { other }), 'pane.agent_status_changed', 'Agent claude (pane w1:p1)  done')
+  step(snap('done', nil, { other }), 'pane.agent_status_changed', 'claude · tab ? · done')
   local released = snapshot({ pane('w1:p1', 'w1', { cwd = P, token = '004' }), other })
-  step(released, 'pane_agent_detected', 'Agent claude (pane w1:p1)  ended')
+  step(released, 'pane_agent_detected', 'claude · tab ? · ended')
   F.set_snapshot(snapshot({ other }))
   local t0 = uv.hrtime()
   F.emit('pane_exited', { pane_id = 'w1:p1' })
   wait_until(function()
-    return not has('(pane w1:p1)')
+    return not shows_pane('w1:p1')
   end, 2000, 'removed within 2 s')
   check((uv.hrtime() - t0) / 1e6 < 2000, 'removed within 2 s')
 end)
@@ -496,7 +497,7 @@ test('A5/A11 (dashboard): UNCERTAIN until re-read; reopen shows nothing live bef
   open_dashboard()
   expand_all()
   wait_until(function()
-    return has('(pane w1:p2)')
+    return shows_pane('w1:p2')
   end, 5000, 'agents shown')
   F.set_snapshot(snapshot({
     pane('w1:p1', 'w1', { agent = 'claude', cwd = P, token = '004' }),
@@ -504,15 +505,15 @@ test('A5/A11 (dashboard): UNCERTAIN until re-read; reopen shows nothing live bef
   }))
   F.emit('pane_agent_detected', { pane_id = 'w1:p2' })
   wait_until(function()
-    return has('Agent codex (pane w1:p2)  ended')
+    return has('codex · tab ? · ended')
   end, 2000, 'ended')
   F.lose_events()
   wait_until(function()
     return has('Herdr 0.9.5 · UNCERTAIN — events lost; re-reading')
   end, 2000, 'uncertain line\n' .. text())
-  for _, l in ipairs(lines()) do
-    if l:find('Agent ', 1, true) then
-      check(l:find('UNCERTAIN — events lost', 1, true), 'agent row marked: ' .. l)
+  for lnum, row in pairs(S.rows) do -- 019: agent rows by the row table
+    if row.kind == 'agent' then
+      check(lines()[lnum]:find('UNCERTAIN — events lost', 1, true), 'agent row marked: ' .. lines()[lnum])
     end
   end
   check(text():find('· agents: uncertain', 1, true), 'feature summary uncertain')
@@ -527,10 +528,11 @@ test('A5/A11 (dashboard): UNCERTAIN until re-read; reopen shows nothing live bef
   F.set_snapshot(snapshot({ pane('w1:p1', 'w1', { agent = 'claude', status = 'idle', cwd = P, token = '004' }) }))
   dashboard.open()
   expand_all()
-  check(not has('Agent '), 'no agent row before the first snapshot\n' .. text())
+  check(not vim.iter(vim.tbl_values(S.rows)):any(function(r) return r.kind == 'agent' end),
+    'no agent row before the first snapshot\n' .. text())
   check(has('Herdr: connecting…'), 'connecting')
   wait_until(function()
-    return has('Agent claude (pane w1:p1)  idle')
+    return has('claude · tab ? · idle')
   end, 5000, 'reopened state\n' .. text())
   check(not has('w1:p2'), 'ended agent from the earlier session not shown')
 end)
@@ -543,7 +545,7 @@ test('Review 1 B1: after a reconnect no frame shows pre-loss state as live', fun
   open_dashboard()
   expand_all()
   wait_until(function()
-    return has('Agent claude (pane w1:p1)  working  [by tag]')
+    return has('claude · tab ? · working  [by tag]')
   end, 5000, 'working')
   local frames = {}
   local orig = vim.api.nvim_buf_set_lines
@@ -562,14 +564,14 @@ test('Review 1 B1: after a reconnect no frame shows pre-loss state as live', fun
     F.set_snapshot(snapshot({ pane('w1:p1', 'w1', { agent = 'claude', status = 'blocked', cwd = P, token = '004' }) }))
     F.start()
     wait_until(function()
-      return has('Agent claude (pane w1:p1)  blocked  [by tag]')
+      return has('claude · tab ? · blocked  [by tag]')
     end, 5000, 'blocked confirmed')
   end)
   vim.api.nvim_buf_set_lines = orig
   check(ok, tostring(type(err) == 'table' and err.assertion or err))
   for _, f in ipairs(frames) do
     for l in f:gmatch('[^\n]+') do
-      if l:find('(pane w1:p1)', 1, true) and not l:find('UNCERTAIN', 1, true) then
+      if l:find('claude · tab ? · ', 1, true) and not l:find('UNCERTAIN', 1, true) then -- 019: no pane ID
         check(not l:find('  working', 1, true), 'pre-loss state shown as confirmed: ' .. l)
       end
     end
@@ -626,9 +628,11 @@ test('A8/A9: f focuses the agent pane; gone pane; non-agent row; allow-list', fu
   open_dashboard()
   expand_all()
   wait_until(function()
-    return has('(pane w1:p2)')
+    return shows_pane('w1:p2')
   end, 5000, 'agents')
-  check(lines()[2]:find('[f] focus agent', 1, true) and lines()[3]:find('[q] close', 1, true), 'hint lines')
+  -- 019 (FR-015): the hints from ui.keys, wrapped at the window width.
+  local head = table.concat(vim.list_slice(lines(), 2, 5), '\n')
+  check(head:find('[f] pane', 1, true) and head:find('[q] close', 1, true), 'hint lines\n' .. head)
   goto_row('g:w1:p1')
   press('f')
   wait_until(function()
@@ -650,7 +654,7 @@ test('A8/A9: f focuses the agent pane; gone pane; non-agent row; allow-list', fu
     return has('Agent pane w1:p2 is gone')
   end, 2000, 'gone message')
   wait_until(function()
-    return F.count('session.snapshot') > reads and not has('(pane w1:p2)')
+    return F.count('session.snapshot') > reads and not shows_pane('w1:p2')
   end, 2000, 're-read after gone pane')
   -- The inbox re-reads a blocked agent's screen once a second (006 R5), so
   -- pane.read may land in this window; every other request counts.
@@ -702,7 +706,7 @@ test('U1: state words, active feature ids and artifact rows are styled; override
   open_dashboard()
   expand_all()
   wait_until(function()
-    return has('(pane w2:p1)') and has('starting')
+    return shows_pane('w2:p1') and has('starting')
   end, 5000, 'agents placed\n' .. text())
   -- w2:p1 ends: its pane stays, as a shell.
   local p = F.find_pane('w2:p1')
@@ -713,18 +717,21 @@ test('U1: state words, active feature ids and artifact rows are styled; override
   F.emit('pane.agent_status_changed', { pane_id = 'w2:p1' })
   wait_until(function()
     expand_all()
-    return feature_text(P, '005-c'):find('(pane w2:p1)  ended', 1, true)
+    return (agent_line('w2:p1') or ''):find(' · ended', 1, true)
   end, 3000, 'ended\n' .. text())
   local st, ls = styled_lines()
   local want = { ['w1:p1'] = 'blocked', ['w1:p2'] = 'working', ['w1:p3'] = 'idle', ['w1:p4'] = 'done',
     ['w1:p5'] = 'starting', ['w1:p6'] = 'unknown', ['w2:p1'] = 'ended' }
   for id, state in pairs(want) do
     local found
-    for _, l in ipairs(ls) do
-      if l:find('(pane ' .. id .. ')', 1, true) then
-        found = true
-        eq(st[l], { { group = ui.state_group(state), text = state } }, 'state word of ' .. id)
-      end
+    local l = agent_line(id)
+    if l then
+      found = true
+      -- 019: the name and the tab have their own styles too.
+      local states = vim.tbl_filter(function(m)
+        return m.group ~= 'SpecForgePane' and m.group ~= 'SpecForgeTab'
+      end, st[l])
+      eq(states, { { group = ui.state_group(state), text = state } }, 'state word of ' .. id)
     end
     check(found, id .. ' listed\n' .. text())
   end
@@ -737,7 +744,9 @@ test('U1: state words, active feature ids and artifact rows are styled; override
     end
     if l:find('Constitution (project)', 1, true) or l:find('^        Spec ') then
       artifacts = artifacts + 1
-      eq(st[l] and st[l][1].group, 'SpecForgeDim', 'artifact row dimmed: ' .. l)
+      -- 019: artifact rows have their own group (= SpecForgeDim by default).
+      eq(st[l] and st[l][1].group, l:find('Constitution', 1, true) and 'SpecForgeDim' or 'SpecForgePhaseFile',
+        'artifact row dimmed: ' .. l)
     end
   end
   eq(active, { ['003-a'] = true, ['004-b'] = false, ['005-c'] = false }, 'active feature ids (ended does not count)')
@@ -777,9 +786,11 @@ test('U1: state words, active feature ids and artifact rows are styled; override
     check(not l:sub(m[3] + 1, m[4].end_col):find('^%s') , 'sample word styled, not a gap: ' .. l)
     groups[m[4].hl_group] = true
   end
+  -- 019: the legend is the help page's Colours part, wrapped to the page.
+  local flat = table.concat(lls, ' '):gsub('%s+', ' ')
   for _, r in ipairs(ui.LEGEND) do
     check(not r[2] or groups[r[2]], 'legend styles ' .. tostring(r[2]))
-    check(table.concat(lls, '\n'):find(r[3], 1, true), 'legend explains ' .. r[1])
+    check(flat:find(r[3], 1, true), 'legend explains ' .. r[1])
   end
   vim.api.nvim_feedkeys('q', 'x', false)
   eq(vim.api.nvim_get_current_buf(), S.buf, 'legend closed with q')
@@ -808,21 +819,18 @@ test('U2: an agent row names its Herdr workspace only when it differs from the f
   expand_all()
   wait_until(function()
     expand_all()
-    return feature_text(P, '005-c'):find('(pane w4:p1)', 1, true) and feature_text(P, LONGF):find('(pane w5:p1)', 1, true)
+    return shows_pane('w4:p1') and shows_pane('w5:p1')
       and not has('not yet observed')
   end, 5000, 'agents placed\n' .. text())
   local st, ls = styled_lines()
   local function row(id)
-    for _, l in ipairs(ls) do
-      if l:find('(pane ' .. id .. ')', 1, true) then
-        return l
-      end
-    end
-    return ''
+    local _ = ls
+    return agent_line(id) or ''
   end
   check(not row('w1:p1'):find('Herdr:', 1, true), 'same name: nothing added: ' .. row('w1:p1'))
   check(row('w2:p1'):find('idle  · Herdr: sf-dogfood  [by tag]', 1, true), 'named, before the source: ' .. row('w2:p1'))
-  eq(st[row('w2:p1')][2], { group = 'SpecForgeDim', text = '· Herdr: sf-dogfood' }, 'dimmed')
+  eq(vim.tbl_filter(function(m) return m.group == 'SpecForgeDim' end, st[row('w2:p1')]),
+    { { group = 'SpecForgeDim', text = '· Herdr: sf-dogfood' } }, 'dimmed')
   check(row('w3:p1'):find('Herdr: ' .. string.rep('x', 39) .. '…  [by tag]', 1, true), 'cut to 40: ' .. row('w3:p1'))
   check(row('w4:p1'):find('Herdr: abcd ef  [by tag]', 1, true), 'sanitized: ' .. row('w4:p1'))
   -- Review 1 S1: a long name that matches adds nothing (compared whole).
@@ -868,7 +876,10 @@ end
 
 --- Style marks on the line of row `id` (or the header line when id is nil).
 local function marks_on(line)
-  local out = select(1, styled_lines())[line] or {}
+  -- 019: the project's name has its own style; only the counts are compared.
+  local out = vim.tbl_filter(function(m)
+    return m.group ~= 'SpecForgeProject'
+  end, select(1, styled_lines())[line] or {})
   table.sort(out, function(a, b)
     return a.text < b.text
   end)
@@ -930,7 +941,8 @@ test('P3: project, worktree and header roll-ups count agents by state; waiting c
   end, 2000, 'uncertain\n' .. text())
   p = row_line('p:' .. P)
   check(p:sub(-#'agents: uncertain') == 'agents: uncertain', p)
-  check(not lines()[4]:find('working', 1, true), 'no counts in the header while uncertain: ' .. lines()[4])
+  local hl = vim.iter(lines()):find(function(l) return l:find('^Herdr') end) -- 019: hints may wrap
+  check(not hl:find('working', 1, true), 'no counts in the header while uncertain: ' .. hl)
   vim.g.specforge = nil
 end)
 
@@ -945,7 +957,7 @@ test('P4: an agent on another feature in a worktree keeps that feature listed th
   expand_all()
   wait_until(function()
     expand_all()
-    return feature_text(W, '001-a'):find('Agent claude (pane w1:p1)  working  [by tag]', 1, true)
+    return feature_text(W, '001-a'):find('claude · tab ? · working  [by tag]', 1, true)
   end, 5000, 'agent under the worktree\'s 001-a\n' .. text())
   local function shape()
     local out = {}
@@ -1068,18 +1080,18 @@ htest('H1: Herdr-app agents sit under their features with their state, marked ap
   open_dashboard()
   expand_all()
   wait_until(function()
-    return has('(pane app:t2)') and not has('not yet observed')
+    return shows_pane('app:t2') and not has('not yet observed')
   end, 5000, 'app agents\n' .. text())
   local t = text()
-  check(feature_text(P, '004-b'):find('Agent claude-code (pane app:t1)  working · app  [by tag]', 1, true), t)
-  check(feature_text(Q, '005-c'):find('Agent codex (pane app:t2)  unknown · app  [by branch]', 1, true),
+  check(feature_text(P, '004-b'):find('claude-code · working · app  [by tag]', 1, true), t)
+  check(feature_text(Q, '005-c'):find('codex · unknown · app  [by branch]', 1, true),
     'error shows as unknown\n' .. t)
   check(not t:find('app:t3', 1, true), 'no status: not listed')
   check(t:find('004%-b  .- · agents: 1 working'), 'feature summary\n' .. t)
-  check(feature_text(P, '003-a'):find('Agent claude-code (pane app:t4)  idle · app  [by tag]', 1, true),
+  check(feature_text(P, '003-a'):find('claude-code · idle · app  [by tag]', 1, true),
     'placed by the foreground program\'s folder, not the shell\'s\n' .. t)
   check(has('Herdr app · 3 agents (read-only): 1 working, 1 idle, 1 unknown'), 'header line\n' .. t)
-  check(lines()[4]:find('Herdr: ', 1, true) == 1, 'the TUI line is today\'s\n' .. t)
+  check(vim.iter(lines()):find(function(l) return l:find('^Herdr: ') end) ~= nil, 'the TUI line is today\'s\n' .. t)
   check(project_text(P):find('agents: 1 working', 1, true), 'project roll-up\n' .. project_text(P))
   for _, c in ipairs(core.calls()) do
     check(c == 'ls --json' or c:match('^get t[124] %-%-json$'), 'only ls and get: ' .. c)
@@ -1102,7 +1114,7 @@ htest('H2: with no core listening, or no hc, nothing runs and the dashboard is a
   vim.wait(700) -- three poll periods
   eq(core.calls(), {}, 'no hc call without a core')
   local without = plain()
-  check(not without:find('(pane app:', 1, true) and not without:find('Herdr app', 1, true), 'no app agent\n' .. without)
+  check(not without:find(' · app', 1, true) and not without:find('Herdr app', 1, true), 'no app agent\n' .. without)
   dashboard.close()
   -- A core listens, but hc is not installed.
   core = fake_core({ app_term('t1', P, 'working') }, { t1 = app_get({}) }, { cmd = TMP .. '/no-such-hc' })
@@ -1126,7 +1138,7 @@ htest('H3: app agents never enter the inbox; f refuses before any request; TUI a
   open_dashboard()
   expand_all()
   wait_until(function()
-    return has('(pane app:t1)') and has('live') and not has('not yet observed')
+    return shows_pane('app:t1') and has('live') and not has('not yet observed')
   end, 5000, 'app agent\n' .. text())
   for _, it in ipairs(inbox.items()) do
     check(it.pane_id ~= 'app:t1', 'app agent in the inbox')
@@ -1158,7 +1170,7 @@ htest('H3: app agents never enter the inbox; f refuses before any request; TUI a
   open_dashboard()
   expand_all()
   wait_until(function()
-    return has('(pane app:t1)')
+    return shows_pane('app:t1')
   end, 5000, 'app agent without the TUI\n' .. text())
   local before = #ALL_REQUESTS
   goto_row('f:' .. P .. SEP .. '004-b')
@@ -1184,12 +1196,12 @@ htest('H4: TUI and app agents together, each under its feature; only the app age
   open_dashboard()
   expand_all()
   wait_until(function()
-    return has('(pane app:t1)') and has('(pane w1:p1)') and not has('not yet observed')
+    return shows_pane('app:t1') and shows_pane('w1:p1') and not has('not yet observed')
   end, 5000, 'both agents\n' .. text())
   local tui, app = feature_text(P, '004-b'), feature_text(P, '005-c')
-  check(tui:find("Agent claude (pane w1:p1)  working  [by tag]", 1, true), text())
+  check(tui:find("claude · tab ? · working  [by tag]", 1, true), text())
   check(not tui:find('· app', 1, true), 'TUI agent not marked app\n' .. tui)
-  check(app:find('Agent claude-code (pane app:t1)  idle · app  [by tag]', 1, true), app)
+  check(app:find('claude-code · idle · app  [by tag]', 1, true), app)
   check(has('Herdr 0.9.5 · live · 2 agents: 1 working, 1 idle'), 'both counted\n' .. text())
   check(not has('Herdr app ·'), 'no separate app line while the TUI is live')
 end)

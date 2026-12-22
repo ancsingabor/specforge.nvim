@@ -170,6 +170,7 @@ function M.views(snapshot, own_pane_id, seen)
         local v = {
           pane_id = id,
           workspace_id = p.workspace_id,
+          tab_id = type(p.tab_id) == 'string' and p.tab_id or nil, -- Feature 019 (R3)
           name = name ~= '' and name or 'agent',
           state = state,
           status_text = text ~= '' and text or nil,
@@ -318,8 +319,23 @@ function M.build(snapshot, checkouts, observations, own_pane_id, seen, cb)
       ws_label[w.workspace_id] = label ~= '' and label or nil
     end
   end
+  -- Feature 019 (research R3): the tab an agent runs in, as Herdr's top
+  -- bar shows it: its number, and its label when renamed.
+  local tabs = {}
+  for _, t in ipairs(type(snapshot.tabs) == 'table' and snapshot.tabs or {}) do
+    if type(t) == 'table' and type(t.tab_id) == 'string' then
+      tabs[t.tab_id] = t
+    end
+  end
   for _, v in ipairs(views) do
     v.workspace_label = ws_label[v.workspace_id]
+    local t = v.tab_id and tabs[v.tab_id]
+    if t then
+      v.tab_number = type(t.number) == 'number' and t.number or nil
+      local label = M.sanitize(t.label, 40)
+      v.tab_label = (label ~= '' and label ~= tostring(t.number)) and label or nil
+      v.tab_panes = type(t.pane_count) == 'number' and t.pane_count or nil
+    end
   end
   local result = { by_feature = {}, unknown = {}, outside = 0, outside_views = {}, total = #views, seen = new_seen }
   local groups, order = {}, {}

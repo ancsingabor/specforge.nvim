@@ -12,7 +12,9 @@
 -- project from the focused pane's folder and the message popup (Q-live-015,
 -- Feature 015), herdr.refresh() re-subscribing and re-reading (Q-live-016,
 -- Feature 016) and, in the Q-live-014 session, a SpecForge tab's Neovim
--- getting FocusGained when its tab is shown again (Q4, Feature 016).
+-- getting FocusGained when its tab is shown again (Q4, Feature 016), and
+-- tab numbers and labels in the snapshot, before and after `tab rename`
+-- (Q-live-019, Feature 019).
 -- Exits nonzero on failure.
 local uv = vim.uv
 local script = debug.getinfo(1, 'S').source:sub(2)
@@ -783,6 +785,73 @@ do
 end
 io.stdout:write('herdr_live: Q-live-017 ok\n')
 
+-- Q-live-019 (Feature 019, research R3): the snapshot's tabs[] carry a
+-- number and a label; a new tab's label is its number; `tab rename` changes
+-- the label and keeps the number. The fields of a tab entry are printed
+-- (pane_count gives the dashboard's "k panes").
+do
+  local dir19 = LIVE_TMP .. '/q019'
+  vim.fn.mkdir(dir19, 'p')
+  sh({ 'herdr', 'workspace', 'create', '--cwd', dir19, '--label', 'q019' })
+  local ws19
+  wait(function()
+    ws19 = find_ws(function(w)
+      return w.label == 'q019'
+    end)
+    return ws19 ~= nil
+  end, 5000, 'Q-live-019: workspace q019')
+  local function tabs19()
+    local out = {}
+    for _, t in ipairs(snapshot().tabs or {}) do
+      if t.workspace_id == ws19.workspace_id then
+        out[#out + 1] = t
+      end
+    end
+    return out
+  end
+  local before = #tabs19()
+  sh({ 'herdr', 'tab', 'create', '--workspace', ws19.workspace_id })
+  local new19
+  wait(function()
+    local list = tabs19()
+    if #list <= before then
+      return false
+    end
+    for _, t in ipairs(list) do
+      if not new19 or (type(t.number) == 'number' and t.number > new19.number) then
+        new19 = t
+      end
+    end
+    return true
+  end, 5000, 'Q-live-019: the new tab')
+  for _, t in ipairs(tabs19()) do
+    if type(t.number) ~= 'number' or type(t.label) ~= 'string' then
+      die('Q-live-019: a tab without number or label: ' .. vim.inspect(t))
+    end
+  end
+  if new19.label ~= tostring(new19.number) then
+    die('Q-live-019: a new tab is labelled by its number, got ' .. vim.inspect(new19))
+  end
+  local keys = vim.tbl_keys(new19)
+  table.sort(keys)
+  io.stdout:write('herdr_live: Q-live-019 tab fields: ' .. table.concat(keys, ', ') .. '\n')
+  sh({ 'herdr', 'tab', 'rename', new19.tab_id, 'stats impl' })
+  local renamed
+  wait(function()
+    for _, t in ipairs(tabs19()) do
+      if t.tab_id == new19.tab_id and t.label == 'stats impl' then
+        renamed = t
+      end
+    end
+    return renamed ~= nil
+  end, 5000, 'Q-live-019: the renamed label')
+  if renamed.number ~= new19.number then
+    die('Q-live-019: rename changed the number: ' .. vim.inspect(renamed))
+  end
+  sh({ 'herdr', 'workspace', 'close', ws19.workspace_id })
+end
+io.stdout:write('herdr_live: Q-live-019 ok\n')
+
 ---------------------------------------------------------------------------
 -- Q-live-012: a Herdr-app agent read from herdr-core (Feature 012). Runs
 -- only when tests/herdr_live.sh found hc and isolated it (HC_SESSION=sfq012,
@@ -839,7 +908,7 @@ if os.getenv('LIVE_HC') == '1' then
     dashboard._render()
     return table.concat(vim.api.nvim_buf_get_lines(S.buf, 0, -1, false), '\n')
   end
-  local row = 'Agent fake-agent (pane app:' .. addr .. ')  '
+  local row = 'fake-agent · ' -- Feature 019: name · state · app (no TUI tab, no pane ID)
   local ok, err = pcall(function()
     wait(function()
       return shown():find(row .. 'working · app', 1, true) ~= nil
