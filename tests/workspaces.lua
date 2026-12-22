@@ -717,7 +717,7 @@ test('U4: with the claude preset, the start line waits in the new agent\'s input
     local row = cursor_row()
     return row and row.id == 'g:' .. pane_id
   end, 3000, 'cursor on the agent row\n' .. text())
-  check(has("waiting in the agent's input: press f"), 'message names f\n' .. text())
+  check(has("waiting in the agent's input · [f] pane"), 'message names f\n' .. text())
   eq(vim.fn.getreg('"'), 'untouched', 'register not set')
   F.after_start = nil
   vim.g.specforge = { worktree_dir = T.TMP .. '/wt' }
@@ -1096,7 +1096,7 @@ test('P5: a non-Git Spec Kit folder and a sub-project inside a checkout stay fla
 end)
 
 test('P6: the cursor starts on the checkout of the working folder; an unregistered folder gets one notice line', function()
-  local NOTICE = 'This folder is not a registered Spec Kit project: press a to register it'
+  local NOTICE = 'This folder is not a registered Spec Kit project · [a] add'
   local R = make_checkout('p6', { features = { '001-a' } })
   local W = T.TMP .. '/wt/p6/001-a'
   sh(R, 'worktree', 'add', '-q', '-b', '001-a', W)

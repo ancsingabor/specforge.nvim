@@ -71,7 +71,12 @@ local function render()
   end
   add('')
   if #S.groups == 0 then
-    add('No saved explanations in this language yet. Press K on a word in a spec or plan.')
+    local t, tm = ui.with_keys('No saved explanations in this language yet. On a word in a spec or plan',
+      { { 'K', 'explain' } })
+    add(t)
+    for _, m in ipairs(tm) do
+      marks[#marks + 1] = { line = #lines - 1, col_start = m[1], col_end = m[2], group = m[3] }
+    end
   end
   for _, g in ipairs(S.groups) do
     add(g.label)

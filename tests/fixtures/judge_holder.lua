@@ -6,6 +6,8 @@
 --   SF_ROOT  the repository     SF_CFG  vim.g.specforge as JSON
 --   SF_CMD   the command folder SF_READY written once the locks are taken
 --   SF_TAKE  project paths whose judge lock to take, separated by newlines
+--   SF_PARENT the test's PID: this Neovim exits once it is gone, or once the
+--            command folder is removed (Review 1 N6: no orphans)
 local uv = vim.uv
 local ROOT = vim.env.SF_ROOT
 vim.opt.runtimepath:prepend(ROOT)
@@ -33,9 +35,14 @@ local r = assert(io.open(vim.env.SF_READY, 'wb'))
 r:write(tostring(uv.os_getpid()))
 r:close()
 
-local n = 0
+local n, ticks = 0, 0
+local parent = tonumber(vim.env.SF_PARENT or '')
 while true do
   vim.wait(30)
+  ticks = ticks + 1
+  if ticks % 30 == 0 and ((parent and not uv.kill(parent, 0)) or not uv.fs_stat(vim.env.SF_CMD)) then
+    os.exit(0)
+  end
   local next_file = vim.env.SF_CMD .. '/' .. (n + 1) .. '.lua'
   if uv.fs_stat(next_file) then
     n = n + 1

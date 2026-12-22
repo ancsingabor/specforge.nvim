@@ -497,7 +497,7 @@ case('W1: waiting and blocked items listed, oldest first, with every field; upda
   end, 2000, 'recent output above the question')
   check(view_has('──── Agent output (not stored) ─'), 'recent output heading') -- 019: a separator
   key('1')
-  check(noted('this agent is waiting for a reply; press t') == 1, '1 on a waiting item')
+  check(noted('this agent is waiting for a reply · [t] reply') == 1, '1 on a waiting item')
   eq(#F.all_inputs(), 0, 'nothing sent')
   -- Working: gone within 2 s.
   F.work(P[1])
@@ -762,7 +762,7 @@ case('W4: changes between opening and confirming refuse the send; pickup is watc
   wait_until(function()
     return #records({ type = 'not_confirmed' }) == 1
   end, 3000, 'not confirmed')
-  check(noted('codex may not have taken the reply — press f to open its pane.') == 1, 'open-the-pane notice')
+  check(noted('codex may not have taken the reply · [f] pane') == 1, 'open-the-pane notice')
   vim.wait(500)
   eq(#F.all_inputs(), n_in + 1, 'never resent')
   check(waiting(P[1]) == it, 'the item stays')
@@ -989,7 +989,7 @@ case('W5: show mode marks what the judge would do; nothing is sent; y accepts; r
   check(view_has('question not read · [f] pane'), 'question not read (019 key hint)')
   open_inbox(P[5])
   key('y')
-  check(noted('Nothing to accept: the judge leaves this one to you (every task in tasks.md is done). Press t to reply.')
+  check(noted('Nothing to accept: the judge leaves this one to you (every task in tasks.md is done) · [t] reply')
     == 1, 'y without a proposal says why')
   -- Nothing sent by the judge; one decision record per item.
   eq(#F.all_inputs(), 0, 'nothing sent')

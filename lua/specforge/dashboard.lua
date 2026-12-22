@@ -790,8 +790,9 @@ local function checkout_workspace(path)
   for _, ws in ipairs(S.herdr.snapshot.workspaces or {}) do
     local cp = type(ws.worktree) == 'table' and ws.worktree.checkout_path or nil
     if type(cp) == 'string' and (workspaces.canonical(cp) or cp) == path then
+      -- Review 1 B3 (FR-013): the label, never the raw workspace ID.
       local label = agents.sanitize(ws.label)
-      return 'Workspace ' .. agents.sanitize(ws.workspace_id) .. (label ~= '' and (' "' .. label .. '"') or '')
+      return label ~= '' and ('workspace "' .. label .. '"') or 'workspace (no name)', true
     end
   end
   return 'no workspace'
@@ -896,7 +897,8 @@ local function build()
     end
   end
   if S.open_cwd and not cwd_checkout() then
-    add('This folder is not a registered Spec Kit project: press a to register it')
+    local t, tm = ui.with_keys('This folder is not a registered Spec Kit project', { { 'a', 'add' } })
+    add(t, nil, tm)
   end
   add('')
   if S.pending then
@@ -946,7 +948,9 @@ local function build()
   end
   part('Projects')
   if #S.order == 0 then
-    add('No projects registered. Press a to add a checkout, or d to discover projects under a folder you approve.')
+    local t, tm = ui.with_keys('No projects registered. Add a checkout, or discover projects under a folder you approve',
+      { { 'a', 'add' }, { 'd', 'discover' } })
+    add(t, nil, tm)
   end
 
   --- One checkout's expanded body, `depth` levels (4 spaces each) deeper
@@ -1174,8 +1178,11 @@ local function build()
           local wopen = S.expanded[wid]
           local w = worktree_entry(S.repos[path], path) or {}
           local p = project(path)
-          local text = string.format('    %s %s  %s  %s  %s', wopen and '▾' or '▸', safe(name_of(path)),
-            safe(w.branch or 'detached'), safe(path), checkout_workspace(path))
+          local ws_text, ws_found = checkout_workspace(path)
+          local text = string.format('    %s %s  %s  %s  ', wopen and '▾' or '▸', safe(name_of(path)),
+            safe(w.branch or 'detached'), safe(path))
+          local ws_at = #text
+          text = text .. ws_text
           local sfrom, sto, head
           if p.error or (p.refreshing and not p.obs) then
             local status
@@ -1186,6 +1193,9 @@ local function build()
           local wtext, wmarks = with_rollup(text, { path })
           if sfrom then
             wmarks[#wmarks + 1] = { #head + sfrom, #head + sto, ui.STALE }
+          end
+          if ws_found then
+            wmarks[#wmarks + 1] = { ws_at, ws_at + #ws_text, ui.WORKSPACE }
           end
           add(wtext, { kind = 'worktree', id = wid, path = path }, wmarks)
           if wopen then
@@ -1219,7 +1229,7 @@ local function build()
   if #S.messages > 0 then
     part('Messages')
     for _, m in ipairs(S.messages) do
-      add('  ' .. m)
+      add('  ' .. m, nil, shift(ui.trailing_key_marks(m), 2)) -- Review 1 B4
     end
   end
   return lines, rows, marks
@@ -2006,7 +2016,7 @@ local function on_unregistered(on_done)
   if not (row and row.kind == 'unregistered') then
     return false
   end
-  message(safe(name_of(row.path)) .. " is not registered: press a to register it, or D for all of this project's worktrees.")
+  message(safe(name_of(row.path)) .. ' is not registered · ' .. ui.hint_text({ { 'a', 'add' }, { 'D', 'register_all' } }))
   render()
   if on_done then
     on_done()
@@ -2523,7 +2533,7 @@ local function confirm_start(path, prep, on_done)
           S.expanded[fid] = true
           S.focus_alt = fid
           return after_action(out, 'g:' .. sl.pane_id, 'Started ' .. prep.name
-            .. '. The next step is waiting in the agent\'s input: press f on the agent to open it.', on_done)
+            .. '. The next step is waiting in the agent\'s input · ' .. ui.hint_text({ { 'f', 'pane' } }), on_done)
         end
         return after_action(out, fid, 'Started ' .. prep.name .. copied, on_done)
       end

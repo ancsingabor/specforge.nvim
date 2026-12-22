@@ -546,6 +546,59 @@ function M.keys(list, width, indent)
 end
 
 --- One hint's text, `[key] word` (for single-line texts like the reader's).
+--- Review 1 B4: `text` followed by key hints, `text · [a] add  [D] register
+--- all`, and the marks {col_start, col_end, group} of the hints.
+function M.with_keys(text, list)
+  local hint, hm = M.keys(list, math.huge)
+  local sep = text == '' and '' or ' · '
+  local out, marks = text .. sep .. (hint[1] or ''), {}
+  for _, m in ipairs(hm) do
+    marks[#marks + 1] = { m.col_start + #text + #sep, m.col_end + #text + #sep, m.group }
+  end
+  return out, marks
+end
+
+--- The marks of the key hints that end a line SpecForge wrote (a message):
+--- a run of `[key] word` with known action words after its last ` · ` or
+--- `: `. Only that end is read, so agent text earlier in the line gets no
+--- mark (FR-010).
+function M.trailing_key_marks(text)
+  local words = {}
+  for _, w in pairs(M.ACTIONS) do
+    words[#words + 1] = w
+  end
+  table.sort(words, function(a, b) return #a > #b end)
+  local marks, pos = {}, #text
+  while pos > 0 do
+    local found
+    for _, w in ipairs(words) do
+      local s = pos - #w + 1
+      if s > 1 and text:sub(s, pos) == w and text:sub(s - 1, s - 1) == ' ' then
+        local key_end = s - 2
+        local open = key_end > 0 and text:sub(1, key_end):match('.*()%[') or nil
+        if open and text:sub(key_end, key_end) == ']' and not text:sub(open + 1, key_end - 1):find('[%s%[%]]') then
+          found = { open, key_end, s, pos }
+          break
+        end
+      end
+    end
+    if not found then
+      break
+    end
+    table.insert(marks, 1, { found[1] - 1, found[2], M.KEY })
+    table.insert(marks, 2, { found[3] - 1, found[4], M.KEY_ACTION })
+    local before = found[1] - 1
+    if text:sub(before - 1, before) == '  ' then
+      pos = before - 2
+    elseif text:sub(before - #' · ' + 1, before) == ' · ' or text:sub(before - 1, before) == ': ' then
+      return marks
+    else
+      return {}
+    end
+  end
+  return {}
+end
+
 function M.hint_text(list)
   local lines = M.keys(list, math.huge)
   return lines[1] or ''
@@ -660,12 +713,7 @@ M.LEGEND = {
   { '17 h ago', 'SpecForgeStale', 'old data: the last read failed or a re-read is pending' },
   { 'Question', 'SpecForgeQuestion', "inbox: the agent's question" },
   { 'choice, output', 'SpecForgeAgentText', "inbox: the agent's own words (SpecForge's are plain)" },
-  -- Not colours: how an agent row says it was placed (no style).
-  { '[by tag]', nil, "placed by the workspace's feature tag, which n and w set" },
-  { '[by branch]', nil, "placed by the worktree's branch name" },
-  { '[by current feature]', nil, "placed by Spec Kit's current feature in that folder" },
-  { 'Herdr: <name>', nil, "the Herdr workspace's own name, when it differs from the feature" },
-  { 'SpecForge model calls today', nil, "SpecForge's own model calls today (not coding agents); U shows totals" },
+  -- Review 1 N2: words without a colour are in the Words part only.
 }
 
 --- Feature 019's groups, one sample each, for the Colours part.
@@ -688,13 +736,16 @@ M.LEGEND_019 = {
   { 'not confirmed', 'SpecForgeWarn', 'a warning: not confirmed, refused, OUTDATED, UNCERTAIN' },
   { 'built-in', 'SpecForgeBuiltin', 'the starter rule that ships with SpecForge' },
   { 'not registered', 'SpecForgeUnregistered', 'a worktree not registered yet' },
+  { '╭─ Help ─╮', 'SpecForgeHelpBorder', "the help page's border and title" },
 }
 
 --- The quick start: four steps, the same words as the README's (U14).
 M.QUICK_START = {
-  'Register each project once: [a] on its folder in the dashboard, or [d] on a parent folder to find several. '
+  'Register each project once: [a] in the dashboard, then type its folder; or [d], then type a parent folder to '
+    .. 'find several. '
     .. 'Worktrees made outside SpecForge show dimmed under their project: [a] registers one, [D] all of them.',
-  'Start each new feature with [n], then choose Start with agent.',
+  'Start each new feature with [n], then choose Start with agent. That choice shows once vim.g.specforge names your '
+    .. "agent: agent = { kind = 'claude' } (or another kind Herdr knows).",
   'Come back to a feature with [w] (its workspace) or [A] (an agent; it opens the workspace first when there is none).',
   "Answer agents in the inbox: [i], then [t] reply, [y] accept the judge's proposal, or a number. Turn the judge on "
     .. 'per project in vim.g.specforge (show, or auto); save answers as reply rules with [m], see them with [R].',

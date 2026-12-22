@@ -56,10 +56,12 @@ git clone https://github.com/ancsingabor/specforge.nvim \
 
 ## Quick start
 
-1. Register each project once: `a` on its folder in the dashboard, or `d` on a parent folder
-   to find several. Worktrees made outside SpecForge show dimmed under their project: `a`
-   registers one, `D` all of them.
-2. Start each new feature with `n`, then choose Start with agent.
+1. Register each project once: `a` in the dashboard, then type its folder; or `d`, then type a
+   parent folder to find several. Worktrees made outside SpecForge show dimmed under their
+   project: `a` registers one, `D` all of them.
+2. Start each new feature with `n`, then choose Start with agent. That choice shows once
+   `vim.g.specforge` names your agent: `agent = { kind = 'claude' }` (or another kind Herdr
+   knows).
 3. Come back to a feature with `w` (its workspace) or `A` (an agent; it opens the workspace
    first when there is none).
 4. Answer agents in the inbox: `i`, then `t` reply, `y` accept the judge's proposal, or a
@@ -128,7 +130,9 @@ only: it is not stored and not sent to the judge.
 Colours: `vim.g.specforge.ui.preset` is `'herdr'` (the default; Herdr's own colours when
 `termguicolors` is on, links otherwise) or `'colorscheme'` (links to your colour scheme's
 groups). Every SpecForge highlight group can be overridden: a `SpecForge*` group you set
-yourself wins over both presets, also after `:colorscheme`. `?` → Colours lists them all.
+yourself wins over both presets. `:colorscheme` clears groups set by hand, so set yours in a
+`ColorScheme` autocmd to keep them after a change of colour scheme. `?` → Colours lists them
+all.
 
 Open SpecForge tabs stay in sync: a project or worktree registered or removed in one of them
 shows up, or goes away, in every other one within a few seconds, and the judge follows. One

@@ -557,8 +557,11 @@ function M.row_text(e)
     end
     text = text .. s
   end
-  put(string.format('%s  %s / %s  %s  ', local_time(h.time), project_label(h.project),
+  put(local_time(h.time) .. '  ')
+  local p_at = #text -- Review 1 B1: where the place starts
+  put(string.format('%s / %s  %s  ', project_label(h.project),
     one_line(h.feature or 'feature unknown'), one_line(agent.name or '?')))
+  local q_at = #text -- where the quoted part starts
   put('"')
   put(short(h.question, 40), ui.QUESTION)
   put('" → ')
@@ -582,6 +585,7 @@ function M.row_text(e)
         or (type(h.rule) == 'table' and h.rule) or nil
     end
   end
+  local o_at = #text -- and where the outcome starts
   put('  ')
   local auto = outcome:match('^auto · ')
   if auto then
@@ -605,7 +609,44 @@ function M.row_text(e)
     end
     put(id)
   end
-  return text, marks
+  return text, marks, { p = p_at, q = q_at, o = o_at }
+end
+
+--- Review 1 B1: a row too wide for `width` in two lines, so the outcome and
+--- the rule always show: the time, place, agent, outcome and rule first,
+--- then the quoted question and reply, indented. Returns {line, marks}s.
+function M.row_lines(e, width)
+  local text, marks, at = M.row_text(e)
+  local function cut(l)
+    if vim.fn.strdisplaywidth(l) > width then
+      return vim.fn.strcharpart(l, 0, math.max(1, width - 1)) .. '…'
+    end
+    return l
+  end
+  if vim.fn.strdisplaywidth(text) <= width or not at then
+    return { { text, marks } }
+  end
+  -- Line 1 keeps text[1, split] and the outcome; line 2 the rest, indented.
+  -- The place moves down too when line 1 would still be cut.
+  local indent = '    '
+  local tail = text:sub(at.o + 1)
+  local split = at.q
+  if vim.fn.strdisplaywidth(vim.trim(text:sub(1, at.q)) .. tail) > width then
+    split = at.p
+  end
+  local head = text:sub(1, split):gsub('%s+$', '')
+  local l1, l2 = cut(head .. tail), cut(indent .. text:sub(split + 1, at.o))
+  local m1, m2 = {}, {}
+  for _, m in ipairs(marks) do
+    if m[2] <= split then
+      m1[#m1 + 1] = m
+    elseif m[1] >= at.o then
+      m1[#m1 + 1] = { m[1] - at.o + #head, m[2] - at.o + #head, m[3] }
+    else
+      m2[#m2 + 1] = { m[1] - split + #indent, m[2] - split + #indent, m[3] }
+    end
+  end
+  return { { l1, m1 }, { l2, m2 } }
 end
 
 local function view_open()
@@ -646,15 +687,14 @@ local function render()
   for _, key in ipairs(order) do
     ui.section(lines, marks, key and project_label(key) or 'Outside registered projects', width)
     for _, e in ipairs(groups[key]) do
-      V.rows[#lines + 1] = e
-      local l, rm = M.row_text(e)
-      if vim.fn.strdisplaywidth(l) > width then
-        l = vim.fn.strcharpart(l, 0, math.max(1, width - 1)) .. '…'
-      end
-      lines[#lines + 1] = l
-      for _, m in ipairs(rm or {}) do
-        if m[2] <= #l then
-          marks[#marks + 1] = { line = #lines - 1, col_start = m[1], col_end = m[2], group = m[3] }
+      for _, part in ipairs(M.row_lines(e, width)) do
+        local l, rm = part[1], part[2]
+        V.rows[#lines + 1] = e
+        lines[#lines + 1] = l
+        for _, m in ipairs(rm or {}) do
+          if m[2] <= #l then
+            marks[#marks + 1] = { line = #lines - 1, col_start = m[1], col_end = m[2], group = m[3] }
+          end
         end
       end
       local why = M.unlisted_reason(e)
@@ -720,7 +760,8 @@ function M.learn_at_cursor(on_done)
   local e = win ~= -1 and (V.rows or {})[vim.api.nvim_win_get_cursor(win)[1]] or nil
   local h = e and e.head
   if not h or h.item ~= 'waiting' or h.type ~= 'authorized' or type(h.answer) ~= 'table' then
-    vim.notify('SpecForge: Press m on a reply to a waiting agent.', vim.log.levels.INFO)
+    vim.notify('SpecForge: on a reply to a waiting agent: ' .. require('specforge.ui').hint_text({ { 'm', 'rule' } }),
+      vim.log.levels.INFO)
     return on_done and on_done(nil)
   end
   local main = h.project

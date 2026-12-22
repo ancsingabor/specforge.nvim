@@ -650,6 +650,15 @@ local function check_hints(ls, ms, what)
   end
   for i, l in ipairs(ls) do
     check(not l:find('Keys:', 1, true), what .. ': no "Keys:" ' .. l)
+    -- Review 1 B4: no old "press x" hint in SpecForge's own lines.
+    local g0 = groups_on(ms, i)
+    if not g0[ui.AGENT_TEXT] and not g0[ui.QUESTION] then
+      check(not l:lower():find('press %S'), what .. ': no "press x": ' .. l)
+    end
+    -- A hint at the end of a sentence is marked too.
+    if not l:find('^%s*%[') and #ui.trailing_key_marks(l) > 0 then
+      check(g0[ui.KEY] and g0[ui.KEY_ACTION], what .. ': hint in a sentence marked: ' .. l)
+    end
     if l:find('^%s*%[[^%]]+%] %S') then
       for key, word in l:gmatch('%[([^%]]+)%] ([^%[]-)%s*%f[%[%z]') do
         word = vim.trim(word)
@@ -669,8 +678,30 @@ case('U6: every view writes its keys as [key] word with known words, marked', fu
   setup()
   finish_screen('w1:p1', claude_screen(CLARIFY))
   decided('w1:p1')
+  -- Review 1 B4: a dimmed row's message and the empty vocabulary.
+  local row
+  wait_until(function()
+    T.expand_all()
+    for lnum, r in pairs(S.rows) do
+      if r.kind == 'unregistered' then
+        row = lnum
+      end
+    end
+    return row
+  end, 4000, 'a dimmed row\n' .. T.text())
+  check(row, 'a dimmed row\n' .. T.text())
+  vim.api.nvim_win_set_cursor(vim.fn.bufwinid(S.buf), { row, 0 })
+  vim.api.nvim_feedkeys('w', 'x', false)
+  dashboard._render()
+  check(T.has('is not registered · [a] add  [D] register all'), 'dimmed-row message\n' .. T.text())
   local ls, ms = read_buf(S.buf)
   check_hints(ls, ms, 'dashboard')
+  local vocabulary = require('specforge.vocabulary')
+  vocabulary.open()
+  ls, ms = read_buf(vocabulary._state.buf)
+  check_hints(ls, ms, 'vocabulary')
+  check(table.concat(ls, '\n'):find('[K] explain', 1, true), 'vocabulary empty state\n' .. table.concat(ls, '\n'))
+  pcall(vocabulary.close)
   ls, ms = open_inbox('w1:p1')
   check_hints(ls, ms, 'inbox')
   inbox.close_view()
@@ -746,7 +777,12 @@ case('U9: rows name the workspace and the tab (number and label, panes), never H
   check(t:find('workspace "002-progress" · ', 1, true), 'workspace row\n' .. t)
   check(t:find('claude · tab 2 "stats impl" · working  [by tag]', 1, true), 'renamed tab\n' .. t)
   check(t:find('codex · tab 1 · 2 panes · idle', 1, true), 'split tab\n' .. t)
-  check(not t:find('w1H', 1, true) and not t:find(':p2', 1, true) and not t:find('(pane ', 1, true), 'no IDs')
+  -- Review 1 B3: the fixture's real IDs (workspaces w1…, panes w1:p1…).
+  -- (A worktree folder of the fixture is itself named w2: its paths are left out.)
+  local bare = t:gsub('/%S+', ''):gsub('[▾▸] w%d+  ', '')
+  check(not bare:find('w%d+:p%d+') and not bare:find('[%s"(]w%d+[%s":)]') and not bare:find('(pane ', 1, true)
+    and not bare:find('Workspace ', 1, true), 'no IDs\n' .. t)
+  check(t:find('/w2  workspace "002-progress" · agents', 1, true), 'worktree row names the label\n' .. t)
   local ls, ms = read_buf(S.buf)
   for i, l in ipairs(ls) do
     if l:find('stats impl', 1, true) then
@@ -905,7 +941,8 @@ case('U14: the README has the same quick start and every view key', function()
     return flat((x:gsub('`([^`]+)`', '[%1]')))
   end, steps)
   local want = vim.tbl_map(function(s)
-    return flat(s:gsub('vim%.g%.specforge', '[vim.g.specforge]'))
+    return flat((s:gsub('vim%.g%.specforge', '[vim.g.specforge]'):gsub("agent = { kind = 'claude' }",
+      "[agent = { kind = 'claude' }]")))
   end, ui.QUICK_START)
   eq(steps, want, 'the README steps are the help page steps')
   local help = table.concat(ui.help(84), '\n')
@@ -945,6 +982,27 @@ case('U15: audit rows mark question, reply, judge and outcome; judge rows name t
     judge = { mode = 'auto', rule = { id = 'P1', list = 'project' } } }, 'auto · not confirmed')
   eq(grp(t, m, ui.WARN), 'not confirmed', 'not confirmed in Warn')
   check(vim.endswith(t, 'auto · not confirmed · P1'), 'auto row names P1: ' .. t)
+  -- Review 1 B1: a row too wide for the window keeps its outcome and rule
+  -- on the first line; the quoted texts go on an indented second line.
+  local long = { head = { type = 'authorized', authorized_by = 'judge', project = '/p/proj',
+    feature = '002-progress', agent = { name = 'codex' }, item = 'waiting',
+    question = 'Shall I continue with the next task of the plan, which is the export command?', time = '2026-12-22T07:30:00Z',
+    answer = { value = 'Yes, continue with the next task as planned.' },
+    judge = { mode = 'auto', rule = { id = 'S1', list = 'shared' } } }, outcome_text = 'auto · not confirmed' }
+  for _, w in ipairs(WIDTHS) do
+    local parts = audit.row_lines(long, w)
+    eq(#parts, 2, 'two lines at ' .. w)
+    local l1, m1, l2, m2 = parts[1][1], parts[1][2], parts[2][1], parts[2][2]
+    if w >= 60 then
+      check(vim.endswith(l1, 'auto · not confirmed · S1 built-in'), 'outcome and rule whole at ' .. w .. ': ' .. l1)
+      eq(grp(l1, m1, ui.WARN), 'not confirmed', 'outcome marked at ' .. w)
+    end
+    check(l1:find('auto · not confirm', 1, true), 'outcome on line 1 at ' .. w .. ': ' .. l1)
+    check(vim.startswith(l2, '    proj / 002-progress  codex  "Sh'), 'place and quote indented at ' .. w .. ': ' .. l2)
+    eq(grp(l2, m2, ui.QUESTION):sub(1, 2), 'Sh', 'question marked at ' .. w)
+    check(vim.fn.strdisplaywidth(l1) <= w and vim.fn.strdisplaywidth(l2) <= w, 'fits ' .. w)
+  end
+  eq(#audit.row_lines(long, 400), 1, 'one line when it fits')
 end)
 
 case('U16: S1 is tagged built-in in the rules view and the inbox; rules come in their lists', function()
@@ -1011,12 +1069,33 @@ case('U21: a turn the judge does not list is still in the audit, with the judge\
   check(flat:find('judge: U21a only reports progress', 1, true), text)
   check(flat:find('judge: the judge failed: U21b boom', 1, true), text)
   check(audit.reason_text('judge_not_waiting') == 'the judge found no question waiting', 'reason text')
-  -- A restart does not judge the turn again, and keeps it hidden.
+  -- Review 1 L2: after a restart a failed turn is judged again; a turn the
+  -- judge found not waiting is not.
+  local function restart()
+    dashboard.close()
+    inbox.stop()
+    policy._reset()
+    T.open_dashboard()
+  end
+  FJ.script = { { match = 'U21b', result = { waiting = true, question = 'Done again.', reason = 'U21b asks' } } }
   local calls = #FJ.calls
-  local it = { project = PROJ, completion = F.agent_of('w1:p1').completion_seq }
-  local before = audit.history(PROJ, { terminal_id = r.agent.terminal_id, session = r.agent.session })
-  check(type(before.decided[it.completion]) == 'table', 'the turn counts as decided')
-  eq(#FJ.calls, calls, 'no new judge call')
+  restart()
+  wait_until(function()
+    return waiting('w1:p1') ~= nil
+  end, 5000, 'the failed turn judged again after a restart')
+  check(#FJ.calls > calls, 'judged again')
+  FJ.script = { { match = 'U21c', result = { waiting = false, reason = 'U21c only reports progress' } } }
+  F.finish('w1:p1', 'idle', claude_screen({ 'All done again.' }, { 'U21c', '' }))
+  unlisted('U21c')
+  calls = #FJ.calls
+  restart()
+  vim.wait(2500)
+  local again = 0
+  for i = calls + 1, #FJ.calls do
+    again = again + (table.concat(FJ.calls[i].screen, '\n'):find('U21c', 1, true) and 1 or 0)
+  end
+  eq(again, 0, 'not judged again after a restart')
+  eq(waiting('w1:p1'), nil, 'still not listed')
   teardown()
 end)
 
@@ -1067,7 +1146,7 @@ local function start_child(take)
   CHILD.dbg = dir .. '/out.txt'
   CHILD.proc = vim.system({ vim.v.progpath, '--headless', '--clean', '-l', ROOT .. '/tests/fixtures/judge_holder.lua' }, {
     env = { SF_ROOT = ROOT, SF_CFG = dir .. '/cfg.json', SF_CMD = dir .. '/cmd', SF_READY = dir .. '/ready',
-      SF_TAKE = table.concat(take, '\n'), HERDR_PANE_ID = 'w9:p1' },
+      SF_TAKE = table.concat(take, '\n'), HERDR_PANE_ID = 'w9:p1', SF_PARENT = tostring(vim.fn.getpid()) },
     stdout = function(_, d)
       CHILD.out[#CHILD.out + 1] = d
     end,
@@ -1182,6 +1261,39 @@ case('U18: a turn judged in the other Neovim is listed here with its decision', 
     stop_child(15)
     teardown()
   end
+end)
+
+case('U18c: a turn the other judge could not quote is listed here as question not read', function()
+  setup({ before_open = function()
+    start_child({ PROJ })
+  end })
+  -- Review 1 L1: the holder's judge says waiting, but its question is not
+  -- on the screen word for word; the holder lists "question not read".
+  in_child([[FJ.script = { { match = 'U18c', result = { waiting = true, question = 'Is this nowhere on screen?',
+    reason = 'asks', kind = 'asks something' } } }]])
+  local calls = #FJ.calls
+  F.finish('w2:p1', 'idle', screen('Tell me whether to go on.', 'U18c'))
+  local want = F.agent_of('w2:p1').completion_seq
+  wait_until(function()
+    local it = waiting('w2:p1')
+    return it and it.completion == want and type(it.decision) == 'table'
+  end, 5000, 'listed from the other judge\n' .. table.concat(CHILD.out, ''))
+  eq(#FJ.calls, calls, 'never judged here')
+  local it = waiting('w2:p1')
+  eq(it.decision.reason_code, 'question_not_found', 'the holder\'s decision')
+  check(it.shared, 'shared')
+  local ls = open_inbox('w2:p1')
+  check(table.concat(ls, '\n'):find('question not read · [f] pane', 1, true), table.concat(ls, '\n'))
+  -- Review 1 L4: at 40 columns the status line wraps; where the judge runs stays.
+  set_width(inbox._view.buf, 40)
+  ls = open_inbox('w2:p1')
+  local flat40 = table.concat(ls, '\n'):gsub('\n%s*', ' ')
+  check(flat40:find('read by: fake judge (in the bibref tab)', 1, true), table.concat(ls, '\n'))
+  for _, l in ipairs(ls) do
+    check(vim.fn.strdisplaywidth(l) <= 40 and not l:find('…$'), 'whole at 40: ' .. l)
+  end
+  stop_child(15)
+  teardown()
 end)
 
 case('U18b: a turn of a project registered here only after the decision is listed then', function()

@@ -49,7 +49,7 @@ local SAFE_KEYS = {
   Enter = true, Esc = true, Tab = true, Up = true, Down = true, Left = true, Right = true, Space = true,
   Backspace = true,
 }
-local UNREAD = '(question could not be read — press f to answer in the pane)'
+local UNREAD = 'question could not be read · ' .. ui.hint_text({ { 'f', 'pane' } })
 
 local I = {
   items = {}, -- episode key -> item (blocked or waiting)
@@ -569,10 +569,11 @@ local function check_follow(f)
   if d == true or h.dev_replied[f.completion] then
     return end_follow(f) -- sent by the judge, or answered in some tab
   end
-  if type(d) == 'table' and type(d.judge) == 'table'
-    and (d.judge.outcome == 'not_waiting' or d.judge.outcome == 'failed') then
+  if type(d) == 'table' and type(d.judge) == 'table' and d.judge.outcome == 'not_waiting' then
     return end_follow(f) -- the holder's judge did not list this turn
   end
+  -- (A `failed` record stays pending: the holder judges the turn again
+  -- after a restart, Review 1 L2.)
   if type(d) ~= 'table' or type(d.judge) ~= 'table' or (d.judge.outcome ~= 'proposed' and d.judge.outcome ~= 'asked') then
     return -- nothing decided yet: stays pending
   end
@@ -587,7 +588,10 @@ local function check_follow(f)
       return
     end
     local lines = split_screen(text)
-    if not M.on_screen(d.question, lines) then
+    -- Review 1 L1: the holder's judge found no question text on the screen
+    -- (`question not read` there): listed the same way here.
+    local unread = (d.question or '') == '' and d.judge.reason_code == 'question_not_found'
+    if not unread and not M.on_screen(d.question, lines) then
       return -- the question is not on the screen (any more): nothing shown
     end
     f.rec_id = d.id
@@ -741,7 +745,7 @@ local function judge_rec(policy, rec, lines, wp)
     rec.judge_name = result.judge or rec.judge_name
     if result.status == 'restored' then
       local rj = result.record and type(result.record.judge) == 'table' and result.record.judge or {}
-      if rj.outcome == 'not_waiting' or rj.outcome == 'failed' then
+      if rj.outcome == 'not_waiting' then
         rec.decision = nil -- read before a restart and not listed: stays so
         return hide_rec(rec)
       end
@@ -1199,7 +1203,7 @@ finish_watch = function(w, typ)
   local ok, err = audit.append(w.project, { id = w.entry_id, type = typ })
   if typ == 'not_confirmed' then
     notice(M.item_for(w.pane_id), w.agent_name .. ' may not have taken the ' .. (w.waiting and 'reply' or 'answer')
-      .. ' — press f to open its pane.', vim.log.levels.WARN)
+      .. ' · ' .. ui.hint_text({ { 'f', 'pane' } }), vim.log.levels.WARN)
   end
   if not ok then
     notice(nil, 'Could not write the audit trail (' .. tostring(err) .. ').', vim.log.levels.ERROR)
@@ -2032,6 +2036,19 @@ function M._render_view()
       marks[#marks + 1] = { line = #lines - 1, band = true, bar = '▌', bar_group = ui.QUESTION_BAR }
     end
   end
+  -- Review 1 L4: SpecForge's own status line, wrapped and never cut.
+  local function add_wrapped(l, first, hang)
+    for _, w in ipairs(ui.wrap(l, width, first or '', hang or ((first or '') .. '  '))) do
+      add(w)
+      whole[#lines] = true
+    end
+  end
+  -- Review 1 B4: the key hints that end the line just added.
+  local function key_marks()
+    for _, m in ipairs(ui.trailing_key_marks(lines[#lines])) do
+      tag(m[3], false, m[1], m[2])
+    end
+  end
   local function key_line(list_)
     if #lines > 0 and lines[#lines] ~= '' then
       add('')
@@ -2074,14 +2091,15 @@ function M._render_view()
       if it.shared then
         by = by .. ' (' .. M.judge_where(it.main or it.project) .. ')'
       end
-      add('Waiting for a reply · read by: ' .. by)
+      add_wrapped('Waiting for a reply · read by: ' .. by)
       local band, earlier = band_lines(it)
       if #band == 0 then
-        add('  question not read · [f] pane')
+        add('  question not read · ' .. ui.hint_text({ { 'f', 'pane' } }))
+        key_marks()
       end
       if earlier > 0 then
-        add(string.format('  … %d earlier line%s of this message %s under Agent output', earlier,
-          earlier == 1 and '' or 's', earlier == 1 and 'is' or 'are'))
+        add_wrapped(string.format('… %d earlier line%s of this message %s under Agent output', earlier,
+          earlier == 1 and '' or 's', earlier == 1 and 'is' or 'are'), '  ')
       end
       for _, l in ipairs(band) do
         add_band(l)
@@ -2169,12 +2187,14 @@ function M._render_view()
           tag(ui.AGENT_TEXT)
         end
         add('  ' .. UNREAD)
+        key_marks()
         keys = { { 's', 'skip' }, { 'f', 'pane' } }
       end
     end
     key_line(keys)
     if it.notice then
       add('Notice: ' .. it.notice)
+      key_marks()
     end
     -- Only for a question that was read: for one that was not, a cut of the
     -- screen is noise, and the developer opens the pane (dogfooding F8).
@@ -2261,7 +2281,7 @@ function M.answer_choice(n, on_done)
     return on_done and on_done('herdr_unavailable')
   end
   if it.type == 'waiting' then
-    notice(it, 'this agent is waiting for a reply; press t')
+    notice(it, 'this agent is waiting for a reply · ' .. ui.hint_text({ { 't', 'reply' } }))
     return on_done and on_done('waiting')
   end
   local parse = it.parse
@@ -2329,12 +2349,12 @@ function M.accept_selected(on_done)
     -- Say why and what to press instead (dogfooding finding D4).
     local text
     if it.type ~= 'waiting' then
-      text = 'Nothing to accept: answer with a number or press t.'
+      text = 'Nothing to accept · ' .. ui.hint_text({ { '1-9', 'answer' }, { 't', 'reply' } })
     elseif type(it.decision) == 'table' and it.decision.outcome == 'asked' then
       text = 'Nothing to accept: the judge leaves this one to you ('
-        .. require('specforge.audit').reason_text(it.decision.reason_code) .. '). Press t to reply.'
+        .. require('specforge.audit').reason_text(it.decision.reason_code) .. ') · ' .. ui.hint_text({ { 't', 'reply' } })
     else
-      text = 'Nothing to accept: the judge proposes no reply here. Press t to reply.'
+      text = 'Nothing to accept: the judge proposes no reply here · ' .. ui.hint_text({ { 't', 'reply' } })
     end
     notice(it, text)
     return on_done and on_done('no_proposal')

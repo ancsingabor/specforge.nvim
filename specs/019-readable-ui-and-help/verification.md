@@ -2,7 +2,7 @@
 
 **Feature** 019-readable-ui-and-help · [Specification](spec.md) · [Tasks](tasks.md) · [Validation guide](quickstart.md)
 
-**Status:** implemented, with the dogfooding fixes; D1 and D3 passed; D2, D4, D5 and D7 pending; Review 1 running (D6 is part of it); Review 2 pending.
+**Status:** implemented, with the dogfooding fixes; D1 and D3 passed; D2, D4, D5 and D7 pending; Review 1 done on `76cfa05` (accept with fixes; 4 blockers); its findings fixed; Review 2 pending.
 
 ## Automated checks (2026-12-21, working tree on top of 344dd66)
 
@@ -78,7 +78,7 @@ Assertions on the old wording were updated, none removed (FR-032):
 | D3 | A real `/speckit-clarify` turn in the inbox. | passed (maintainer, 2026-12-21, with a real Claude turn; it found the two dogfooding fixes below) |
 | D4 | Two SpecForge tabs, judge on for one project; a turn only the judge finds. | pending |
 | D5 | A narrow window (40 columns) and the LazyVim setup. | pending |
-| D6 | Review 1's verifier: only the `?` page, isolated Herdr, synthetic project. | pending |
+| D6 | Review 1's verifier: only the `?` page, isolated Herdr, synthetic project. | failed at step 2 (Review 1 B2) |
 | D7 | The maintainer's verdict. | pending |
 
 ## Best effort
@@ -86,6 +86,45 @@ Assertions on the old wording were updated, none removed (FR-032):
 Tab names renamed by hand (spec Assumptions): Q-live-019 shows that Herdr 0.9.5 reports a rename in the snapshot's `tabs[].label`, so rows show `tab 2 "stats impl"`. A Herdr that stops reporting it would leave the position alone (`tab 2`).
 
 ## Review 1
+
+### Review 1 (2026-12-22, independent agent): accept with fixes
+
+Tested commit `76cfa05` (tree clean before and after). Suites run by the reviewer: `sh tests/offline.sh` exit 0 (observer 30, reader 55, agents 26, workspaces 20, inbox 11, waiting 16, usage 23, sync 9, start_any 12, judge_rules 25, readable 24; release.sh ok); `sh tests/herdr_live.sh` exit 0 on an isolated Herdr 0.9.5 (Q-live 005, 006, 007, 008, 012, 014, 015, 016, 017, 019, Q4). Judge sharing, the holder file (0600 in a 0700 folder), the header, the band, separators, wrapping and the presets work as claimed. No safety or privacy problem (constitution III–V).
+
+Weak or missing coverage: FR-013 (U9's ID check could not fail), FR-015/SC-002 (hints inside sentences not checked), FR-019/FR-020/SC-005 (U15 never read the rendered audit view), SC-008 (D6 stuck), FR-021 holder form untested (reviewer probe P9 passes), FR-014 send-now and overlap prompts are `vim.ui.select` (N1), U21's restart part never restarts (L2), FR-023 needs the question on screen word for word (L1), SC-004 checks 200 stored characters (documented deviation).
+
+D6 (SC-008): on an isolated Herdr with a synthetic project and no `vim.g.specforge`, a new user following only `?` registered the project but got stuck at step 2: "Start with agent" is only offered when `agent.kind` is set, and neither the page nor the README says so (B2). With a kind set, the start worked.
+
+| ID | Class | Finding | Evidence | Decision and fix |
+| --- | --- | --- | --- | --- |
+| B1 | Blocker | Audit rows are cut at the window width; the outcome (FR-019) and the rule (FR-020) sit at the end of a ~176-column row, so neither shows at 80 columns. | P1, P1b; `audit.lua:652` | Fixed. A row too wide for the window splits in two (`audit.row_lines`): the time, outcome and rule first (with the place too when it fits), then the place and the quoted question and reply, indented. At 80 and 60 columns the outcome and rule show whole; at 40 the outcome is cut after about 20 characters (the time takes 18). U15 checks it at 80, 60 and 40. |
+| B2 | Blocker | Quick start step 2 cannot be done with the default config: "Start with agent" needs `agent.kind`, which the page and README do not mention. | D6 run 1; `ui.lua:697`, `README.md:62`, `dashboard.lua:2473` | Fixed. Quick start step 2 (help page and README, same words) says the choice shows once `vim.g.specforge` names the agent: `agent = { kind = 'claude' }`. Step 1 now says `[a]`/`[d]`, then type the folder (N2). U14. |
+| B3 | Blocker | The worktree row shows the raw Herdr workspace ID (`Workspace w2 "001-second"`), unstyled, old wording (FR-013); U9's check is vacuous. | D6 run 3, P10; `dashboard.lua:794`, `tests/readable.lua:749` | Fixed. The worktree row says `workspace "<label>"` in `SpecForgeWorkspace`, never the ID. U9 now checks the fixture's real IDs (`w<n>`, `w<n>:p<n>`) and the worktree row. |
+| B4 | Blocker | Hints inside sentences still use `press x` (dashboard empty state, unregistered folder, dimmed row, inbox Blocked part, empty vocabulary) (FR-015, SC-002). | D6 dump; `dashboard.lua:899,949,2009`, `inbox.lua:52`, `vocabulary.lua:74` | Fixed. Every hint inside a sentence uses the shared helper (`ui.with_keys`, `ui.hint_text`) and is marked; messages mark only their trailing run of `[key] word` (`ui.trailing_key_marks`), so agent text is never marked. Converted: the empty dashboard, the unregistered folder, the dimmed-row message, the started message, the inbox's unread question, its notices (`· [t] reply`, `· [f] pane`), the empty vocabulary, the start messages (`[A] agent`, `[w] workspace`) and the audit view's `m` notice. U6 now fails on any `press x` in SpecForge's lines and checks that a hint in a sentence is marked; it covers the dimmed-row message and the empty vocabulary. |
+| L1 | Limitation | A holder decision with `question_found = false` stores `question = ""`; a follower never lists it. | P5a; `inbox.lua` `check_follow` | Fixed. A follower lists a holder decision with `question_not_found` as `question not read · [f] pane`, like the holder. U18c. |
+| L2 | Limitation | A turn the judge failed on (and the adapter did not read) is recorded as decided and never judged again, even after a restart. | P8; `policy.record_unlisted` | Fixed. A `failed` record does not decide the turn: after a restart it is judged again, and a follower keeps waiting. Only `not_waiting` counts as decided. U21 now restarts for real and checks both. |
+| L3 | Limitation | At 40 columns a one-word separator title over ~33 characters is cut mid-word. | P3; `ui.lua:343-351` | Recorded as a known limit. |
+| L4 | Limitation | Inbox status lines (`Waiting for a reply · read by: …`, `N earlier lines …`) are cut, not wrapped, below ~60 columns. | P11 | Fixed. `Waiting for a reply · read by: …` and `… N earlier lines …` wrap and are never cut. U18c checks the shared item at 40 columns. |
+| L5 | Limitation | Under `herdr`, a later `background` or `termguicolors` change without a ColorScheme event keeps the old tokens. | P7 | Recorded as a known limit. |
+| N1 | Note | FR-014: send-now and overlap prompts are `vim.ui.select`, which SpecForge cannot style. | `inbox.lua:2393`, `rules.lua:722` | Recorded: the send-now step and the overlap warning are `vim.ui.select` prompts; FR-014 styling does not reach them. |
+| N2 | Note | Help wording: "`a` on its folder" (it asks for a path); `[]]] next part` hard to read; duplicates between Colours and Words; `SpecForgeHelpBorder` has no legend row. | P4 | Partly fixed: step 1 wording; the colourless rows left the Colours part (they stay under Words); `SpecForgeHelpBorder` has a Colours row. The `[]]] next part` hint is kept: it is the shared `[key] word` format with the real keys. |
+| N3 | Note | README: a hand-set group survives `:colorscheme` only when set in a ColorScheme autocmd. | P7 | Fixed: the README says to set a hand-made group in a `ColorScheme` autocmd. |
+| N4 | Note | Follows read the whole audit file every 3 s and on each change (~50 ms on 12 MB). | P12 | Recorded as a known limit (a later step may cache by file size and time). |
+| N5 | Note | `m` on a shared item in a non-holder tab reaches 018's two-Neovim hold limit more easily. | 018 Review 1 L1 | Recorded as a known limit (018's two-Neovim hold). |
+| N6 | Note | `tests/fixtures/judge_holder.lua` never checks its parent is alive; five orphans from 2026-12-21 were left running. | `ps` | Fixed: the orphans were stopped, and `tests/fixtures/judge_holder.lua` exits once the test's PID (`SF_PARENT`) is gone or its command folder is removed. |
+
+Probes: `/private/tmp/claude-501/s/873731191983/scratchpad/review1/`.
+
+After the Review 1 fixes (2026-12-22): `sh tests/offline.sh` exit 0 (observer 30, reader 55, agents 26, workspaces 20, inbox 11, waiting 16, usage 23, sync 9, start_any 12, judge_rules 25, readable 25; release.sh ok); `SPECFORGE_RUNS=5` of `tests/readable.lua` 25/25; `sh tests/herdr_live.sh` ok (0.9.5). Updated assertions (wording only, none removed): P6 (`workspaces`), I2 and I6 (`inbox`), W1 and W5 (`waiting`), T2, T8 and T11 (`start_any`), the started message (`workspaces`) and the not-confirmed notices (`inbox`, `waiting`).
+
+### Known limits (approved by the maintainer at the decision)
+
+- At 40 columns an audit row's outcome is cut after about 20 characters (B1).
+- A one-word separator title over about 33 characters is cut mid-word at 40 columns (L3).
+- Under the `herdr` preset a later `background` or `termguicolors` change without a ColorScheme event keeps the old colours (L5).
+- The send-now step and the overlap warning are `vim.ui.select` prompts, which SpecForge cannot style (N1).
+- A follow reads the whole audit file every 3 s and on each change (N4).
+- `m` on a shared item in a tab without the judge reaches 018's two-Neovim hold limit more easily (N5).
 
 ## Review 2
 

@@ -889,6 +889,11 @@ function M.judge_turn(it, lines, adapter_parse, cb, opts)
   local rejudge = opts and opts.rejudge or nil
   if not rejudge then
     local before = history_of(it).decided[it.completion]
+    -- Review 1 L2: a failed judge call is recorded but does not decide the
+    -- turn; after a restart it is judged again.
+    if type(before) == 'table' and type(before.judge) == 'table' and before.judge.outcome == 'failed' then
+      before = nil
+    end
     if before then
       return cb({ status = 'restored', record = type(before) == 'table' and before or nil })
     end

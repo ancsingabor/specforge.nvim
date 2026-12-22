@@ -340,7 +340,7 @@ test('T2: w, A, X, <CR> and x on a dimmed row explain and do nothing', function(
   for _, fn in ipairs({ 'open_workspace', 'start_agent', 'close_workspace', 'activate' }) do
     NOTES = {}
     key(fn, 'u:' .. W['002'])
-    check(noted("proj-002 is not registered: press a to register it, or D for all of this project's worktrees."),
+    check(noted('proj-002 is not registered · [a] add  [D] register all'),
       fn .. ' explains\n' .. text())
   end
   goto_row('u:' .. W['002'])
@@ -545,9 +545,9 @@ test('T8: the agent fails after the workspace opened; A again uses the idle firs
   local out = key('start_agent', fid)
   eq(out.result, 'partial', 'partial')
   local ws = assert(ws_of(W['002']), 'workspace kept')
-  check(noted('Press A again to start the agent (in the first pane if it is idle, otherwise in a new tab)'),
+  check(noted('Start the agent again (in the first pane if it is idle, otherwise in a new tab): [A] agent'),
     'message\n' .. vim.inspect(NOTES))
-  check(not noted('Press w on the feature'), 'no w hint')
+  check(not noted('[w] workspace'), 'no w hint')
   local m = mark()
   answer('Start agent')
   out = key('start_agent', fid)
@@ -644,7 +644,7 @@ test('T11: the workspace closes while the A dialog is open: nothing is created (
   end)
   local out = key('start_agent', fid)
   eq(out.result, 'refused', 'refused')
-  eq(out.reason, 'the workspace was closed; press A again', 'reason')
+  eq(out.reason, 'the workspace was closed · [A] agent', 'reason')
   eq(actions_since(m), {}, 'nothing created or started')
 end)
 

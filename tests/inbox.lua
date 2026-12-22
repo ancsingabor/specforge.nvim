@@ -464,7 +464,7 @@ test('I2: opening an item shows question, choices and 15 context lines; context 
   wait_until(function()
     return view_has('adapter: generic')
   end, 2000, 'generic item')
-  check(view_has('Waiting for approval') and view_has('(question could not be read — press f to answer in the pane)'),
+  check(view_has('Waiting for approval') and view_has('question could not be read · [f] pane'),
     'generic item')
   check(not view_has('Agent output'), 'no screen text for a question that was not read')
   key('j')
@@ -727,7 +727,7 @@ test('I5: not taken gives not_confirmed and a notice, never a resend; taken give
   wait_until(function()
     return newest() and newest().outcome_text == 'not confirmed'
   end, 3000, 'not_confirmed after 300 ms')
-  check(noted('claude may not have taken the answer — press f to open its pane.'), 'notice')
+  check(noted('claude may not have taken the answer · [f] pane'), 'notice')
   check(item(C) and item(C).notice:find('may not have taken', 1, true), 'item kept, with the notice')
   check(view_has('Notice: claude may not have taken the answer'), 'notice in the view')
   vim.wait(500)
@@ -791,7 +791,7 @@ test('I6: no adapter, a preset turned off, an unread screen and a raising adapte
         and item(G) and item(G).parse
     end, 3000, 'items parsed')
     open_inbox(C)
-    check(view_has('adapter: generic') and view_has('(question could not be read — press f to answer in the pane)'),
+    check(view_has('adapter: generic') and view_has('question could not be read · [f] pane'),
       'claude turned off: generic')
     check(vim.tbl_contains(vim.split(view_text(), '\n'), '[s] skip  [f] pane'), 'only skip and open the pane\n' .. view_text()) -- 019: the item's key line
     for _, id in ipairs({ C, L, G }) do
