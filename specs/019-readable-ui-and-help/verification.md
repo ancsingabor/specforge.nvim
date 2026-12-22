@@ -2,7 +2,7 @@
 
 **Feature** 019-readable-ui-and-help · [Specification](spec.md) · [Tasks](tasks.md) · [Validation guide](quickstart.md)
 
-**Status:** implemented, with the dogfooding fixes; D1–D5 passed; Review 1 done on `76cfa05` (accept with fixes; 4 blockers); its findings fixed; Review 2 done on `9dd11ca` (accept with fixes; its three findings fixed); D7 pending.
+**Status:** implemented (`76cfa05`), with the dogfooding fixes; dogfooding D1–D6 passed (D5 with a note). Review 1 (2026-12-22): accept with fixes; its findings fixed (`9dd11ca`). Review 2, the last one (constitution VI): accept with fixes; its three findings and D5's fix in `03394be`. **Accepted by the maintainer on 2026-12-22**, with the known limits below, and merged into `main`.
 
 ## Automated checks (2026-12-21, working tree on top of 344dd66)
 
@@ -79,7 +79,7 @@ Assertions on the old wording were updated, none removed (FR-032):
 | D4 | Two SpecForge tabs, judge on for one project; a turn only the judge finds. | passed (maintainer, 2026-12-22: a second SpecForge started with `nvim -c SpecForge` in a new tab read `judge: in the specforge tab (show for specforge)`) |
 | D5 | A narrow window (40 columns) and the LazyVim setup. | passed with a note (maintainer, 2026-12-22, a Neovim narrowed to about 45 columns, LazyVim): key hints, separators, the band, choices and the help page fit; the blocked item's `Question (reported by …)` line was cut and is fixed (dogfooding fixes below); the dashboard's header and project rows still run past the edge (known limit) |
 | D6 | Review 1's verifier: only the `?` page, isolated Herdr, synthetic project. | failed at step 2 (Review 1 B2) |
-| D7 | The maintainer's verdict. | pending |
+| D7 | The maintainer's verdict. | accepted (maintainer, 2026-12-22) |
 
 ## Best effort
 
@@ -117,7 +117,7 @@ Probes: `/private/tmp/claude-501/s/873731191983/scratchpad/review1/`.
 
 After the Review 1 fixes (2026-12-22): `sh tests/offline.sh` exit 0 (observer 30, reader 55, agents 26, workspaces 20, inbox 11, waiting 16, usage 23, sync 9, start_any 12, judge_rules 25, readable 25; release.sh ok); `SPECFORGE_RUNS=5` of `tests/readable.lua` 25/25; `sh tests/herdr_live.sh` ok (0.9.5). Updated assertions (wording only, none removed): P6 (`workspaces`), I2 and I6 (`inbox`), W1 and W5 (`waiting`), T2, T8 and T11 (`start_any`), the started message (`workspaces`) and the not-confirmed notices (`inbox`, `waiting`).
 
-### Known limits (approved by the maintainer at the decision)
+### Known limits (approved by the maintainer on 2026-12-22)
 
 - At 40 columns an audit row's outcome is cut after about 20 characters (B1).
 - A one-word separator title over about 33 characters is cut mid-word at 40 columns (L3).
